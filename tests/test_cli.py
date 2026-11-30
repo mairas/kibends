@@ -2727,6 +2727,9 @@ def ends(tracks: Sequence[kbt.Track]) -> set[tuple[int, int]]:
 VIA_NM = (nm(VIA[0]), nm(VIA[1]))
 """The via's centre in KiCad's nanometres, where the tracks ending at it
 must end exactly, or dragging the via in KiCad leaves them behind."""
+NEIGHBOUR = (4.9, 4.0)
+"""0.9 mm from `VIA`: a 1 mm via here reaches the end of a 1 mm track on a
+via at `VIA`."""
 
 
 def layout(board: CommitBoard) -> set[tuple[int, int, int, int, int]]:
@@ -3177,6 +3180,41 @@ class TestMovingVias:
         assert not created_vias(board)
         assert not {"a", "b", "v"} & {*board.deleted}
         assert any("a track of a selected group ends at it" in line for line in log)
+
+    @pytest.mark.parametrize(
+        ("locked", "reason"),
+        [(False, "track u on F.Cu"), (True, "it is locked")],
+        ids=["held-by-a-track", "locked"],
+    )
+    def test_an_end_a_staying_neighbour_owns_stays_on_it_as_the_via_moves(
+        self, connect: Connector, log: list[str], locked: bool, reason: str
+    ) -> None:
+        # The 1 mm track from f to m ends on f within the reach of m's 1 mm
+        # ring. The end is f's, which stays, locked or held by the
+        # unselected track u, so m moves without it. Were the end m's, u,
+        # which touches it, would hold m.
+        f = kipy_via("f", "SIG", *VIA, locked=locked)
+        m = kipy_via("m", "SIG", *NEIGHBOUR, diameter=1.0, drill=0.5)
+        route = [
+            kipy_track("c", "SIG", VIA, NEIGHBOUR, width=1.0),
+            kipy_track("e", "SIG", NEIGHBOUR, (9, 4), width=WIDTH, layer=BL.BL_B_Cu),
+            kipy_track("g", "SIG", (9, 4), (9, 0), width=WIDTH, layer=BL.BL_B_Cu),
+        ]
+        holder = kipy_track("u", "SIG", VIA, (4, 8), width=WIDTH)
+        board = connect.to(
+            CommitBoard(selection=[*route, f, m], tracks=[*route, holder], vias=[f, m])
+        )
+
+        run("--verbose")
+
+        assert sorted(board.deleted) == ["c", "e", "g", "m"]
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert math.dist(at, (nm(NEIGHBOUR[0]), nm(NEIGHBOUR[1]))) > nm(0.1)
+        on_front = ends(created_on(board, BL.BL_F_Cu))
+        assert VIA_NM in on_front and at in on_front
+        (stays,) = [line for line in log if "stays fixed" in line]
+        assert "Via f " in stays and reason in stays
 
     def test_a_via_at_a_width_change_carries_both_ends(
         self, connect: Connector

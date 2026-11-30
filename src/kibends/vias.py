@@ -1,18 +1,26 @@
 """Decide which selected vias may move with the chains they join.
 
+Each chain end belongs to at most one selected via: the nearest of its net
+that reaches its layer and whose copper the end's overlaps, the smaller id
+among equally near ones (`end_owner`, `owned_ends`). Locked vias and those
+of a diff pair own ends too. A via that moves carries the ends it owns;
+one that stays pins them, and they pin other chains as copper standing
+still does (`chain_cuts`); no other via carries them.
+
 A selected via moves only when it is unlocked, not on a net of a diff pair
 (`pairs.in_diff_pair`: KiCad's naming rule, with the other net on the
 board, whether or not the selection pairs its tracks), every copper item touching
-it on a layer it spans is the end of a selected chain or a zone of its
-net, no other copper touches those ends, and either such an end meets it
-or a zone of its net reaches it. One end is enough: a pad's fan-out via
-moves along its track toward the pad. One with no end is a stitching via,
-which carries no chain and moves only where other copper crowds it.
+it on a layer it spans is a track of a selected chain one of whose ends it
+owns or a zone of its net, no other copper touches the ends it owns, and
+either it owns an end or a zone of its net reaches it. One end is enough:
+a pad's fan-out via moves along its track toward the pad. One with no end
+is a stitching via, which carries no chain and moves only where other
+copper crowds it.
 Through, blind, buried and micro vias move alike, each on the layers of its
 span: copper on a layer it does not reach neither moves with it nor holds
-it (`carried_ends`, `snapshot.Via.reaches`). A chain that runs through a
+it (`owned_ends`, `snapshot.Via.reaches`). A chain that runs through a
 via that may move, with a vertex on its centre, is cut there into two
-chains that end at it (`chain_cuts`), which it then carries; one that
+chains that end at it (`chain_cuts`), which it then owns; one that
 passes it with no vertex there is other copper touching it. A via that
 moves stays inside the zones of its net whose region reaches its ring,
 taken together on each layer where one does (`zone_unions`): its centre
@@ -46,6 +54,7 @@ via's field.
 
 import dataclasses
 import enum
+import math
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -59,7 +68,7 @@ from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
 from kibends.bursts import INSIDE_TOLERANCE
-from kibends.chain import Chain, Point2, carries
+from kibends.chain import Chain, Cuts, Point2, carries
 from kibends.coords import UserFrame
 from kibends.energy import ObstacleField
 from kibends.obstacles import CompositeField, containment, core_via, plain_shapes
@@ -85,7 +94,8 @@ class ChainEnd(NamedTuple):
 class MovableVia:
     via: Via
     ends: tuple[ChainEnd, ...]
-    """The chain ends whose copper overlaps the via, in chain order."""
+    """The chain ends it owns among the selected vias (`owned_ends`), in
+    chain order."""
     zones: tuple[ViaZone, ...]
     """The zones of its net whose region reaches its ring, which it stays
     inside taken together on each layer (`zone_unions`)."""
@@ -231,43 +241,74 @@ def may_move(via: Via, nets: Collection[str]) -> bool:
     return not via.locked and not in_diff_pair(via.net, nets)
 
 
-def chain_cuts(vias: Sequence[Via]) -> Callable[[str, str], list[Disc]]:
-    """Where `vias` cut the chains of a layer and net (`split_chains`): the
-    copper of each of them of that net that reaches that layer, so that a
-    chain with a vertex on its centre ends there, for it to carry, and the
-    ends it carries pin no other chain."""
+def chain_cuts(
+    cutting: Sequence[Via], selected: Sequence[Via]
+) -> Callable[[str, str], Cuts]:
+    """Where `cutting`, among the `selected` vias, cut the chains of a layer
+    and net (`split_chains`): the copper of each of them of that net that
+    reaches that layer, so that a chain with a vertex on its centre ends
+    there, and the chain ends each owns among `selected` (`end_owner`),
+    which it carries, pin no other chain."""
+    ids = {v.id for v in cutting}
 
-    def cuts(layer: str, net: str) -> list[Disc]:
-        return [v.ring for v in vias if v.net == net and v.reaches(layer)]
+    def cuts(layer: str, net: str) -> Cuts:
+        candidates = _candidates(selected, layer, net)
+
+        def carried(end: Point2, width: float) -> bool:
+            owner = end_owner(candidates, end, width)
+            return owner is not None and owner.id in ids
+
+        return Cuts([v.ring for v in candidates if v.id in ids], carried)
 
     return cuts
 
 
-def carried_ends(via: Via, chains: Sequence[Chain]) -> tuple[ChainEnd, ...]:
-    """The ends of `chains` on layers `via` spans whose copper overlaps
-    `via`'s, in chain order."""
-    return tuple(
-        ChainEnd(k, last)
-        for k, chain in enumerate(chains)
-        for last, point in ((False, chain.points[0]), (True, chain.points[-1]))
-        if chain.net == via.net
-        and via.reaches(chain.layer)
-        and carries(via.ring, point, chain.width)
-    )
+def end_owner(candidates: Sequence[Via], end: Point2, width: float) -> Via | None:
+    """Which of `candidates`, vias of the net of a chain end at `end` of
+    `width` that reach its layer, owns it: the nearest whose copper the
+    end's overlaps (`carries`), the smaller id among equally near ones, so
+    that the order of `candidates` does not matter; None if none overlaps.
+    """
+    reaching = [v for v in candidates if carries(v.ring, end, width)]
+    return min(reaching, key=lambda v: (math.dist(end, v.position), v.id), default=None)
+
+
+def owned_ends(
+    vias: Sequence[Via], chains: Sequence[Chain]
+) -> dict[str, tuple[ChainEnd, ...]]:
+    """By the id of each of `vias`, the ends of `chains` it owns among them
+    (`end_owner`), in chain order. No end has two owners, and the owners
+    depend only on the ends and `vias`, so that two extractions of one
+    selection agree on the ends they share."""
+    owned: dict[str, list[ChainEnd]] = {v.id: [] for v in vias}
+    for k, chain in enumerate(chains):
+        candidates = _candidates(vias, chain.layer, chain.net)
+        for last, point in ((False, chain.points[0]), (True, chain.points[-1])):
+            owner = end_owner(candidates, point, chain.width)
+            if owner is not None:
+                owned[owner.id].append(ChainEnd(k, last))
+    return {via_id: tuple(ends) for via_id, ends in owned.items()}
+
+
+def _candidates(vias: Sequence[Via], layer: str, net: str) -> list[Via]:
+    """The vias among `vias` that may own the ends of chains on `layer` of
+    `net`: those of `net` that reach `layer`."""
+    return [v for v in vias if v.net == net and v.reaches(layer)]
 
 
 def carried_copper(
     vias: Sequence[Via], chains: Sequence[Chain]
 ) -> dict[str, tuple[Disc, ...]]:
-    """By via id, the copper of the chain ends each of `vias` would carry,
-    for `BoardSnapshot.read` to find what touches it."""
+    """By the id of each of `vias`, the copper of the chain ends it owns
+    among them (`owned_ends`), which it would carry, for
+    `BoardSnapshot.read` to find what touches it."""
     return {
-        via.id: tuple(
+        via_id: tuple(
             Disc(chain.points[-1 if end.last else 0], chain.width / 2)
-            for end in carried_ends(via, chains)
+            for end in ends
             for chain in (chains[end.chain],)
         )
-        for via in vias
+        for via_id, ends in owned_ends(vias, chains).items()
     }
 
 
@@ -283,20 +324,23 @@ def movable_vias(
     """The vias among `vias` that may move, logging once at debug level why
     each other one stays, at its position in `frame`.
 
-    `contacts` gives the same-net copper touching each via or the chain ends
-    it carries, as `BoardSnapshot.read` finds it from `carried_copper`, and
-    `zones` the zones of its net whose region reaches each one's ring,
-    which keep it from moving only when, on some layer, its centre does not
-    start where they connect it taken together (`ZoneUnion.centres`).
-    `nets` are the board's net names, which tell its diff pairs.
+    `vias` are every selected via, among which each chain end has its owner
+    (`owned_ends`). `contacts` gives the same-net copper touching each via
+    or the chain ends it owns, as `BoardSnapshot.read` finds it from
+    `carried_copper`, and `zones` the zones of its net whose region reaches
+    each one's ring, which keep it from moving only when, on some layer,
+    its centre does not start where they connect it taken together
+    (`ZoneUnion.centres`). `nets` are the board's net names, which tell its
+    diff pairs.
     """
     chains_of: dict[str, set[int]] = defaultdict(set)
     for k, c in enumerate(chains):
         for s in c.segment_ids:
             chains_of[s].add(k)
+    owned = owned_ends(vias, chains)
     movable: list[MovableVia] = []
     for via in vias:
-        ends = carried_ends(via, chains)
+        ends = owned[via.id]
         ended = {end.chain for end in ends}
         strangers = [
             c.description
