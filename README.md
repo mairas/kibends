@@ -111,7 +111,10 @@ vias are selected, so a second run needs no new selection.
   [which vias move](https://github.com/mairas/kibends/blob/main/docs/selection.md#vias) has the rules. A moved via
   stays inside the zones of its net that connected it.
 - A route keeps its connections: its ends stay on the pads, vias and
-  tracks they meet, and it keeps touching every pad and via it touched.
+  tracks they meet, and it keeps touching every pad and via it touched,
+  except where other selected routes and vias still join the two: there a
+  moving via may leave a route none of whose ends it carries, and a
+  route's end that a moving via carries may leave another via it touched.
   Tracks of one net that only cross each other may come apart; see
   [crossing tracks](https://github.com/mairas/kibends/blob/main/docs/selection.md#tracks-of-one-net-that-cross).
 - kibends never refills zones and never runs the DRC. Refill the zones and

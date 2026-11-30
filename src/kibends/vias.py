@@ -9,10 +9,20 @@ still does (`chain_cuts`); no other via carries them.
 
 A selected via moves only when it is unlocked, not on a net of a diff pair
 (`pairs.in_diff_pair`: KiCad's naming rule, with the other net on the
-board, whether or not the selection pairs its tracks), every copper item touching
-it on a layer it spans is a track of a selected chain one of whose ends it
-owns or a zone of its net, no other copper touches the ends it owns, and
-either it owns an end or a zone of its net reaches it. One end is enough:
+board, whether or not the selection pairs its tracks), every copper item
+of its net, zones aside, that touches it, or an end it owns, on a layer it
+spans is joined to it, it keeps every layer a selected track touches it
+on, and either it owns an end or a zone of its net reaches it. Joined
+copper is a selected via, or a track of a chain, that the graph of the
+chains and the selected vias connects to it, an edge joining each chain to
+the owner of each of its ends (`_Joins`): each edge is a connection the
+run keeps whatever moves, since a via that moves carries the ends it owns
+and one that stays pins them. Unselected and locked tracks, pads, copper
+shapes and unselected vias are never joined. It keeps a layer when it owns
+an end of a chain on it or a zone of its net reaches it there; else it
+could slide off a track that passes it and be left joining one layer.
+Vias of one net set close together, which touch each other and the tracks
+ending at their neighbours, move so, each on its own. One end is enough:
 a pad's fan-out via moves along its track toward the pad. One with no end
 is a stitching via, which carries no chain and moves only where other
 copper crowds it.
@@ -21,7 +31,8 @@ span: copper on a layer it does not reach neither moves with it nor holds
 it (`owned_ends`, `snapshot.Via.reaches`). A chain that runs through a
 via that may move, with a vertex on its centre, is cut there into two
 chains that end at it (`chain_cuts`), which it then owns; one that
-passes it with no vertex there is other copper touching it. A via that
+passes it with no vertex there is a track touching it, which holds it
+unless it is joined to it and the via keeps its layer. A via that
 moves stays inside the zones of its net whose region reaches its ring,
 taken together on each layer where one does (`zone_unions`): its centre
 stays inside the region of one of them by that zone's margin
@@ -325,7 +336,9 @@ def movable_vias(
     each other one stays, at its position in `frame`.
 
     `vias` are every selected via, among which each chain end has its owner
-    (`owned_ends`). `contacts` gives the same-net copper touching each via
+    (`owned_ends`), and `chains` the selection's chains, cut at the vias
+    that may move (`chain_cuts`). `contacts` gives the same-net copper
+    touching each via
     or the chain ends it owns, as `BoardSnapshot.read` finds it from
     `carried_copper`, and `zones` the zones of its net whose region reaches
     each one's ring, which keep it from moving only when, on some layer,
