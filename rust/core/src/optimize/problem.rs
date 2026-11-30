@@ -341,9 +341,11 @@ impl Problem {
         }
     }
 
-    /// Each moving via's stiffness under its own obstacle terms: the larger
-    /// over x and y of their `point_stiffness` summed. `statics` is as for
-    /// `via_statics`.
+    /// Each moving via's stiffness under the first of its own terms, the
+    /// obstacle term over what it repels: the larger over x and y of its
+    /// `point_stiffness`. The second, the hinge over what only stops it, is
+    /// left out, as a member's contact stops are (`layout`). `statics` is
+    /// as for `via_statics`.
     pub fn via_stiffness(
         &self,
         polylines: &[&[V2]],
@@ -353,24 +355,22 @@ impl Problem {
         if self.vias.is_empty() {
             return Vec::new();
         }
-        let mut stiffness = vec![V2::default(); self.vias.len()];
-        for ((_, integrand, curvature), field) in self
-            .via_parts()
+        let (_, integrand, curvature) = &self.via_parts()[0];
+        let field = &self.via_fields(polylines, positions, statics)[0];
+        self.vias
             .iter()
-            .zip(self.via_fields(polylines, positions, statics))
-        {
-            for (k, via) in self.vias.iter().enumerate() {
+            .enumerate()
+            .map(|(k, via)| {
                 let s =
                     point_stiffness(field.distance[k], field.direction[k], integrand, curvature);
-                stiffness[k] = stiffness[k] + V2::new(via.diameter * s.x, via.diameter * s.y);
-            }
-        }
-        stiffness.into_iter().map(|s| maximum(s.x, s.y)).collect()
+                maximum(via.diameter * s.x, via.diameter * s.y)
+            })
+            .collect()
     }
 
     /// Per member, each vertex's stiffness under its obstacle term
-    /// (`members::Members::stiffness`), and each via's under its own terms
-    /// (`via_stiffness`), at `polylines` and `positions`, searched through
+    /// (`members::Members::stiffness`), and each via's under its obstacle
+    /// term (`via_stiffness`), at `polylines` and `positions`, searched through
     /// `lookups` as `total` searches.
     pub fn stiffness(
         &self,

@@ -792,12 +792,14 @@ class Problem:
         """
     def via_stiffness(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], positions: numpy.typing.NDArray[numpy.float64]) -> numpy.typing.NDArray[numpy.float64]:
         r"""
-        Each moving via's stiffness under its own obstacle terms.
+        Each moving via's stiffness under its obstacle term, without what
+        only stops it.
         """
     def stiffness(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], positions: numpy.typing.NDArray[numpy.float64], seen: Seen, lookups: typing.Optional[Lookups] = None) -> tuple[builtins.list[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]]:
         r"""
         Per member, each vertex's stiffness under its obstacle term, and
-        each via's under its own terms, at `polylines` and `positions` as
+        each via's under its obstacle term (`via_stiffness`), at
+        `polylines` and `positions` as
         `seen` shows them, searching through `lookups` if given.
         """
     def objective(self, starts: typing.Sequence[numpy.typing.NDArray[numpy.float64]], index: typing.Sequence[numpy.typing.NDArray[numpy.intp]], offsets: typing.Sequence[numpy.typing.NDArray[numpy.float64]], via_index: numpy.typing.NDArray[numpy.intp], count: builtins.int, masks: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], contact_of: typing.Sequence[numpy.typing.NDArray[numpy.intp]], seen: Seen, lookups: typing.Optional[Lookups] = None) -> Objective:

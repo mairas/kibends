@@ -1098,7 +1098,8 @@ impl Problem {
         ))
     }
 
-    /// Each moving via's stiffness under its own obstacle terms.
+    /// Each moving via's stiffness under its obstacle term, without what
+    /// only stops it.
     fn via_stiffness<'py>(
         &self,
         py: Python<'py>,
@@ -1114,7 +1115,8 @@ impl Problem {
     }
 
     /// Per member, each vertex's stiffness under its obstacle term, and
-    /// each via's under its own terms, at `polylines` and `positions` as
+    /// each via's under its obstacle term (`via_stiffness`), at
+    /// `polylines` and `positions` as
     /// `seen` shows them, searching through `lookups` if given.
     #[pyo3(signature = (polylines, positions, seen, lookups = None))]
     fn stiffness<'py>(
