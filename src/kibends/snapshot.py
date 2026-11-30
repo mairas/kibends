@@ -200,10 +200,12 @@ class Disc(NamedTuple):
 
 
 class ViaContact(NamedTuple):
-    """Same-net copper that touches a via; `track_id` is set for tracks."""
+    """Same-net copper that touches a via; `track_id` is set for tracks,
+    `via_id` for vias."""
 
     description: str
     track_id: str | None = None
+    via_id: str | None = None
 
 
 KICAD_MAX_ERROR = 0.005
@@ -1259,7 +1261,7 @@ def _via_contacts(
                 for d in discs
             )
         } | {
-            ViaContact(f"via {other.id}")
+            ViaContact(f"via {other.id}", via_id=other.id)
             for other in copper.vias
             if other.net == via.net
             and other.id != via.id
