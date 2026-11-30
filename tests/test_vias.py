@@ -12,6 +12,7 @@ from conftest import (
     FakeBoard,
     extract_chains,
     kipy_copper_zone,
+    kipy_group,
     kipy_pad,
     kipy_rect,
     kipy_track,
@@ -1244,6 +1245,20 @@ class TestSelectedCopperTouchingAVia:
         assert sum("t" in c.segment_ids for c in chains) == 2
         assert [m.via.id for m in movable] == ["v0", "v1"]
         assert warnings(log) == []
+
+    def test_a_selected_group_s_track_holds_only_the_via_owning_its_end(
+        self, log: list[str]
+    ) -> None:
+        # f0, held as drawn, ends on v0's centre, within the reach of v1's
+        # ring; the end is v0's.
+        vias = cluster_vias()
+        route = cluster_route()
+        group = kipy_group("Tuning Pattern", route[:1])
+
+        movable, _ = judge([group, *route[1:], *vias], route, vias)
+
+        assert [m.via.id for m in movable] == ["v1", "v2"]
+        assert reasons(log) == {"v0": "a track of a selected group ends at it"}
 
     @pytest.mark.parametrize("joined", [False, True])
     def test_a_chain_passing_it_on_a_layer_it_carries_no_end_on_holds_it(
