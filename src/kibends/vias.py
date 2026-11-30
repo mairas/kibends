@@ -333,22 +333,19 @@ def movable_vias(
     (`ZoneUnion.centres`). `nets` are the board's net names, which tell its
     diff pairs.
     """
-    chains_of: dict[str, set[int]] = defaultdict(set)
-    for k, c in enumerate(chains):
-        for s in c.segment_ids:
-            chains_of[s].add(k)
     owned = owned_ends(vias, chains)
+    joins = _Joins(owned, chains)
     movable: list[MovableVia] = []
     for via in vias:
         ends = owned[via.id]
-        ended = {end.chain for end in ends}
+        inside = tuple(zones.get(via.id, ()))
+        unions = zone_unions(inside)
+        kept = {chains[end.chain].layer for end in ends} | unions.keys()
         strangers = [
             c.description
             for c in contacts.get(via.id, ())
-            if c.track_id is None or chains_of[c.track_id].isdisjoint(ended)
+            if not joins.keeps(c, via.id, kept)
         ]
-        inside = tuple(zones.get(via.id, ()))
-        unions = zone_unions(inside)
         held = any(chains[end.chain].held for end in ends)
         reason = _fixed_reason(
             via, nets, strangers, bool(ends), bool(inside), held=held
@@ -364,6 +361,54 @@ def movable_vias(
                 f"Via {via.id} at {frame.point(via.position)} stays fixed: {reason}"
             )
     return movable
+
+
+class _Joins:
+    """The graph whose nodes are the chains and the selected vias, an edge
+    joining each chain to the via that owns each of its ends: a connection
+    the run keeps whatever moves, since a via that moves carries the ends it
+    owns and one that stays pins them."""
+
+    def __init__(
+        self, owned: Mapping[str, Sequence[ChainEnd]], chains: Sequence[Chain]
+    ) -> None:
+        """The graph of `chains` and the selected vias, by id in `owned`
+        with the ends each owns."""
+        links: dict[int | str, list[int | str]] = defaultdict(list)
+        for via_id, ends in owned.items():
+            for end in ends:
+                links[via_id].append(end.chain)
+                links[end.chain].append(via_id)
+        # Each node's connected part, named by one of its vias.
+        self._part: dict[int | str, str] = {}
+        for via_id in owned:
+            if via_id in self._part:
+                continue
+            self._part[via_id] = via_id
+            reached: list[int | str] = [via_id]
+            while reached:
+                for node in links[reached.pop()]:
+                    if node not in self._part:
+                        self._part[node] = via_id
+                        reached.append(node)
+        self._chains = chains
+        self._chains_of: dict[str, list[int]] = defaultdict(list)
+        for k, chain in enumerate(chains):
+            for s in chain.segment_ids:
+                self._chains_of[s].append(k)
+
+    def keeps(self, contact: ViaContact, via_id: str, layers: Collection[str]) -> bool:
+        """Whether the run keeps `contact`, copper touching the via `via_id`
+        or an end it owns, connected to it: a selected via joined to it, or
+        a track one of whose chains is joined to it, on one of `layers`."""
+        here = self._part[via_id]
+        if contact.track_id is None:
+            return contact.via_id is not None and self._part.get(contact.via_id) == here
+        of = self._chains_of.get(contact.track_id, [])
+        return (
+            any(self._part.get(k) == here for k in of)
+            and self._chains[of[0]].layer in layers
+        )
 
 
 def _fixed_reason(

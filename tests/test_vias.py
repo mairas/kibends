@@ -964,14 +964,19 @@ def through_cluster(prefix: str, layer: BL.ValueType, y: float) -> list[kbt.Trac
     ]
 
 
+def cluster_route() -> list[kbt.Track]:
+    """The tracks through `CLUSTER` on F.Cu and B.Cu."""
+    return [
+        *through_cluster("f", BL.BL_F_Cu, 0.0),
+        *through_cluster("b", BL.BL_B_Cu, 8.0),
+    ]
+
+
 def cluster() -> tuple[list[Via], list[Chain]]:
     """The vias of `CLUSTER` and the chains through them on F.Cu and B.Cu,
     every one selected."""
     vias = cluster_vias()
-    route = [
-        *through_cluster("f", BL.BL_F_Cu, 0.0),
-        *through_cluster("b", BL.BL_B_Cu, 8.0),
-    ]
+    route = cluster_route()
     _, chains = judge([*route, *vias], route, vias)
     return [via_from_kipy(v) for v in vias], chains
 
@@ -1092,6 +1097,185 @@ class TestEndOwners:
         assert [(m.via.id, len(m.ends)) for m in movable] == [("m", 2)]
         (through,) = [c for c in chains if c.segment_ids == ("d",)]
         assert (4.35, 4.75) in pinned_points(through)
+
+
+def reasons(log: list[str]) -> dict[str, str]:
+    """By via id, why each via that stays fixed does."""
+    return {
+        line.split()[2]: line.rstrip().split("stays fixed: ")[1]
+        for line in warnings(log)
+    }
+
+
+def judge_cluster(
+    extra: Sequence[kbt.Track] = (), *, pads: Sequence[kbt.Pad] = ()
+) -> list[str]:
+    """The ids of the vias of `CLUSTER` that move, every track through them
+    selected and the tracks `extra` and `pads` on the board."""
+    vias = cluster_vias()
+    route = cluster_route()
+    movable, _ = judge([*route, *vias], [*route, *extra], vias, pads=pads)
+    return [m.via.id for m in movable]
+
+
+class TestSelectedCopperTouchingAVia:
+    """Selected tracks and vias touching a via hold it only when the run does
+    not keep them connected to it, or when it would leave a layer they touch
+    it on."""
+
+    def test_every_via_of_a_selected_cluster_moves(self, log: list[str]) -> None:
+        # Each via touches its neighbours and the tracks ending at them.
+        assert judge_cluster() == ["v0", "v1", "v2"]
+        assert warnings(log) == []
+
+    def test_an_unselected_track_at_one_holds_it_and_the_neighbour_it_reaches(
+        self, log: list[str]
+    ) -> None:
+        # The 1.5 mm track's copper reaches 0.75 mm from its end at v0's
+        # centre, past v1's ring 1.1 - 0.5 = 0.6 mm away, and short of v2's,
+        # 1.7 mm away.
+        stub = kipy_track(
+            "u", "PWR", CLUSTER[0], (4.0, 9.0), width=1.5, layer=BL.BL_In1_Cu
+        )
+
+        assert judge_cluster([stub]) == ["v2"]
+        assert reasons(log) == {
+            "v0": "track u on In1.Cu connects to it",
+            "v1": "track u on In1.Cu connects to it",
+        }
+
+    def test_a_pad_touching_one_holds_it_alone(self, log: list[str]) -> None:
+        # The pad's edge lies 0.35 mm from v2's centre, 0.92 mm from v1's,
+        # beyond the 0.75 mm reach of the ends there.
+        pad = kipy_pad("p", "PWR", 6.2, 4.6, layers=(BL.BL_B_Cu,))
+
+        assert judge_cluster(pads=[pad]) == ["v0", "v1"]
+        assert reasons(log) == {"v2": "pad p connects to it"}
+
+    def test_two_touching_vias_joined_by_nothing_else_hold_each_other(
+        self, log: list[str]
+    ) -> None:
+        # Their rings overlap; each carries a chain to a pad of its own.
+        v = kipy_via("v", "SIG", *VIA)
+        w = kipy_via("w", "SIG", 4.5, 4.0)
+        route = [
+            kipy_track("a", "SIG", (0, 4), VIA),
+            kipy_track("e", "SIG", (4.5, 4), (9, 4), layer=BL.BL_B_Cu),
+        ]
+        pads = [
+            kipy_pad("p", "SIG", 0, 4),
+            kipy_pad("q", "SIG", 9, 4, layers=(BL.BL_B_Cu,)),
+        ]
+
+        movable, _ = judge([*route, v, w], route, [v, w], pads=pads)
+
+        assert movable == []
+        assert reasons(log) == {
+            "v": "via w connects to it",
+            "w": "via v connects to it",
+        }
+
+    def test_stacked_vias_each_carrying_a_chain_hold_each_other(
+        self, log: list[str]
+    ) -> None:
+        micro = kipy_via(
+            "micro",
+            "SIG",
+            *VIA,
+            via_type=ViaType.VT_MICRO,
+            span=(BL.BL_F_Cu, BL.BL_In1_Cu),
+        )
+        buried = kipy_via(
+            "buried",
+            "SIG",
+            *VIA,
+            via_type=ViaType.VT_BLIND_BURIED,
+            span=(BL.BL_In1_Cu, BL.BL_B_Cu),
+        )
+        route = [*front(), *back()]
+
+        movable, _ = judge([*route, micro, buried], route, [micro, buried])
+
+        assert movable == []
+        assert reasons(log) == {
+            "micro": "via buried connects to it",
+            "buried": "via micro connects to it",
+        }
+
+    def test_a_via_joined_to_a_locked_one_it_touches_moves(
+        self, log: list[str]
+    ) -> None:
+        # m's ends reach l's ring; the F.Cu chain joins them.
+        lock, m = (
+            kipy_via(i, "PWR", *at, diameter=1.0, drill=0.5, locked=i == "l")
+            for i, at in (("l", CLUSTER[0]), ("m", CLUSTER[1]))
+        )
+        route = [
+            kipy_track("f", "PWR", CLUSTER[0], CLUSTER[1], width=1.5),
+            kipy_track("g", "PWR", CLUSTER[1], (9.0, 4.0), width=1.5, layer=BL.BL_B_Cu),
+        ]
+
+        movable, chains = judge([*route, lock, m], route, [lock, m])
+
+        (moving,) = movable
+        assert moving.via.id == "m"
+        assert [end_point(chains, e) for e in moving.ends] == [CLUSTER[1]] * 2
+        assert reasons(log) == {"l": "it is locked"}
+
+    @pytest.mark.parametrize("toward", [1, -1], ids=["down", "up"])
+    def test_a_track_split_at_a_junction_is_joined_when_one_part_is(
+        self, log: list[str], toward: int
+    ) -> None:
+        # t runs from v1 and is split where s ends on it; its part ending at
+        # v1 is joined to v0 through v1 and the B.Cu chain, the other part to
+        # nothing. t's copper reaches v0's ring. Drawn down and up, so that
+        # the order of t's parts does not decide.
+        v0, v1 = cluster_vias()[:2]
+        x, y = CLUSTER[1]
+        route = [
+            kipy_track("a", "PWR", (0, 0), CLUSTER[0], width=1.5),
+            kipy_track("t", "PWR", CLUSTER[1], (x, y + 6 * toward), width=1.5),
+            kipy_track("s", "PWR", (9, y + 3 * toward), (x, y + 3 * toward), width=1.5),
+            kipy_track("b", "PWR", CLUSTER[0], CLUSTER[1], width=1.5, layer=BL.BL_B_Cu),
+        ]
+
+        movable, chains = judge([*route, v0, v1], route, [v0, v1])
+
+        assert sum("t" in c.segment_ids for c in chains) == 2
+        assert [m.via.id for m in movable] == ["v0", "v1"]
+        assert warnings(log) == []
+
+    @pytest.mark.parametrize("joined", [False, True])
+    def test_a_chain_passing_it_on_a_layer_it_carries_no_end_on_holds_it(
+        self, log: list[str], joined: bool
+    ) -> None:
+        # v carries the B.Cu chain to w's place; the F.Cu chain passes v with
+        # no vertex on its centre. With w there, both chains end at w, which
+        # joins the F.Cu chain to v, but v would slide off it.
+        v = kipy_via("v", "SIG", 2, 0)
+        w = kipy_via("w", "SIG", *VIA)
+        down = kipy_track("g", "SIG", (2, 0), VIA, layer=BL.BL_B_Cu)
+        vias = [v, w] if joined else [v]
+
+        movable, _ = judge([*front(), down, *vias], [*front(), down], vias)
+
+        assert [m.via.id for m in movable] == (["w"] if joined else [])
+        assert reasons(log) == {"v": "track a on F.Cu connects to it"}
+
+    def test_a_zone_on_the_layer_of_a_chain_passing_it_frees_it(
+        self, log: list[str]
+    ) -> None:
+        v = kipy_via("v", "SIG", 2, 0)
+        w = kipy_via("w", "SIG", *VIA)
+        down = kipy_track("g", "SIG", (2, 0), VIA, layer=BL.BL_B_Cu)
+        zone = sig_zone("top", (1, -1, 3, 1), [BL.BL_F_Cu])
+
+        movable, _ = judge(
+            [*front(), down, v, w], [*front(), down], [v, w], zones=[zone]
+        )
+
+        assert [m.via.id for m in movable] == ["v", "w"]
+        assert warnings(log) == []
 
 
 GROUND = frozenset({"GND", "AGND"})

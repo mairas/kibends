@@ -3183,7 +3183,7 @@ class TestMovingVias:
 
     @pytest.mark.parametrize(
         ("locked", "reason"),
-        [(False, "track u on F.Cu"), (True, "it is locked")],
+        [(False, "track u on F.Cu connects to it"), (True, "it is locked")],
         ids=["held-by-a-track", "locked"],
     )
     def test_an_end_a_staying_neighbour_owns_stays_on_it_as_the_via_moves(
