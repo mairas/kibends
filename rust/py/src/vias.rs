@@ -162,7 +162,8 @@ impl ViaPairs {
     }
 
     /// The term's value with the problem's vias at (n, 2) `positions`, and
-    /// its gradient at each via's centre.
+    /// its gradient at each via's centre, every via weighing 1
+    /// (`kibends_core::vias::pairs::ViaPairs::weighted_energy`).
     fn energy<'py>(
         &self,
         py: Python<'py>,
@@ -170,7 +171,8 @@ impl ViaPairs {
     ) -> PyResult<(f64, Points<'py>)> {
         let positions = points_of(&positions)?;
         same_lengths(&[positions.len(), self.inner.via_count()])?;
-        let (value, gradient) = self.inner.energy(&positions);
+        let ones = vec![1.0; positions.len()];
+        let (value, gradient) = self.inner.weighted_energy(&positions, &ones);
         Ok((value, vectors(py, &gradient)?))
     }
 }

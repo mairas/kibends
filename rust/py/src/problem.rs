@@ -177,9 +177,10 @@ impl Member {
     /// `spacing`, the one the centreline is laid out at, which set its fold
     /// length (`kibends_core::members::Section::layout_limits`), and with
     /// `hinged` its energy's bend-radius hinge at the limit, each edge
-    /// weighed by the spacing.
+    /// weighed by the spacing; weighed by width as `weighs_as` wide, none
+    /// for its track width (`kibends_core::members::Member::weighs_as`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, contacts, section = None, limit = None, spacing = None, hinged = true))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, contacts, section = None, limit = None, spacing = None, hinged = true, weighs_as = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -193,6 +194,7 @@ impl Member {
         limit: Option<f64>,
         spacing: Option<f64>,
         hinged: bool,
+        weighs_as: Option<f64>,
     ) -> PyResult<Self> {
         let parts = if section.is_some() { 2 } else { 1 };
         check_count("shown tracks", shown.len(), parts)?;
@@ -219,6 +221,8 @@ impl Member {
                     bend,
                     hinged,
                 }),
+                weighs_as,
+                weight: 1.0,
             },
         })
     }
@@ -945,8 +949,12 @@ impl Problem {
     /// names at those distances, each moving via with its `diameter`, its
     /// static `fields` and its `stops`, what the vias' full terms see
     /// (`repel`) and what their stops see (`stop`), the pairwise term
-    /// `pairs` and the energy's `params`.
+    /// `pairs` and the energy's `params`. With `weight_by_width`, its
+    /// members and vias are weighed by width, each via by the members
+    /// whose ends `carried` lists for it
+    /// (`kibends_core::optimize::problem::Problem::weigh_by_width`).
     #[new]
+    #[pyo3(signature = (members, rings, diameters, fields, stops, repel, stop, pairs, params, carried = Vec::new(), weight_by_width = false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         members: PyRef<'_, Members>,
@@ -958,6 +966,8 @@ impl Problem {
         stop: PyRef<'_, ViaSight>,
         pairs: Option<PyRef<'_, ViaPairs>>,
         params: Params,
+        carried: Vec<Vec<usize>>,
+        weight_by_width: bool,
     ) -> PyResult<Self> {
         let count = members.inner.len();
         let vias = diameters.len();
@@ -983,18 +993,27 @@ impl Problem {
                 diameter,
                 field: field.0,
                 stops: stops.map(|s| s.0),
+                weight: 1.0,
             })
             .collect();
+        let mut problem = problem::Problem {
+            members: members.inner.as_ref().clone(),
+            rings: rings_of(&rings, count)?,
+            vias,
+            repel: repel.inner.clone(),
+            stop: stop.inner.clone(),
+            pairs: pairs.map(|p| p.inner.clone()),
+            params: params.0,
+        };
+        if weight_by_width {
+            check_count("carried lists", carried.len(), problem.vias.len())?;
+            if let Some(&i) = carried.iter().flatten().find(|&&i| i >= count) {
+                return Err(invalid(format!("member {i} out of range 0..{count}")));
+            }
+            problem.weigh_by_width(&carried);
+        }
         Ok(Self {
-            inner: Arc::new(problem::Problem {
-                members: members.inner.as_ref().clone(),
-                rings: rings_of(&rings, count)?,
-                vias,
-                repel: repel.inner.clone(),
-                stop: stop.inner.clone(),
-                pairs: pairs.map(|p| p.inner.clone()),
-                params: params.0,
-            }),
+            inner: Arc::new(problem),
         })
     }
 

@@ -65,8 +65,11 @@
 //! moves nothing by `settled_change` and moves nothing back, when its lowest
 //! energy levels off against the run's decrease (`state::levelled_off`), or
 //! when its lowest energy and its tracks' length stall over `stall_window`
-//! bursts, the energy by a tolerance for each moving member and via and the
-//! length by one (`stalled`). At a coarse level any of
+//! bursts, the energy by a tolerance for each unit of the moving members'
+//! and vias' summed weight (`problem::Problem::stall_weight`), and the
+//! length, each track's times its member's weight, by one (`stalled`);
+//! every weight is 1 unless the problem is weighed by width
+//! (`problem::Problem::weigh_by_width`). At a coarse level any of
 //! these hands over to the next level instead (`state`), so only the final
 //! level gives up. The settle threshold and
 //! the energy's tolerance hold per member, so that a problem and far-apart
@@ -189,10 +192,13 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NotFinite(pub f64);
 
-/// Whether a problem of `members` moving members and `vias` moving vias
+/// Whether a problem whose moving members and vias weigh `weight` in sum
 /// has stalled: over `stall_window` bursts its lowest energy fell by no
-/// more than `stall_tolerance` for each member and via, and its tracks'
-/// summed `lengths` by no more than one tolerance.
+/// more than `stall_tolerance` for each unit of that weight, and its
+/// tracks' summed `lengths`, each weighted as its energy is, by no more
+/// than one tolerance.
+/// With every weight 1 (`problem::Problem::weigh_by_width`) the weight is
+/// the count of moving members and vias.
 ///
 /// The energy side counts per member and via, so that a problem and two
 /// far-apart copies of it stall together on it. Moving vias that repel
@@ -209,21 +215,14 @@ pub struct NotFinite(pub f64);
 /// longer).
 /// Measured in https://github.com/mairas/kibends/issues/138 and
 /// https://github.com/mairas/kibends/issues/114.
-pub fn stalled(
-    lowest: &[f64],
-    lengths: &[f64],
-    settings: &Settings,
-    members: usize,
-    vias: usize,
-) -> bool {
+pub fn stalled(lowest: &[f64], lengths: &[f64], settings: &Settings, weight: f64) -> bool {
     let window = settings.stall_window;
     if lowest.len() <= window {
         return false;
     }
     let gain = lowest[lowest.len() - 1 - window] - lowest[lowest.len() - 1];
     let shortened = lengths[lengths.len() - 1 - window] - lengths[lengths.len() - 1];
-    gain <= settings.stall_tolerance * (members + vias) as f64
-        && shortened <= settings.stall_tolerance
+    gain <= settings.stall_tolerance * weight && shortened <= settings.stall_tolerance
 }
 
 /// What one burst cost and moved, for the run's caller to log.
@@ -241,7 +240,7 @@ pub struct BurstReport {
     /// What L-BFGS says ended it; empty for a burst that did not run it.
     pub message: String,
     /// The lowest energy the problem's bursts have reached, and its
-    /// tracks' summed length after this one, as the stall rule takes them.
+    /// tracks' summed length after this one, unweighted.
     pub lowest: f64,
     pub length: f64,
     /// The problem's free members, and each one's length and shape change
@@ -418,15 +417,29 @@ mod tests {
     fn a_problem_stalls_when_energy_and_length_stop_falling_over_the_window() {
         let s = settings();
         let flat = [10.0, 9.9998, 9.9996, 9.9995];
-        assert!(!stalled(&flat[..3], &flat[..3], &s, 1, 0));
-        assert!(stalled(&flat, &flat, &s, 1, 0));
+        assert!(!stalled(&flat[..3], &flat[..3], &s, 1.0));
+        assert!(stalled(&flat, &flat, &s, 1.0));
         let falling = [10.0, 9.0, 8.0, 7.0];
-        assert!(!stalled(&falling, &flat, &s, 1, 0));
+        assert!(!stalled(&falling, &flat, &s, 1.0));
         // The energy's tolerance grows with the members and vias, the
         // length's does not.
         let slow = [10.0, 9.9992, 9.9985, 9.998];
-        assert!(!stalled(&slow, &flat, &s, 1, 0));
-        assert!(stalled(&slow, &flat, &s, 2, 1));
-        assert!(!stalled(&flat, &slow, &s, 2, 1));
+        assert!(!stalled(&slow, &flat, &s, 1.0));
+        assert!(stalled(&slow, &flat, &s, 3.0));
+        assert!(!stalled(&flat, &slow, &s, 3.0));
+    }
+
+    #[test]
+    fn the_energy_side_allows_a_tolerance_per_unit_of_summed_weight() {
+        let s = settings();
+        let flat = [10.0, 10.0, 10.0, 10.0];
+        // A gain of 1.2 tolerances: past one unweighted member's share,
+        // within a member weighing 1.5.
+        let gain = [10.0, 9.9996, 9.9992, 9.9988];
+        assert!(!stalled(&gain, &flat, &s, 1.0));
+        assert!(stalled(&gain, &flat, &s, 1.5));
+        // The length side stays one tolerance, whatever the weight.
+        let shortening = [10.0, 9.9996, 9.9992, 9.9988];
+        assert!(!stalled(&flat, &shortening, &s, 7.5));
     }
 }

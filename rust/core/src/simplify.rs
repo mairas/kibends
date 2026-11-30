@@ -500,6 +500,8 @@ mod tests {
             width: WIDTH,
             contacts: Vec::new(),
             section: None,
+            weighs_as: None,
+            weight: 1.0,
         }
     }
 

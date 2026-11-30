@@ -160,6 +160,7 @@ use crate::contacts::contacts_left;
 use crate::field::Field;
 use crate::field::chain::ChainField;
 use crate::geometry::V2;
+use crate::members::Member;
 use crate::numeric::{python_max, python_min, python_sum};
 use crate::polylines::{self, LayoutLimits, count_violations, shape_change, subdivide};
 use crate::seen::Seen;
@@ -576,6 +577,21 @@ impl Shared {
     /// The summed length of the selected tracks at `polylines`, a
     /// section's as its two tracks, mm.
     pub fn length(&self, polylines: &[Vec<V2>]) -> f64 {
+        self.length_times(polylines, |_| 1.0)
+    }
+
+    /// The summed length of the selected tracks at `polylines`, each
+    /// times its member's weight (`members::Member::weight`), mm: the
+    /// length the stall rule takes, the plain length when every weight
+    /// is 1.
+    pub fn weighted_length(&self, polylines: &[Vec<V2>]) -> f64 {
+        self.length_times(polylines, |m| m.weight)
+    }
+
+    /// The summed length of the selected tracks at `polylines`, each times
+    /// `factor` of its member, mm. A factor of 1 is exact, so it leaves
+    /// the plain length to the bit.
+    fn length_times(&self, polylines: &[Vec<V2>], factor: fn(&Member) -> f64) -> f64 {
         python_sum(
             self.setup
                 .energy
@@ -586,7 +602,7 @@ impl Shared {
                 .flat_map(|(m, points)| {
                     m.shown(points)
                         .into_iter()
-                        .map(|track| polylines::length(&track))
+                        .map(|track| factor(m) * polylines::length(&track))
                         .collect::<Vec<_>>()
                 }),
         )
@@ -1055,7 +1071,7 @@ impl State {
             (input.clone(), seen)
         };
         let energy = shared.energy_of(&now, &seen)?;
-        let length = shared.length(&now.points);
+        let length = shared.weighted_length(&now.points);
         Ok(Self {
             best: now.clone(),
             input,
@@ -1338,7 +1354,7 @@ impl State {
         self.energy = self.shared.energy_of(&self.now, &self.seen)?;
         self.keep();
         self.lowest = vec![self.energy];
-        self.lengths = vec![self.length()];
+        self.lengths = vec![self.weighted_length()];
         self.abnormal_streak = 0;
         Ok(())
     }
@@ -1390,6 +1406,11 @@ impl State {
     /// a section's as its two tracks, mm.
     pub fn length(&self) -> f64 {
         self.shared.length(&self.now.points)
+    }
+
+    /// `Shared::weighted_length` at the current state.
+    pub fn weighted_length(&self) -> f64 {
+        self.shared.weighted_length(&self.now.points)
     }
 
     /// For each member, then each via, whether at `polylines` and
@@ -1496,8 +1517,9 @@ impl State {
 
     /// Each of `layout`'s variables' stiffness at its start: that of the
     /// length term, of the members' obstacle terms and of the moving vias'
-    /// (`problem::Problem::stiffness`), summed over the vertices it
-    /// moves. `seen` and `lookups` are as for the objective.
+    /// (`problem::Problem::stiffness`), each weighed as the energy weighs
+    /// it, summed over the vertices it moves. `seen` and `lookups` are as
+    /// for the objective.
     pub fn stiffness(
         &self,
         layout: &Layout,
@@ -1510,7 +1532,16 @@ impl State {
             seen,
             lookups,
         );
-        let mut stiffness = layout::length_stiffness(layout);
+        let weights: Vec<f64> = self
+            .shared
+            .setup
+            .energy
+            .members
+            .members
+            .iter()
+            .map(|m| m.weight)
+            .collect();
+        let mut stiffness = layout::length_stiffness(layout, &weights);
         for (per_vertex, index) in per_member.iter().zip(&layout.index) {
             for (&s, i) in per_vertex.iter().zip(index) {
                 if let Some(i) = *i {
@@ -1637,7 +1668,7 @@ impl State {
         let lowest = python_min(self.lowest[self.lowest.len() - 1], self.energy);
         self.lowest.push(lowest);
         let length = self.length();
-        self.lengths.push(length);
+        self.lengths.push(self.weighted_length());
         let ran = burst.ran;
         if ran.abnormal {
             self.abnormal_bursts += 1;
@@ -1675,8 +1706,7 @@ impl State {
                                 &self.lowest,
                                 &self.lengths,
                                 settings,
-                                self.free.len(),
-                                shared.setup.vias.len(),
+                                shared.setup.energy.stall_weight(&self.free),
                             )))));
         // A burst a stop or the time limit cut before it accepted an
         // iteration has not descended: it is where it started.
@@ -1955,6 +1985,8 @@ mod tests {
                     width: 0.2,
                     contacts: vec![],
                     section: None,
+                    weighs_as: None,
+                    weight: 1.0,
                 }
             })
             .collect();
@@ -2020,6 +2052,7 @@ mod tests {
                     diameter: 0.6,
                     field: v.copper.clone(),
                     stops: None,
+                    weight: 1.0,
                 })
                 .collect(),
             repel: ViaSight::new(&none, &none, count),
@@ -2375,6 +2408,76 @@ mod tests {
         let (gain, shortened) = over_the_window(&p);
         assert!(members * tolerance < gain && gain <= (members + vias) * tolerance);
         assert!(shortened <= tolerance);
+    }
+
+    /// `problem` straight in free space with its via under the via, its
+    /// chain weighing `weight`.
+    fn weighed_problem(weight: f64) -> State {
+        let trace = Trace {
+            net: "N0".into(),
+            width: 0.2,
+            clearance: 0.2,
+        };
+        let member = Member {
+            layer: "L0".into(),
+            viewer: trace.clone(),
+            ignored: vec![trace.net.clone()],
+            shown: vec![trace],
+            field: Arc::new(FreeSpace),
+            width: 0.2,
+            contacts: vec![],
+            section: None,
+            weighs_as: None,
+            weight,
+        };
+        let setup = MemberSetup {
+            original: vec![V2::new(0.0, 0.0), V2::new(5.0, 0.0), V2::new(10.0, 0.0)],
+            anchors: vec![true, false, true],
+            contacts: vec![],
+            held: false,
+        };
+        state(
+            vec![member],
+            vec![setup],
+            vec![(VIA_AT, under_the_via())],
+            vec![vec![]],
+            settings(),
+        )
+    }
+
+    /// A chain weight whose share with the via's admits `WEIGHED_GAIN`.
+    const MEMBER_WEIGHT: f64 = 2.0;
+    /// A window's energy gain, in stall tolerances: past an unweighted
+    /// chain's and via's shares, within those of a chain weighing
+    /// MEMBER_WEIGHT and the via.
+    const WEIGHED_GAIN: f64 = 2.5;
+
+    #[test]
+    fn a_problem_stalls_on_the_share_its_members_weights_add() {
+        let tolerance = settings().stall_tolerance;
+        let window = settings().stall_window as f64;
+        let gain_per_burst = WEIGHED_GAIN * tolerance / window;
+
+        let mut weighed = weighed_problem(MEMBER_WEIGHT);
+        let outcome = run(&mut weighed, &mut aimed(0.0, gain_per_burst), CAP);
+        let mut plain = weighed_problem(1.0);
+        run(&mut plain, &mut aimed(0.0, gain_per_burst), CAP);
+
+        assert_ne!(outcome, Outcome::IterationCap);
+        assert_eq!(weighed.lowest.len(), LEVEL_WINDOW + 1);
+        let (gain, _) = over_the_window(&weighed);
+        assert!(2.0 * tolerance < gain && gain <= (MEMBER_WEIGHT + 1.0) * tolerance);
+        assert!(plain.lowest.len() > LEVEL_WINDOW + 1);
+    }
+
+    #[test]
+    fn the_stall_rule_takes_each_track_s_length_by_its_weight() {
+        let weighed = weighed_problem(MEMBER_WEIGHT);
+        let plain = weighed_problem(1.0);
+
+        assert_eq!(weighed.length(), plain.length());
+        assert_eq!(weighed.lengths, vec![MEMBER_WEIGHT * plain.length()]);
+        assert_eq!(plain.lengths, vec![plain.length()]);
     }
 
     #[test]
@@ -3261,6 +3364,8 @@ mod tests {
             width: 0.2,
             contacts: vec![],
             section: None,
+            weighs_as: None,
+            weight: 1.0,
         };
         let section = Member {
             layer: "L".to_string(),
@@ -3288,6 +3393,8 @@ mod tests {
                 bend: None,
                 hinged: false,
             }),
+            weighs_as: None,
+            weight: 1.0,
         };
         let setup = |original: Vec<V2>, held: bool| MemberSetup {
             anchors: (0..original.len())
@@ -3480,6 +3587,8 @@ mod tests {
             width: 0.2,
             contacts: vec![],
             section: None,
+            weighs_as: None,
+            weight: 1.0,
         };
         let setup = MemberSetup {
             anchors: (0..original.len())

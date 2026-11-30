@@ -541,7 +541,7 @@ class Member:
     A chain, or a coupled section as its centreline
     (`kibends_core::members::Member`).
     """
-    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, contacts: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True) -> Member:
+    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, contacts: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None) -> Member:
         r"""
         On `layer`, keeping clear of the others as the track `viewer`,
         ignoring the tracks of the nets `ignored`, showing the others the
@@ -551,7 +551,8 @@ class Member:
         `spacing`, the one the centreline is laid out at, which set its fold
         length (`kibends_core::members::Section::layout_limits`), and with
         `hinged` its energy's bend-radius hinge at the limit, each edge
-        weighed by the spacing.
+        weighed by the spacing; weighed by width as `weighs_as` wide, none
+        for its track width (`kibends_core::members::Member::weighs_as`).
         """
 
 @typing.final
@@ -755,13 +756,16 @@ class Problem:
     The members, moving vias and terms of one problem
     (`kibends_core::optimize::problem::Problem`).
     """
-    def __new__(cls, members: Members, rings: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], diameters: typing.Sequence[builtins.float], fields: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stops: typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]], repel: ViaSight, stop: ViaSight, pairs: typing.Optional[ViaPairs], params: energy.EnergyParams) -> Problem:
+    def __new__(cls, members: Members, rings: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], diameters: typing.Sequence[builtins.float], fields: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stops: typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]], repel: ViaSight, stop: ViaSight, pairs: typing.Optional[ViaPairs], params: energy.EnergyParams, carried: typing.Sequence[typing.Sequence[builtins.int]] = [], weight_by_width: builtins.bool = False) -> Problem:
         r"""
         The problem of `members`, the vias seen by the members `rings`
         names at those distances, each moving via with its `diameter`, its
         static `fields` and its `stops`, what the vias' full terms see
         (`repel`) and what their stops see (`stop`), the pairwise term
-        `pairs` and the energy's `params`.
+        `pairs` and the energy's `params`. With `weight_by_width`, its
+        members and vias are weighed by width, each via by the members
+        whose ends `carried` lists for it
+        (`kibends_core::optimize::problem::Problem::weigh_by_width`).
         """
     def seen(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]]) -> Seen:
         r"""
@@ -1243,7 +1247,8 @@ class ViaPairs:
     def energy(self, positions: numpy.typing.NDArray[numpy.float64]) -> tuple[builtins.float, numpy.typing.NDArray[numpy.float64]]:
         r"""
         The term's value with the problem's vias at (n, 2) `positions`, and
-        its gradient at each via's centre.
+        its gradient at each via's centre, every via weighing 1
+        (`kibends_core::vias::pairs::ViaPairs::weighted_energy`).
         """
 
 @typing.final
@@ -1645,11 +1650,11 @@ def split_via_obstacles(board: BoardItems, via: Via, split: typing.Sequence[buil
     (`kibends_core::field::build::via_obstacles`).
     """
 
-def stalled(lowest: typing.Sequence[builtins.float], lengths: typing.Sequence[builtins.float], window: builtins.int, tolerance: builtins.float, members: builtins.int, vias: builtins.int) -> builtins.bool:
+def stalled(lowest: typing.Sequence[builtins.float], lengths: typing.Sequence[builtins.float], window: builtins.int, tolerance: builtins.float, weight: builtins.float) -> builtins.bool:
     r"""
-    Whether a problem of `members` moving members and `vias` moving vias
+    Whether a problem whose moving members and vias weigh `weight` in sum
     has stalled: over `window` bursts its `lowest` energy fell by no more
-    than `tolerance` for each member and via, and its tracks' summed
+    than `tolerance` for each unit of that weight, and its tracks' summed
     `lengths` by no more than one tolerance
     (`kibends_core::optimize::stalled`).
     """

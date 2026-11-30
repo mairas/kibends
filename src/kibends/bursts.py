@@ -94,8 +94,10 @@ class OptimizerSettings:
     https://github.com/mairas/kibends/issues/28."""
     stall_tolerance: float = 1e-3
     """A problem settles when, over `stall_window` of its bursts, its best
-    energy improved by less than this for each moving member and via and
-    its tracks shortened by less than this in all (`optimize.stalled`).
+    energy improved by less than this for each unit of the moving members'
+    and vias' summed weight and its tracks, each length times its weight,
+    shortened by less than this in all (`kibends_core::optimize::stalled`).
+    Every weight is 1 unless `weight_by_width`.
     The energy is in mm of track length, so this is 1 µm of length: in
     flat stretches the shapes keep wandering by tens of µm while the
     energy creeps down by far less."""
@@ -126,6 +128,14 @@ class OptimizerSettings:
     coarse level goes on at the next and the limit counts again; with none
     there, the run keeps its best state, as at the iteration cap
     (`optimize.optimize_chains`). None for no limit."""
+    weight_by_width: bool = False
+    """Multiply each selected track's whole energy by its width over the
+    narrowest selected track's, so that where a wide track and a thin one
+    compete for room, the thin one gives way; each moving via by the
+    largest such weight of the tracks whose ends it carries
+    (`kibends_core::optimize::problem::Problem::weigh_by_width`). The stall
+    rule then allows its tolerance per unit of summed weight. Off, or with
+    one width, the run is as without it, bit for bit."""
 
     def __post_init__(self) -> None:
         if self.spacing <= 0.0:

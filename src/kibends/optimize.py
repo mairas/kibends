@@ -160,18 +160,17 @@ def stalled(
     members: int,
     vias: int = 0,
 ) -> bool:
-    """Whether a problem of `members` moving members and `vias` moving vias
-    has stalled: over `stall_window` bursts its lowest energy fell by no
-    more than `stall_tolerance` for each member and via, and its tracks'
-    summed `lengths` by no more than one tolerance
+    """Whether a problem of `members` moving members and `vias` moving vias,
+    each of weight 1, has stalled: over `stall_window` bursts its lowest
+    energy fell by no more than `stall_tolerance` for each member and via,
+    and its tracks' summed `lengths` by no more than one tolerance
     (`kibends_core::optimize::stalled`)."""
     return _core.stalled(
         list(lowest_energies),
         list(lengths),
         settings.stall_window,
         settings.stall_tolerance,
-        members,
-        vias,
+        float(members + vias),
     )
 
 
@@ -888,6 +887,8 @@ class _Problem:
             self.via_stop,
             None if self.pairs is None else self.pairs.core,
             params,
+            [[i for i, _, _ in via.carried] for via in vias],
+            settings.weight_by_width,
         )
         """The problem's energy and what its members see of each other
         (`kibends_core::optimize::problem`)."""

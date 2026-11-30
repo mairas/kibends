@@ -569,6 +569,34 @@ class TestPair:
         assert math.dist(a, b) >= apart - INSIDE_TOLERANCE
 
 
+class TestWeightByWidth:
+    WEIGHED = replace(COARSE, weight_by_width=True)
+
+    def test_one_width_runs_as_without_it_to_the_bit(self) -> None:
+        scenario = scenarios.via_pair()
+
+        plain = run(scenario)
+        weighed = run(scenario, self.WEIGHED)
+
+        assert weighed.iterations == plain.iterations
+        assert weighed.vias == plain.vias
+        for a, b in zip(weighed.chains, plain.chains, strict=True):
+            assert np.array_equal(a.polyline, b.polyline)
+
+    def test_a_loose_width_change_moves_to_shorten_the_wide_route(self) -> None:
+        scenario = scenarios.width_change()
+
+        def wide_length(settings: OptimizerSettings) -> float:
+            result = optimize_chains(
+                scenario.chains, scenario.params, settings, pair_gaps={}
+            )
+            return length(result.chains[0].polyline)
+
+        # Unweighted, the junction may lie anywhere on the straight line;
+        # weighted, the wide route costs twice as much a millimetre.
+        assert wide_length(self.WEIGHED) < wide_length(COARSE) / 2
+
+
 REACHED = 0.01
 """How close, mm, a via that nothing holds comes at COARSE settings to
 where its chains pull it, with ample room for round-off between machines."""

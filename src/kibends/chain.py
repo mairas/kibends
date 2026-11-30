@@ -36,10 +36,11 @@ dragged onto it, is split there into tracks that end on the centre
 overlaps a via's ring off its centre reaches the centre through a stub
 (`_stubs`): a straight track from the point of the copper nearest the
 centre, as wide as the copper there allows (`stub_width`), so that the
-copper does not change. A stub foot inside a track splits it, and becomes
-a junction. Via centres, stub feet and the points where stubs of the
-selection join a track are all found on the tracks as drawn, and each
-track is split once at all of them; a point within
+copper does not change. Weighed by width, a stub weighs as the track it
+hangs off (`Chain.weighs_as`), whose current it carries. A stub foot
+inside a track splits it, and becomes a junction. Via centres, stub feet
+and the points where stubs of the selection join a track are all found
+on the tracks as drawn, and each track is split once at all of them; a point within
 `JUNCTION_TOLERANCE_NM` of an earlier one on the same track is that one.
 Every connection between a selected track and a via so becomes a chain end
 on the via's centre, which KiCad's drag of the via carries.
@@ -120,6 +121,9 @@ class Segment:
     locked: bool = False
     held: bool = False
     """It came from a selected group, and stays as drawn (`Chain.held`)."""
+    weighs_as: int | None = None
+    """A stub's width to weigh by: that of the track it hangs off, nm
+    (`_stubs`). None for its own."""
 
 
 Adjacency = dict[NmPoint, list[Segment]]
@@ -232,6 +236,12 @@ class Chain:
     loose_in_ring: tuple[Point2, ...] = ()
     """Its ends that are loose inside a via's ring (`_in_a_reached_ring`):
     each may move on its own, though no other chain shares it."""
+    weighs_as: float | None = None
+    """The width in mm it weighs as when tracks are weighed by width, where
+    that is not `width`: a stub's to a via's centre is as wide as the
+    copper allows, but carries the current of the track it hangs off, so
+    it weighs as the widest such track among its segments. None for
+    `width`."""
 
     def with_slides_pinned(self) -> Chain:
         """The chain with each sliding vertex pinned where it is."""
@@ -605,6 +615,7 @@ def split_chains(
                 start=moved.get(stub.foot, stub.foot),
                 end=stub.centre,
                 width=stub.width,
+                weighs_as=stub.track.width,
             )
             for stub in stubs
         ]
@@ -914,6 +925,7 @@ def _chain(
     pinned = [pin or p in centres for p, pin in zip(points, pinned, strict=True)]
     if closed:
         points, pinned, within = _cut_loop(points, pinned, within)
+    stubs = [s.weighs_as for s in _edges_of(adjacency) if s.weighs_as is not None]
     return Chain(
         points=tuple(points),
         pinned=tuple(pinned),
@@ -927,6 +939,7 @@ def _chain(
         loose_in_ring=tuple(
             _mm(p) for p in dict.fromkeys((walk[0], walk[-1])) if p in in_rings
         ),
+        weighs_as=max(stubs) / NM_PER_MM if stubs else None,
     )
 
 
