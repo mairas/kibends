@@ -52,7 +52,10 @@ it need not touch it in the same place:
   or via, so moving them would leave the tracks behind.
 
 KiCad connects a track to a pad or via wherever their copper overlaps, so
-these rules keep every connection.
+these rules keep every connection. A via that moves may leave a chain none
+of whose ends it carries, and a chain end that a moving via carries may leave
+another via it touched, but only where the selection joins the two through
+other chains and vias, which keep the connection (see [Vias](#vias)).
 
 ## Junctions and T-ends
 
@@ -99,13 +102,26 @@ via moves when all of these hold:
 - it is not locked;
 - it is not on a net of a differential pair (see
   [Differential pairs](differential-pairs.md#vias));
-- every copper item touching it, on a layer it spans, is the end of a
-  selected chain or a zone of its net, and no other copper touches those
-  ends;
-- no track of a selected group ends at it;
+- every copper item of its net touching it, or touching a chain end it
+  carries, on a layer it spans, is a zone of its net, or a selected track
+  or via that the selection joins to it (below);
+- on each layer where a selected track touches it, it carries a chain end
+  on that layer, or a zone of its net reaches it there;
+- it carries no end of a selected group's track;
 - it is not at the edge of a zone of its net, where moving it might lose
   the connection it has now;
-- a selected chain ends at it, or a zone of its net reaches it.
+- it carries a chain end, or a zone of its net reaches it.
+
+A chain end that overlaps several selected vias of its net belongs to the
+nearest of them: that via carries it when it moves and holds it when it
+stays. The selection joins two selected vias when selected chains lead
+from one to the other through selected vias, each chain with one end
+belonging to the via before it and the other to the via after it. It
+joins a selected track to a via when one of the chains the track is part
+of has an end belonging to that via or to a via joined to it. These
+connections hold whichever of the vias move, so moving a via loses
+nothing joined to it. Unselected and locked tracks, pads, copper shapes
+and unselected vias are never joined.
 
 One chain end is enough. A pad's fan-out via moves along its track toward
 the pad until the pad stops it, unless the via may sit in the pad (Allow
@@ -116,12 +132,22 @@ does not check via-in-pad.
 Where two selected tracks meet at the centre of a moving via, the chain is
 cut there into two chains that end at the via, and both move with it. A
 selected track that passes over a via without a corner at its centre
-counts as other copper touching it, and the via stays.
+holds the via where it is unless the selection joins the two, and a chain
+on the track's layer ends at the via or a zone of its net reaches the via
+on that layer. Otherwise the via could slide off the track and be left
+connecting a single layer.
+
+Vias of one net set close together, such as a few vias where a wide track
+changes layers, may touch each other and the tracks ending at their
+neighbours. When selected tracks run from via to via, the selection joins
+them, and each moves on its own. They may draw closer together, down to
+the hole-to-hole clearance.
 
 Through, blind, buried and micro vias move alike, each on the layers it
 spans. Copper on a layer a via does not reach neither moves with it nor
 holds it. Stacked vias of one net, such as a micro via on a buried via,
-hold each other where they are.
+touch each other, so they hold each other where they are unless selected
+chains join them through another selected via.
 
 ### Why a selected via stays
 
@@ -130,9 +156,13 @@ A selected via that does not move stays because:
 - it is locked;
 - it is on a net of a differential pair;
 - a track of a selected group ends at it;
-- other copper touches it, or touches a chain end it would carry: an
-  unselected track, a selected track that passes over it, a pad, a copper
-  shape or another via of its net;
+- other copper of its net touches it, or touches a chain end it would
+  carry: an unselected or locked track, a pad, a copper shape, an
+  unselected via, or a selected track or via that the selection does not
+  join to it;
+- a selected track touches it on a layer where no selected chain ends at
+  it and no zone of its net reaches it, such as a track passing over it
+  without a corner at its centre;
 - it sits at the edge of a zone of its net, so moving it might lose the
   connection it has now;
 - no selected track ends at it and no zone of its net reaches it.

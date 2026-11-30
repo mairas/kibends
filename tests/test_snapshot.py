@@ -1152,7 +1152,7 @@ class TestViaContacts:
                 ViaContact("pad back"),
                 ViaContact("track front on F.Cu", "front"),
                 ViaContact("track inner on In1.Cu", "inner"),
-                ViaContact("via w"),
+                ViaContact("via w", via_id="w"),
             )
         }
 

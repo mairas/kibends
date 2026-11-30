@@ -1,5 +1,5 @@
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from itertools import pairwise
 
@@ -9,15 +9,18 @@ from shapely.geometry import LineString, Point, Polygon, box
 
 from kibends.chain import (
     NM_PER_MM,
+    NO_CUTS,
     Chain,
     ChainError,
     Contact,
+    Cuts,
     SameNetTrack,
     Segment,
     shared_track_groups,
 )
 from kibends.coords import UserFrame
 from kibends.snapshot import Arc, Disc
+from kibends.vias import carries
 
 WIDTH_NM = 250_000
 LAYER = "F.Cu"
@@ -947,13 +950,25 @@ class TestLoops:
 VIA_RADIUS_MM = 0.3
 
 
+def cuts_of(rings: Sequence[Disc]) -> Cuts:
+    """Cuts by vias of copper `rings`, none other selected, so that each
+    carries the chain ends within its reach."""
+
+    def carried(end: tuple[float, float], width: float) -> bool:
+        return any(carries(r, end, width) for r in rings)
+
+    return Cuts(rings, carried)
+
+
 def cut_at(
     point: tuple[float, float], layer: str = LAYER, net: str = NET
-) -> Callable[[str, str], list[Disc]]:
+) -> Callable[[str, str], Cuts]:
     """Cuts at a via centred on `point` for `net` on `layer` alone."""
 
-    def cuts(on: str, of: str) -> list[Disc]:
-        return [Disc(point, VIA_RADIUS_MM)] if (on, of) == (layer, net) else []
+    def cuts(on: str, of: str) -> Cuts:
+        if (on, of) == (layer, net):
+            return cuts_of([Disc(point, VIA_RADIUS_MM)])
+        return NO_CUTS
 
     return cuts
 
@@ -1001,8 +1016,10 @@ class TestCuts:
         assert len(chain.points) == 4
 
     def test_a_loop_cut_at_two_points_is_two_pieces_pinned_at_both(self) -> None:
-        def cuts(_layer: str, _net: str) -> list[Disc]:
-            return [Disc((10.0, 0.0), VIA_RADIUS_MM), Disc((0.0, 10.0), VIA_RADIUS_MM)]
+        def cuts(_layer: str, _net: str) -> Cuts:
+            return cuts_of(
+                [Disc((10.0, 0.0), VIA_RADIUS_MM), Disc((0.0, 10.0), VIA_RADIUS_MM)]
+            )
 
         chains = extract_chains(square_loop(), frame=BOARD_FRAME, cuts=cuts)
 

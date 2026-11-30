@@ -30,11 +30,15 @@ end stubs on the track or check the ratsnest.
 
 A route through a via is one chain per layer. A selected via that may move
 cuts the chains with a vertex on its centre into chains that end there,
-pinned. Neither its copper nor the chain ends it carries (`carries`) pin,
-so that they do not tether the chains it carries; `vias` then decides which
-do move, and `run` extracts the chains again with the fixed ones whole and
-their copper pinning. A chain that passes a via with no vertex on its
-centre is not cut there, and holds it fixed.
+pinned. Neither its copper nor the chain ends it carries (`Cuts.carried`)
+pin, so that they do not tether the chains it carries; an end within its
+reach that a via standing still owns pins as other copper does. `vias`
+decides which ends each via owns and which vias move, and `run` extracts
+the chains again with the fixed ones whole and their copper pinning. A
+chain that passes a via with no vertex on its centre is not cut there. It
+holds the via fixed unless other chains and selected vias join it to the
+via and the via keeps a connection on its layer (`vias`); a via that moves
+then neither holds nor carries it.
 
 Units: segment endpoints and widths are integer nanometres, as KiCad stores
 them, so that endpoint matching and deduplication are exact. Same-net copper
@@ -140,6 +144,23 @@ class Contact:
 SameNetCopper = BaseGeometry | SameNetTrack | Contact
 
 
+class Cuts(NamedTuple):
+    """The vias that cut the chains of one layer and net (`split_chains`)."""
+
+    rings: Collection[Disc]
+    """Their copper, mm: a chain with a vertex on one's centre ends there."""
+    carried: Callable[[Point2, float], bool]
+    """Whether one of them carries the chain end at a point, of a width,
+    mm: such an end pins no other chain."""
+
+
+def _carries_none(_end: Point2, _width: float) -> bool:
+    return False
+
+
+NO_CUTS = Cuts((), _carries_none)
+
+
 @dataclass(frozen=True)
 class Chain:
     """An ordered polyline in mm that replaces the segments in `segment_ids`.
@@ -193,7 +214,7 @@ def split_chains(
     *,
     frame: UserFrame,
     left_out: Callable[[str], None] = logger.debug,
-    cuts: Callable[[str, str], Collection[Disc]] = lambda _layer, _net: (),
+    cuts: Callable[[str, str], Cuts] = lambda _layer, _net: NO_CUTS,
 ) -> list[Chain]:
     """Split the unlocked segments `kept` into chains, one per connected
     piece, or raise when none is left or has length; `split_locked` splits
@@ -224,10 +245,10 @@ def split_chains(
     other's, unless a via of `cuts` carries that end. Where they overlap or
     cross away from their ends, nothing pins either: copper of one net does
     not interact, and the run may move them apart. `cuts(layer, net)` gives
-    the copper, in mm, of the vias that may move or that move: the pieces
-    are also split at each centre that is a vertex, into chains that end
+    the vias that may move or that move (`Cuts`): the pieces are also split
+    at each centre of their copper that is a vertex, into chains that end
     there, pinned, as at any chain end, unless it is a junction, and the
-    chain ends each carries (`carries`) pin no other chain. Held segments
+    chain ends they carry pin no other chain. Held segments
     (`Segment.held`) and the others are split apart in the same way, and a
     chain of held ones is held whole (`Chain.held`). The `locked` segments
     pin the chains they touch on their layer.
@@ -261,8 +282,8 @@ def split_chains(
             if len(segs) > MAX_CHAIN_DEGREE or _width_change(p, segs)
         }
         # Exact float equality is nanometre equality: see `Contact.anchor`.
-        rings = cuts(layer, net)
-        cut_mm = {ring.centre for ring in rings}
+        cut = cuts(layer, net)
+        cut_mm = {ring.centre for ring in cut.rings}
         cut_vertices = {
             p
             for p, segs in adjacency.items()
@@ -301,8 +322,7 @@ def split_chains(
             (k, SameNetTrack(Point(_mm(p)), width / NM_PER_MM))
             for k, (width, adjacency, _) in enumerate(pieces)
             for p, at in adjacency.items()
-            if len(at) == 1
-            and not any(carries(ring, _mm(p), width / NM_PER_MM) for ring in rings)
+            if len(at) == 1 and not cut.carried(_mm(p), width / NM_PER_MM)
         ]
         copper = _CopperIndex(
             [*fixed, *(t for _, t in ends)],
@@ -342,12 +362,6 @@ def split_chains(
     return sorted(
         chains, key=lambda c: (c.net, c.layer, c.points[0], c.width, c.points)
     )
-
-
-def carries(ring: Disc, end: Point2, width: float) -> bool:
-    """Whether a via of copper `ring` carries the end at `end` of a chain
-    of `width` on a layer it reaches: their copper overlaps."""
-    return math.dist(end, ring.centre) <= ring.radius + width / 2
 
 
 def _held(chain: Chain) -> Chain:

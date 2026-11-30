@@ -137,10 +137,10 @@ from kibends.vias import (
     StaticVia,
     ViaInput,
     carried_copper,
-    carried_ends,
     chain_cuts,
     may_move,
     movable_vias,
+    owned_ends,
     pairs_with,
 )
 
@@ -549,17 +549,17 @@ def _read(
     # Selected vias without tracks that can be modified leave no chains: only
     # the stitching vias among them move.
     chained = bool(kept) or not selection.vias
-    # Pins never change a chain's order or ends, which is all the copper a
-    # via carries and `movable_vias` look at.
+    # Pins never change a chain's order or ends, which is all that the
+    # ends' owners among every selected via, and `movable_vias`, look at.
     carried = carried_copper(
-        may,
+        selection.vias,
         split_chains(
             kept,
             locked,
             lambda _l, _n: (),
             frame=frame,
             left_out=lambda _line: None,
-            cuts=chain_cuts(may),
+            cuts=chain_cuts(may, selection.vias),
         )
         if may and chained
         else [],
@@ -582,7 +582,9 @@ def _read(
     # before the copper is final says what it leaves out.
     notes: list[str] = []
     chains = (
-        _extract_chains(kept, locked, snapshots, may, frame, notes.append)
+        _extract_chains(
+            kept, locked, snapshots, may, selection.vias, frame, notes.append
+        )
         if chained
         else []
     )
@@ -597,16 +599,21 @@ def _read(
     moving = [m.via for m in movable]
     if chained and {v.id for v in moving} != {v.id for v in may}:
         notes = []
-        chains = _extract_chains(kept, locked, snapshots, moving, frame, notes.append)
+        chains = _extract_chains(
+            kept, locked, snapshots, moving, selection.vias, frame, notes.append
+        )
     chains, snapshots = _leave_out(
         _Extracted(kept, locked, snapshots, chains, notes),
         whole,
         replaced,
         moving,
+        selection.vias,
         frame,
     )
-    # Extracting again may order the chains differently.
-    movable = [replace(m, ends=carried_ends(m.via, chains)) for m in movable]
+    # Extracting again may order the chains differently, and leaves the
+    # chains through a via that stays whole; an end it owns stays pinned.
+    owned = owned_ends(selection.vias, chains)
+    movable = [replace(m, ends=owned[m.via.id]) for m in movable]
     read_scope = Scope(
         ScopeKind.BOARD if selection.whole_board else ScopeKind.SELECTION,
         len({s.id for s in selected}),
@@ -649,13 +656,15 @@ def _leave_out(
     whole: BoardSnapshot,
     replaced: Collection[str],
     moving: Sequence[Via],
+    selected: Sequence[Via],
     frame: UserFrame,
 ) -> tuple[list[Chain], dict[str, LayerSnapshot]]:
     """The final chains and the layers they are extracted over. The selected
     tracks no chain of `extracted` took are taken out of the `replaced`
     ones and stay on the board as unselected copper, which pins and blocks
-    the chains as any other does, and the chains are extracted again; the
-    extraction's notes on them are logged."""
+    the chains as any other does, and the chains are extracted again, cut
+    at the vias `moving` among the `selected` ones; the extraction's notes
+    on them are logged."""
     kept, locked, snapshots, chains, notes = extracted
     left_out = {s.id for s in kept} - {i for c in chains for i in c.segment_ids}
     if not left_out:
@@ -667,7 +676,9 @@ def _leave_out(
     if not still:
         return [], snapshots
     return (
-        _extract_chains(still, locked, snapshots, moving, frame, logger.debug),
+        _extract_chains(
+            still, locked, snapshots, moving, selected, frame, logger.debug
+        ),
         snapshots,
     )
 
@@ -905,14 +916,16 @@ def _extract_chains(
     locked: Sequence[Segment],
     snapshots: Mapping[str, LayerSnapshot],
     moving: Sequence[Via],
+    selected: Sequence[Via],
     frame: UserFrame,
     left_out: Callable[[str], None],
 ) -> list[Chain]:
     """The chains of the selection split into `kept` and `locked`, held by
     the same-net copper of their layers but the vias `moving`: pinned where
     it touches them, or, for pads and vias, kept by a vertex inside. The
-    vias `moving` cut the chains through their centres instead. Each piece
-    that forms no chain is said to `left_out`."""
+    vias `moving` cut the chains through their centres instead, and carry
+    the ends they own among the `selected` ones. Each piece that forms no
+    chain is said to `left_out`."""
     ids = {v.id for v in moving}
 
     def copper(layer: str, net: str) -> list[SameNetCopper]:
@@ -928,7 +941,7 @@ def _extract_chains(
         copper,
         frame=frame,
         left_out=left_out,
-        cuts=chain_cuts(moving),
+        cuts=chain_cuts(moving, selected),
     )
 
 
