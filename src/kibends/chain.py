@@ -364,13 +364,6 @@ def split_chains(
     )
 
 
-def carries(ring: Disc, end: Point2, width: float) -> bool:
-    """Whether a via of copper `ring` may carry the end at `end` of a chain
-    of `width` on a layer it reaches: their copper overlaps. Of the vias
-    that may, the nearest owns it (`vias.end_owner`)."""
-    return math.dist(end, ring.centre) <= ring.radius + width / 2
-
-
 def _held(chain: Chain) -> Chain:
     """`chain` held as drawn."""
     pinned = (True,) * len(chain.points)

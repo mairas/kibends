@@ -79,7 +79,7 @@ from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
 from kibends.bursts import INSIDE_TOLERANCE
-from kibends.chain import Chain, Cuts, Point2, carries
+from kibends.chain import Chain, Cuts, Point2
 from kibends.coords import UserFrame
 from kibends.energy import ObstacleField
 from kibends.obstacles import CompositeField, containment, core_via, plain_shapes
@@ -282,6 +282,13 @@ def end_owner(candidates: Sequence[Via], end: Point2, width: float) -> Via | Non
     """
     reaching = [v for v in candidates if carries(v.ring, end, width)]
     return min(reaching, key=lambda v: (math.dist(end, v.position), v.id), default=None)
+
+
+def carries(ring: Disc, end: Point2, width: float) -> bool:
+    """Whether a via of copper `ring` may carry the end at `end` of a chain
+    of `width` on a layer it reaches: their copper overlaps. Of the vias
+    that may, the nearest owns it (`end_owner`)."""
+    return math.dist(end, ring.centre) <= ring.radius + width / 2
 
 
 def owned_ends(

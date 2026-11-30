@@ -16,11 +16,11 @@ from kibends.chain import (
     Cuts,
     SameNetTrack,
     Segment,
-    carries,
     shared_track_groups,
 )
 from kibends.coords import UserFrame
 from kibends.snapshot import Arc, Disc
+from kibends.vias import carries
 
 WIDTH_NM = 250_000
 LAYER = "F.Cu"
