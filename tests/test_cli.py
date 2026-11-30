@@ -3102,6 +3102,59 @@ def through_via_board(
     )
 
 
+SWAP = ((4.0, 4.0), (5.1, 4.0), (6.2, 4.0))
+"""Three 1 mm PWR vias 1.1 mm apart where `layer_swap_board`'s 1.5 mm
+track changes layers: each via's ring is within reach of the ends on its
+neighbours' centres."""
+SWAP_DRILL = 0.5
+SWAP_APART = SWAP_DRILL + HOLE_TO_HOLE - INSIDE_TOLERANCE - NM_ROUNDING
+"""mm the centres of two vias of `SWAP` keep at least once committed: a
+drill plus the run's hole-to-hole, less the depth the optimizer's guard
+ignores and KiCad's rounding."""
+SWAP_ENDS = {"v0": (2, 1), "v1": (2, 2), "v2": (1, 2)}
+"""By via of `layer_swap_board`, how many of its tracks end on the via's
+centre on F.Cu and on B.Cu."""
+
+
+def layer_swap_board(unselected: Sequence[kbt.Track] = ()) -> CommitBoard:
+    """PWR from (0, 0) on F.Cu through the selected vias at `SWAP` and back
+    up to (10, 0) on B.Cu, both layers running between the vias with a vertex
+    on each centre, every track selected and `unselected` on the board too.
+    Pulled straight, the route draws the vias up toward y = 0."""
+    vias = [
+        kipy_via(f"v{k}", "PWR", *at, diameter=1.0, drill=SWAP_DRILL)
+        for k, at in enumerate(SWAP)
+    ]
+    route = [
+        kipy_track(f"{prefix}{k}", "PWR", a, b, width=1.5, layer=layer)
+        for prefix, layer, points in (
+            ("f", BL.BL_F_Cu, [(0.0, 0.0), *SWAP]),
+            ("b", BL.BL_B_Cu, [*SWAP, (10.0, 0.0)]),
+        )
+        for k, (a, b) in enumerate(itertools.pairwise(points))
+    ]
+    return CommitBoard(
+        selection=[*route, *vias], tracks=[*route, *unselected], vias=vias
+    )
+
+
+def ends_at(
+    board: CommitBoard, centres: Iterable[tuple[int, int]]
+) -> dict[tuple[int, int], tuple[int, int]]:
+    """By centre among `centres`, how many committed track ends lie on it on
+    F.Cu and on B.Cu."""
+    on = {
+        layer: [(p.x, p.y) for t in created_on(board, layer) for p in (t.start, t.end)]
+        for layer in (BL.BL_F_Cu, BL.BL_B_Cu)
+    }
+    return {c: (on[BL.BL_F_Cu].count(c), on[BL.BL_B_Cu].count(c)) for c in centres}
+
+
+def board_ids(board: CommitBoard) -> set[str]:
+    """The ids of the tracks and vias on `board`."""
+    return {i.id.value for i in [*board.tracks, *board.vias]}
+
+
 @pytest.mark.usefixtures("coarse_optimizer")
 class TestMovingVias:
     def test_moves_the_via_with_its_chains_in_one_commit(
@@ -3215,6 +3268,54 @@ class TestMovingVias:
         assert VIA_NM in on_front and at in on_front
         (stays,) = [line for line in log if "stays fixed" in line]
         assert "Via f " in stays and reason in stays
+
+    def test_each_via_of_a_layer_swap_moves_carrying_its_ends(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(layer_swap_board())
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        assert board.calls == COMMIT_CALLS
+        assert sorted(board.deleted) == sorted(board_ids(board))
+        centres = [(v.position.x, v.position.y) for v in created_vias(board)]
+        # Pulled up to the line of the route's far ends, each carrying its
+        # ends on both layers to its new centre.
+        assert all(y < nm(1) for _, y in centres)
+        assert sorted(ends_at(board, centres).values()) == sorted(SWAP_ENDS.values())
+        pitches = [
+            math.dist(a, b) / NM_PER_MM for a, b in itertools.combinations(centres, 2)
+        ]
+        assert min(pitches) >= SWAP_APART
+        # Drawn together, so that hole-to-hole is what holds them apart.
+        assert min(pitches) < math.dist(SWAP[0], SWAP[1])
+
+    def test_an_unselected_track_at_a_layer_swap_holds_only_its_via(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # Narrower than 0.7 mm, the track's copper at v0 reaches neither v1's
+        # ring nor the discs of the ends v1 carries.
+        holder = kipy_track("u", "PWR", SWAP[0], (4, 9), width=0.5, layer=BL.BL_B_Cu)
+        board = connect.to(layer_swap_board([holder]))
+
+        run()
+
+        (stays,) = [line for line in log if "stays fixed" in line]
+        assert "Via v0 " in stays and "track u on B.Cu" in stays
+        # Not cut at v0, which stays, f0 and f1 are one chain, replaced whole.
+        assert sorted(board.deleted) == sorted(board_ids(board) - {"u", "v0"})
+        held = (nm(SWAP[0][0]), nm(SWAP[0][1]))
+        assert ends_at(board, [held]) == {held: SWAP_ENDS["v0"]}
+        centres = [(v.position.x, v.position.y) for v in created_vias(board)]
+        moved = {counts: c for c, counts in ends_at(board, centres).items()}
+        assert moved.keys() == {SWAP_ENDS["v1"], SWAP_ENDS["v2"]}
+        for via_id, (x, y) in (("v1", SWAP[1]), ("v2", SWAP[2])):
+            assert math.dist(moved[SWAP_ENDS[via_id]], (nm(x), nm(y))) > nm(0.1)
+        assert all(
+            math.dist(a, b) / NM_PER_MM >= SWAP_APART
+            for a, b in itertools.combinations([held, *centres], 2)
+        )
 
     def test_a_via_at_a_width_change_carries_both_ends(
         self, connect: Connector
