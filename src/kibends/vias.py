@@ -72,6 +72,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import pairwise
 from typing import NamedTuple
 
 import numpy as np
@@ -81,7 +82,7 @@ from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
 from kibends.bursts import INSIDE_TOLERANCE
-from kibends.chain import Chain, Cuts, Point2
+from kibends.chain import PIN_MERGE_TOLERANCE_MM, Chain, Cuts, Point2
 from kibends.coords import UserFrame
 from kibends.energy import ObstacleField
 from kibends.obstacles import CompositeField, containment, core_via, plain_shapes
@@ -267,8 +268,8 @@ def chain_cuts(
     def cuts(layer: str, net: str) -> Cuts:
         candidates = _candidates(selected, layer, net)
 
-        def carried(end: Point2, width: float) -> bool:
-            owner = end_owner(candidates, end, width)
+        def carried(end: Point2) -> bool:
+            owner = end_owner(candidates, end)
             return owner is not None and owner.id in ids
 
         return Cuts([v.ring for v in candidates if v.id in ids], carried)
@@ -276,21 +277,22 @@ def chain_cuts(
     return cuts
 
 
-def end_owner(candidates: Sequence[Via], end: Point2, width: float) -> Via | None:
-    """Which of `candidates`, vias of the net of a chain end at `end` of
-    `width` that reach its layer, owns it: the nearest whose copper the
-    end's overlaps (`carries`), the smaller id among equally near ones, so
-    that the order of `candidates` does not matter; None if none overlaps.
-    """
-    reaching = [v for v in candidates if carries(v.ring, end, width)]
-    return min(reaching, key=lambda v: (math.dist(end, v.position), v.id), default=None)
+def end_owner(candidates: Sequence[Via], end: Point2) -> Via | None:
+    """Which of `candidates`, vias of the net of a chain end at `end` that
+    reach its layer, owns it: one on whose centre it lies (`carries`), the
+    nearer, then the smaller id among vias stacked there, so that the order
+    of `candidates` does not matter; None if it lies on no centre."""
+    on = [v for v in candidates if carries(v.ring, end)]
+    return min(on, key=lambda v: (math.dist(end, v.position), v.id), default=None)
 
 
-def carries(ring: Disc, end: Point2, width: float) -> bool:
-    """Whether a via of copper `ring` may carry the end at `end` of a chain
-    of `width` on a layer it reaches: their copper overlaps. Of the vias
-    that may, the nearest owns it (`end_owner`)."""
-    return math.dist(end, ring.centre) <= ring.radius + width / 2
+def carries(ring: Disc, end: Point2) -> bool:
+    """Whether a via of copper `ring` may carry a chain end at `end` on a
+    layer it reaches: the end lies on its centre, to nanometre rounding.
+    KiCad's drag of a via carries only the track ends there, and an end
+    elsewhere inside its copper reaches the centre through a stub
+    (`chain.split_chains`)."""
+    return math.dist(end, ring.centre) <= PIN_MERGE_TOLERANCE_MM
 
 
 def owned_ends(
@@ -304,7 +306,7 @@ def owned_ends(
     for k, chain in enumerate(chains):
         candidates = _candidates(vias, chain.layer, chain.net)
         for last, point in ((False, chain.points[0]), (True, chain.points[-1])):
-            owner = end_owner(candidates, point, chain.width)
+            owner = end_owner(candidates, point)
             if owner is not None:
                 owned[owner.id].append(ChainEnd(k, last))
     return {via_id: tuple(ends) for via_id, ends in owned.items()}
@@ -387,9 +389,11 @@ def movable_vias(
 
 class _Joins:
     """The graph whose nodes are the chains and the selected vias, an edge
-    joining each chain to the via that owns each of its ends: a connection
-    the run keeps whatever moves, since a via that moves carries the ends it
-    owns and one that stays pins them."""
+    joining each chain to the via that owns each of its ends, and the chains
+    of one layer and net that share an end: connections the run keeps
+    whatever moves, since a via that moves carries the ends it owns and one
+    that stays pins them, and ends that meet stay one point, pinned there,
+    carried together or moving together as a junction's."""
 
     def __init__(
         self, owned: Mapping[str, Sequence[ChainEnd]], chains: Sequence[Chain]
@@ -401,6 +405,14 @@ class _Joins:
             for end in ends:
                 links[via_id].append(end.chain)
                 links[end.chain].append(via_id)
+        meeting: dict[tuple[str, str, Point2], list[int]] = defaultdict(list)
+        for k, chain in enumerate(chains):
+            for p in dict.fromkeys((chain.points[0], chain.points[-1])):
+                meeting[chain.layer, chain.net, p].append(k)
+        for at in meeting.values():
+            for a, b in pairwise(at):
+                links[a].append(b)
+                links[b].append(a)
         # Each node's connected part, named by one of its vias.
         self._part: dict[int | str, str] = {}
         for via_id in owned:

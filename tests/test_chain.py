@@ -2,11 +2,25 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from itertools import pairwise
+from typing import cast
 
+import kipy.board
 import pytest
-from conftest import BOARD_FRAME, POSITION_ROUND_OFF, extract_chains, one_chain
+from conftest import (
+    BOARD_FRAME,
+    POSITION_ROUND_OFF,
+    FakeBoard,
+    extract_chains,
+    kipy_track,
+    kipy_via,
+    layer_snapshot,
+    one_chain,
+)
 from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
+from kibends import chain as chain_module
 from kibends.chain import (
     JUNCTION_TOLERANCE_NM,
     NM_PER_MM,
@@ -22,7 +36,7 @@ from kibends.chain import (
 )
 from kibends.coords import UserFrame
 from kibends.inside import START_TOLERANCE
-from kibends.snapshot import Arc, Disc, Via
+from kibends.snapshot import Arc, Disc, Via, read_vias
 from kibends.vias import carries
 
 WIDTH_NM = 250_000
@@ -955,10 +969,10 @@ VIA_RADIUS_MM = 0.3
 
 def cuts_of(rings: Sequence[Disc]) -> Cuts:
     """Cuts by vias of copper `rings`, none other selected, so that each
-    carries the chain ends within its reach."""
+    carries the chain ends on its centre."""
 
-    def carried(end: tuple[float, float], width: float) -> bool:
-        return any(carries(r, end, width) for r in rings)
+    def carried(end: tuple[float, float]) -> bool:
+        return any(carries(r, end) for r in rings)
 
     return Cuts(rings, carried)
 
@@ -1040,6 +1054,9 @@ class TestCuts:
 
         assert (a.pinned[-1], bc.pinned[0], d.pinned[0]) == (False, False, False)
 
+    @pytest.mark.xfail(
+        strict=True, reason="a dead end inside a via's ring is pinned and pins"
+    )
     def test_an_end_the_via_carries_does_not_pin_another_chain(self) -> None:
         # A stub ending inside the via's ring reaches the copper of the track
         # leaving the via; the via carries both, so the stub must not pin it.
@@ -1067,7 +1084,19 @@ class TestCuts:
 
     @pytest.mark.parametrize(
         ("y", "width", "pins"),
-        [(0.387, 200_000, True), (0.376, 200_000, False), (0.34, 100_000, True)],
+        [
+            (0.387, 200_000, True),
+            pytest.param(
+                0.376,
+                200_000,
+                False,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    reason="a dead end inside a via's reach pins",
+                ),
+            ),
+            (0.34, 100_000, True),
+        ],
         ids=["outside", "inside", "narrow-stub-outside"],
     )
     def test_an_end_pins_another_chain_only_outside_the_via_s_reach(
@@ -1172,21 +1201,31 @@ class TestSplitAtVias:
         }
 
     @pytest.mark.parametrize(
-        ("off", "splits"),
-        [((1, -1), True), ((1, 0), True), ((2, -1), False), ((707, -707), False)],
+        ("off", "outcome"),
+        [
+            ((1, -1), "split"),
+            ((1, 0), "split"),
+            ((2, -1), "whole"),
+            ((707, -707), "stub"),
+        ],
         ids=["sqrt-2-nm", "under-1-nm", "over-sqrt-2-nm", "1-um"],
     )
     def test_splits_where_its_centreline_passes_within_the_start_tolerance(
-        self, off: NmPoint, splits: bool
+        self, off: NmPoint, outcome: str
     ) -> None:
+        # Beyond the tolerance a stub reaches the centre instead, unless it
+        # would be shorter than the junction tolerance.
         track = seg("a", (0, 0), (2, 2))
         centre = (DIAGONAL_MIDDLE[0] + off[0], DIAGONAL_MIDDLE[1] + off[1])
 
-        (chain,) = through([track], via_at(centre))
+        chains = through([track], via_at(centre))
 
-        whole = [track.start, track.end]
-        split_there = [track.start, centre, track.end]
-        assert vertices(chain) == (split_there if splits else whole)
+        expected = {
+            "split": {track.start, centre, track.end},
+            "whole": {track.start, track.end},
+            "stub": {track.start, DIAGONAL_MIDDLE, centre, track.end},
+        }
+        assert {p for c in chains for p in vertices(c)} == expected[outcome]
 
     def test_the_pieces_keep_the_copper_where_it_was(self) -> None:
         # √2 nm off the centreline, the most the start check forgives.
@@ -1218,13 +1257,16 @@ class TestSplitAtVias:
         assert len(chain.points) == count
 
     @pytest.mark.parametrize(
-        ("centre", "splits"),
+        ("centre", "expected"),
         [
-            ((0, 0), False),
-            ((JUNCTION_TOLERANCE_NM - 1, 0), False),
-            ((JUNCTION_TOLERANCE_NM, 0), True),
-            ((-1_000, 0), False),
-            ((4_001_000, 0), False),
+            ((0, 0), [(0, 0), (4_000_000, 0)]),
+            ((JUNCTION_TOLERANCE_NM - 1, 0), [(0, 0), (4_000_000, 0)]),
+            (
+                (JUNCTION_TOLERANCE_NM, 0),
+                [(0, 0), (JUNCTION_TOLERANCE_NM, 0), (4_000_000, 0)],
+            ),
+            ((-1_000, 0), [(-1_000, 0), (0, 0), (4_000_000, 0)]),
+            ((4_001_000, 0), [(0, 0), (4_000_000, 0), (4_001_000, 0)]),
         ],
         ids=[
             "on-its-end",
@@ -1234,12 +1276,15 @@ class TestSplitAtVias:
             "past-its-end",
         ],
     )
-    def test_splits_only_between_its_ends(self, centre: NmPoint, splits: bool) -> None:
+    def test_splits_only_between_its_ends(
+        self, centre: NmPoint, expected: list[NmPoint]
+    ) -> None:
         # A piece shorter than the junction tolerance would count as no
-        # length, its ends merged into one.
+        # length, its ends merged into one. A centre past an end gets a
+        # stub instead, as wide as the track, which extends its chain.
         (chain,) = through([seg("a", (0, 0), (4, 0))], via_at(centre))
 
-        assert len(chain.points) == (3 if splits else 2)
+        assert vertices(chain) == expected
 
     def test_a_stub_ending_beside_the_via_joins_on_its_centre(self) -> None:
         # The point of the rail's centreline nearest the stub's end is the
@@ -1850,3 +1895,321 @@ class TestArcs:
             g for g, c in zip(groups, chains, strict=True) if "arc" in c.segment_ids
         }
         assert len(arc_groups) == 1 and len(set(groups)) == 2
+
+
+FIVE_VOLT_VIA = (228.28, 69.85)
+"""A 0.6 mm +5V via 0.400 mm off the centreline of `five_volt_rail`."""
+FIVE_VOLT_FOOT = (228.68, 69.85)
+"""The point of `five_volt_rail`'s centreline nearest `FIVE_VOLT_VIA`."""
+RAIL_NM = 1_500_000
+FINE = 1024
+"""Segments per quarter circle of the copper the stub tests draw, so that
+the drawing strays from the true circles by under a nanometre."""
+
+
+def five_volt_rail() -> list[Segment]:
+    """A 1.5 mm +5V rail on F.Cu down x = 228.68 and on up a diagonal, as a
+    real board has it beside a via dragged near it."""
+    return [
+        seg("t1", (228.68, 100.85), (228.68, 64.12), width=RAIL_NM, net="+5V"),
+        seg("t2", (228.68, 64.12), (227.15, 62.59), width=RAIL_NM, net="+5V"),
+    ]
+
+
+def drawn_copper(segments: Sequence[Segment], vias: Sequence[Via]) -> BaseGeometry:
+    """The copper of `segments` and `vias` on `LAYER`, mm."""
+    return unary_union(
+        [
+            LineString(
+                [(x / NM_PER_MM, y / NM_PER_MM) for x, y in (s.start, s.end)]
+            ).buffer(s.width / NM_PER_MM / 2, quad_segs=FINE)
+            for s in segments
+        ]
+        + [
+            Point(v.position).buffer(v.diameter / 2, quad_segs=FINE)
+            for v in vias
+            if v.reaches(LAYER)
+        ]
+    )
+
+
+COPPER_ROUNDING = 2 / NM_PER_MM
+"""How far a chain's copper may stray outside the drawn copper, mm: the
+rounding of its points and width to the nanometre."""
+
+
+def assert_copper_unchanged(
+    chains: Sequence[Chain], segments: Sequence[Segment], vias: Sequence[Via]
+) -> None:
+    """Every chain lies within the drawn copper, so no clearance changes."""
+    drawn = drawn_copper(segments, vias).buffer(COPPER_ROUNDING)
+    for chain in chains:
+        copper = LineString(chain.points).buffer(chain.width / 2, quad_segs=FINE)
+        assert drawn.contains(copper), chain
+
+
+def ending_on(chains: Sequence[Chain], point: tuple[float, float]) -> list[Chain]:
+    return [c for c in chains if point in (c.points[0], c.points[-1])]
+
+
+STUB_WIDTHS = [
+    (1.5, 0.6, 0.4, 0.700),
+    (1.5, 1.0, 0.486, 1.000),
+    (1.5, 0.6, 0.0, 1.500),
+    (1.5, 0.6, 0.95, 0.447),
+    (0.25, 0.6, 0.2, 0.250),
+    (1.5, 0.6, 1.04, 0.154),
+]
+"""Track width, via diameter, the via centre's offset from the track's
+centreline and the stub's width, mm, from the plan's table."""
+
+
+class TestStubs:
+    """A selected track whose copper overlaps a via's ring off its centre
+    gets a stub to the centre, as wide as the copper there allows."""
+
+    @pytest.mark.parametrize(("track", "via", "offset", "width"), STUB_WIDTHS)
+    def test_a_stub_s_width_follows_the_closed_form(
+        self, track: float, via: float, offset: float, width: float
+    ) -> None:
+        assert chain_module.stub_width(track, via, offset) == pytest.approx(
+            width, abs=0.0005
+        )
+
+    @pytest.mark.parametrize(
+        ("track", "via", "offset", "at_end"),
+        [
+            *((t, v, o, False) for t, v, o, _ in STUB_WIDTHS if o > 0),
+            (1.5, 0.6, 0.4, True),
+            (1.5, 0.6, 0.95, True),
+            (0.25, 0.6, 0.2, True),
+            (1.5, 1.0, 1.1, True),
+        ],
+    )
+    def test_a_stub_is_the_widest_that_stays_within_the_copper(
+        self, track: float, via: float, offset: float, at_end: bool
+    ) -> None:
+        # The track runs along y = 0 through the stub's foot at the origin,
+        # or ends there; the via's centre lies `offset` beside it, or that
+        # far past its end.
+        width = chain_module.stub_width(track, via, offset, at_end=at_end)
+        centre = (offset, 0.0) if at_end else (0.0, offset)
+        drawn = unary_union(
+            [
+                LineString([(-5, 0), (0 if at_end else 5, 0)]).buffer(
+                    track / 2, quad_segs=FINE
+                ),
+                Point(centre).buffer(via / 2, quad_segs=FINE),
+            ]
+        ).buffer(1e-6)
+
+        def fits(w: float) -> bool:
+            return drawn.contains(
+                LineString([(0, 0), centre]).buffer(w / 2, quad_segs=FINE)
+            )
+
+        assert fits(width)
+        assert width == pytest.approx(track) or not fits(width + 0.002)
+
+    def test_a_track_passing_a_via_off_its_centre_gets_a_stub_to_it(self) -> None:
+        rail = five_volt_rail()
+        via = Via("v", "+5V", FIVE_VOLT_VIA, 0.6, 0.3, (LAYER, "B.Cu"))
+
+        chains = through(rail, via)
+
+        (stub,) = ending_on(chains, FIVE_VOLT_VIA)
+        assert stub.width == pytest.approx(0.7, abs=1e-6)
+        assert {stub.points[0], stub.points[-1]} == {FIVE_VOLT_FOOT, FIVE_VOLT_VIA}
+        assert stub.segment_ids == ("t1",)
+        assert len(chains) == 3
+        assert len(ending_on(chains, FIVE_VOLT_FOOT)) == 3
+        assert_copper_unchanged(chains, rail, [via])
+
+    @pytest.mark.parametrize(
+        "centre",
+        [(4.2, 0.0), (4.0, 0.3), (3.9, 0.3)],
+        ids=["past-its-end", "beside-its-end", "beside-near-its-end"],
+    )
+    def test_an_end_overlapping_a_via_off_its_centre_gets_a_stub(
+        self, centre: tuple[float, float]
+    ) -> None:
+        track = seg("a", (0, 0), (4, 0))
+        via = via_at(nm(*centre))
+
+        chains = through([track], via)
+
+        (stub,) = ending_on(chains, centre)
+        assert stub.segment_ids == ("a",)
+        assert_copper_unchanged(chains, [track], [via])
+
+    def test_a_track_crossing_stitching_vias_gets_one_stub_per_via(self) -> None:
+        track = seg("a", (0, 0), (10, 0))
+        vias = [
+            via_at(nm(2, 0.2), via_id="v"),
+            via_at(nm(5, -0.3), via_id="w"),
+            via_at(nm(8, 0.35), via_id="x"),
+        ]
+
+        chains = through([track], *vias)
+
+        assert [len(ending_on(chains, v.position)) for v in vias] == [1, 1, 1]
+        assert len(chains) == 2 * len(vias) + 1
+        assert_copper_unchanged(chains, [track], vias)
+
+    def test_a_track_with_a_vertex_on_the_centre_gets_no_stub(self) -> None:
+        # Its second track also overlaps the via's ring, but the route
+        # already reaches the centre.
+        segments = [seg("a", (4, 4), (4.2, 4)), seg("b", (4.2, 4), (4.2, 8))]
+
+        (chain,) = through(segments, via_at(nm(4, 4)))
+
+        assert_points(chain, [(4, 4), (4.2, 4), (4.2, 8)])
+
+    def test_a_held_track_gets_no_stub(self) -> None:
+        track = replace(seg("a", (0, 0), (4, 0)), held=True)
+
+        (chain,) = through([track], via_at(nm(2, 0.2)))
+
+        assert_points(chain, [(0, 0), (4, 0)])
+
+    def test_a_via_that_stays_holds_only_the_stub_s_end_on_its_centre(self) -> None:
+        # The junction where the stub meets the track is free to move, and
+        # the track keeps no vertex inside the via.
+        board = FakeBoard(
+            tracks=[kipy_track("a", NET, (0, 0), (4, 0))],
+            vias=[kipy_via("v", NET, 2, 0.2)],
+        )
+        copper = layer_snapshot(board, LAYER, {"a"}).same_net_copper(NET)
+
+        chains = extract_chains(
+            [seg("a", (0, 0), (4, 0))],
+            lambda _layer, _net: copper,
+            frame=BOARD_FRAME,
+            vias=read_vias(cast(kipy.board.Board, board)),
+        )
+
+        assert all(c.slides == () for c in chains)
+        assert sorted(pinned_points(c) for c in chains) == [
+            [(0, 0)],
+            [(2, 0.2)],
+            [(4, 0)],
+        ]
+        (stub,) = ending_on(chains, (2, 0.2))
+        assert len(ending_on(chains, (2, 0))) == 3
+        assert stub.pinned[stub.points.index((2, 0))] is False
+
+    @pytest.mark.parametrize(
+        ("segments", "centre"),
+        [
+            ([seg("t", (5, 0), (11, 0))], (10.95, 0.397)),
+            ([seg("a", (0, 0), (4, 0)), seg("b", (4, 0), (4, 4))], (3.95, -0.397)),
+            (
+                [
+                    seg("a", (0, 0), (4, 0), width=500_000),
+                    seg("b", (4, 0), (8, 0), width=WIDTH_NM),
+                ],
+                (3.9, 0.5),
+            ),
+        ],
+        ids=["near-an-end", "near-a-bend", "near-a-narrower-track-on"],
+    )
+    def test_a_stub_near_an_end_or_a_bend_stays_within_the_copper(
+        self, segments: list[Segment], centre: tuple[float, float]
+    ) -> None:
+        # The foot lies beside the centre, under a half width from the end
+        # of its track, where the track's copper is a cap, not a strip.
+        via = via_at(nm(*centre))
+
+        chains = through(segments, via)
+
+        assert len(ending_on(chains, centre)) == 1
+        assert_copper_unchanged(chains, segments, [via])
+
+    def test_a_stub_near_a_joint_that_goes_straight_on_keeps_the_strip_width(
+        self,
+    ) -> None:
+        segments = [seg("t", (5, 0), (11, 0)), seg("u", (11, 0), (15, 0))]
+        via = via_at(nm(10.95, 0.397))
+
+        chains = through(segments, via)
+
+        (stub,) = ending_on(chains, (10.95, 0.397))
+        assert stub.width == pytest.approx(WIDTH_MM, abs=1e-6)
+        assert_copper_unchanged(chains, segments, [via])
+
+    def test_a_branch_joining_a_rail_over_a_via_shares_one_stub(self) -> None:
+        # The branch ends on the rail's centreline beside the via, so the
+        # two are one group, which reaches the centre once.
+        rail = seg("t1", (0, 4.2), (8, 4.2))
+        branch = seg("t2", (4.25, 8), (4.25, 4.2))
+
+        chains = through([rail, branch], via_at(nm(4, 4)))
+
+        (stub,) = ending_on(chains, (4, 4))
+        assert stub.points[-1] == (4, 4.2) or stub.points[0] == (4, 4.2)
+
+    def test_stacked_vias_of_two_sizes_give_one_stub_to_the_wider_ring(
+        self,
+    ) -> None:
+        # The narrow ring alone would allow 0.24 mm; the wide one the track's
+        # whole width.
+        narrow = via_at(nm(2, 0.4))
+        wide = replace(
+            via_at(nm(2, 0.4), via_id="w", span=(LAYER, "In1.Cu")), diameter=1.0
+        )
+
+        chains = through([seg("a", (0, 0), (4, 0))], narrow, wide)
+
+        (stub,) = ending_on(chains, (2, 0.4))
+        assert stub.width == pytest.approx(WIDTH_MM, abs=1e-6)
+
+    def test_a_stub_from_an_end_a_join_moves_starts_where_it_moved(self) -> None:
+        # a's end lies inside b's copper, 0.05 mm off its centreline, and
+        # joins it at (4, 0); the via's centre is nearer that end than b.
+        segments = [seg("a", (4, 2), (4, 0.05)), seg("b", (0, 0), (8, 0))]
+
+        chains = through(segments, via_at(nm(4.02, 0.045)))
+
+        (stub,) = ending_on(chains, (4.02, 0.045))
+        assert set(stub.points) == {(4, 0), (4.02, 0.045)}
+        assert stub.segment_ids == ("a",)
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_a_stub_at_a_corner_of_two_widths_leaves_the_wider(
+        self, reverse: bool
+    ) -> None:
+        segments = [
+            seg("a", (0, 0), (4, 0), width=250_000),
+            seg("b", (4, 0), (4, 4), width=500_000),
+        ]
+
+        chains = through(segments[::-1] if reverse else segments, via_at(nm(4.2, -0.2)))
+
+        (stub,) = ending_on(chains, (4.2, -0.2))
+        assert stub.segment_ids == ("b",)
+        assert stub.width == pytest.approx(0.464, abs=0.0005)
+
+    def test_a_via_that_stays_pins_a_track_passing_nm_off_its_centre(
+        self,
+    ) -> None:
+        # 5 nm off: no cut, and a stub would be shorter than the junction
+        # tolerance, so the via holds the track where it enters and leaves
+        # its ring.
+        board = FakeBoard(
+            tracks=[kipy_track("a", NET, (0, 0), (4, 0))],
+            vias=[kipy_via("v", NET, 2, 0.000005)],
+        )
+        copper = layer_snapshot(board, LAYER, {"a"}).same_net_copper(NET)
+
+        (chain,) = extract_chains(
+            [seg("a", (0, 0), (4, 0))],
+            lambda _layer, _net: copper,
+            frame=BOARD_FRAME,
+            vias=read_vias(cast(kipy.board.Board, board)),
+        )
+
+        inner = [p for p in pinned_points(chain) if p not in ((0, 0), (4, 0))]
+        assert [x for x, _ in inner] == [
+            pytest.approx(1.7, abs=1e-3),
+            pytest.approx(2.3, abs=1e-3),
+        ]

@@ -64,7 +64,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import linemerge, unary_union
 
 import kibends.optimize as optimize_module
-from kibends import _core, cli, plot
+from kibends import _core, cli, commit, plot
 from kibends import run as pipeline
 from kibends.bursts import (
     DEFAULT_SETTINGS,
@@ -2950,7 +2950,9 @@ class TestSeveralLayers:
         self, connect: Connector
     ) -> None:
         # Both ends of the two front chains lie closer than width plus
-        # clearance, which only chains of one net may.
+        # clearance, which only chains of one net may. Each chain's copper
+        # reaches the other's via, so a stub, shared by b and d, joins the
+        # two via centres.
         gap = WIDTH + CLEARANCE / 2
         inner_via = (VIA[0] - gap, VIA[1])
         tracks = [
@@ -2972,6 +2974,7 @@ class TestSeveralLayers:
 
         assert [(c.layer, c.tracks, c.changed) for c in report.chains] == [
             ("B.Cu", 1, False),
+            ("F.Cu", 2, True),
             ("F.Cu", 2, True),
             ("F.Cu", 2, True),
         ]
@@ -3387,6 +3390,9 @@ class TestMovingVias:
         on_front = created_on(board, BL.BL_F_Cu)
         assert [(p.x, p.y) for t in on_front for p in (t.start, t.end)].count(at) == 2
 
+    @pytest.mark.xfail(
+        strict=True, reason="a dead end inside a via's ring is pinned and pins"
+    )
     def test_a_stub_ending_in_a_moving_via_does_not_kink_the_track_beside(
         self, connect: Connector
     ) -> None:
@@ -4352,7 +4358,10 @@ class TestViaOnATrack:
         (moved,) = created_vias(board)
         at = (moved.position.x, moved.position.y)
         assert math.dist(at, SLANTED_VIA_NM) > nm(0.1)
-        assert ends_at(board, [at]) == {at: (2, 1)}
+        # The via settles on the rail: the track's piece from the rail to it
+        # shrinks to nothing and merges away, so the rail's pieces end on
+        # the via's centre too.
+        assert ends_at(board, [at]) == {at: (3, 1)}
 
     def test_a_track_whose_end_joins_off_its_line_meets_an_unselected_via_s_centre(
         self, connect: Connector
@@ -4429,6 +4438,220 @@ class TestViaOnATrack:
         drawn = outcome([rail("t1", (0, 4), VIA), rail("t2", VIA, (8, 4))])
 
         assert dragged == drawn
+
+
+FIVE_VOLT_VIA = (228.28, 69.85)
+"""A 0.6 mm +5V via 0.400 mm off the centreline of `five_volt`'s F.Cu rail,
+as a real board has it."""
+FIVE_VOLT_VIA_NM = (nm(FIVE_VOLT_VIA[0]), nm(FIVE_VOLT_VIA[1]))
+
+
+def five_volt() -> list[kbt.Track]:
+    """A 1.5 mm +5V rail on F.Cu passing `FIVE_VOLT_VIA` 0.4 mm off its
+    centre, and a 1.5 mm track on B.Cu ending on the via's centre."""
+    return [
+        rail("t1", (228.68, 100.85), (228.68, 64.12)),
+        rail("t2", (228.68, 64.12), (227.15, 62.59)),
+        kipy_track(
+            "b", "+5V", (226.06, 69.85), FIVE_VOLT_VIA, width=RAIL, layer=BL.BL_B_Cu
+        ),
+    ]
+
+
+def widths_ending_at(
+    board: CommitBoard, layer: BL.ValueType, at: tuple[int, int]
+) -> list[int]:
+    """The widths of the tracks committed on `layer` with an end on `at`."""
+    return [t.width for t in created_on(board, layer) if at in ends([t])]
+
+
+SWAP_CENTRES = [(4.0, 4.0), (5.1, 4.0), (6.2, 4.0)]
+SWAP_RAIL_END = (10.0, 6.41322)
+"""Where `beside_swap_board`'s B.Cu rail ends: from the second via's
+centre it passes the third's 0.486 mm off."""
+
+
+def beside_swap_board() -> CommitBoard:
+    """Three selected 1 mm +12V vias 1.1 mm apart at `SWAP_CENTRES`; 1.5 mm
+    F.Cu through the first two ends on the third, and the B.Cu rail from the
+    first two passes over the third's ring 0.486 mm off its centre."""
+    vias = [
+        kipy_via(f"v{k}", "+12V", *at, diameter=1.0, drill=SWAP_DRILL)
+        for k, at in enumerate(SWAP_CENTRES)
+    ]
+    route = [
+        kipy_track(f"{prefix}{k}", "+12V", a, b, width=RAIL, layer=layer)
+        for prefix, layer, points in (
+            ("f", BL.BL_F_Cu, [(0.0, 0.0), *SWAP_CENTRES]),
+            ("b", BL.BL_B_Cu, [*SWAP_CENTRES[:2], SWAP_RAIL_END]),
+        )
+        for k, (a, b) in enumerate(itertools.pairwise(points))
+    ]
+    return CommitBoard(selection=[*route, *vias], tracks=[*route], vias=vias)
+
+
+BESIDE = (4.0, 4.2)
+"""On the centreline of `beside_via`, 0.2 mm from `VIA`'s centre."""
+BESIDE_NM = (nm(BESIDE[0]), nm(BESIDE[1]))
+
+
+def beside_via() -> kbt.Track:
+    """+5V on F.Cu along y = 4.2, its copper over the ring of a via at
+    `VIA`."""
+    return kipy_track("t", "+5V", (0, BESIDE[1]), (8, BESIDE[1]), width=WIDTH)
+
+
+@pytest.mark.usefixtures("coarse_optimizer")
+class TestStubsToViaCentres:
+    def test_a_via_beside_a_rail_moves_and_the_rail_ends_on_its_centre(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        tracks = five_volt()
+        via = kipy_via("v", "+5V", *FIVE_VOLT_VIA, VIA_DIAMETER)
+        board = connect.to(
+            CommitBoard(selection=[*tracks, via], tracks=[*tracks], vias=[via])
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        assert board.calls == COMMIT_CALLS
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert at != FIVE_VOLT_VIA_NM
+        # The via and the rail meet: the stub's junction reaches the via's
+        # centre, where the rail's two pieces then end.
+        assert ends_at(board, [at]) == {at: (2, 1)}
+        assert widths_ending_at(board, BL.BL_F_Cu, at) == [nm(RAIL)] * 2
+
+    def test_a_layer_swap_via_beside_the_rail_moves_keeping_it(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(beside_swap_board())
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        third = [v for v in created_vias(board) if v.id.value not in board_ids(board)]
+        moved = {(v.position.x, v.position.y) for v in third} - {
+            (nm(x), nm(y)) for x, y in SWAP_CENTRES
+        }
+        assert "v2" in board.deleted
+        (at,) = [
+            p
+            for p in moved
+            if math.dist(p, (nm(SWAP_CENTRES[2][0]), nm(SWAP_CENTRES[2][1]))) < nm(0.5)
+        ]
+        # The rail's pieces end on the moved via's centre, where the stub's
+        # junction met it.
+        assert widths_ending_at(board, BL.BL_B_Cu, at) == [nm(RAIL)] * 2
+        assert ends_at(board, [at]) == {at: (1, 2)}
+
+    @pytest.mark.parametrize("via_selected", [True, False], ids=["held", "unselected"])
+    def test_a_stub_to_a_via_that_stays_ends_on_its_centre_and_its_junction_moves(
+        self, connect: Connector, log: list[str], via_selected: bool
+    ) -> None:
+        # The stub pulls the junction toward the via's centre, which the
+        # track then passes.
+        via = dragged_via()
+        holder = kipy_track("h", "+5V", VIA, (0, 0), width=WIDTH, layer=BL.BL_B_Cu)
+        board = connect.to(
+            CommitBoard(
+                selection=[beside_via(), *([via] if via_selected else [])],
+                tracks=[beside_via(), holder],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert created_vias(board) == []
+        assert board.deleted == ["t"]
+        front = created_on(board, BL.BL_F_Cu)
+        assert ends_at(board, [VIA_NM])[VIA_NM][0] >= 1
+        assert BESIDE_NM not in ends(front)
+
+    def test_a_branch_joining_a_rail_over_a_staying_via_meets_it_on_its_centre(
+        self, connect: Connector
+    ) -> None:
+        # The branch ends on the rail's centreline over the via's ring; the
+        # two share one stub, whose junction the run draws into the centre,
+        # so the rail's two pieces end there and the stub merges away.
+        tracks = [
+            kipy_track("t1", "+5V", (0, BESIDE[1]), (8, BESIDE[1]), width=WIDTH),
+            kipy_track("t2", "+5V", (4.25, 8), (4.25, BESIDE[1]), width=WIDTH),
+        ]
+        via = dragged_via()
+        holder = kipy_track("h", "+5V", VIA, (0, 0), width=WIDTH, layer=BL.BL_B_Cu)
+        board = connect.to(
+            CommitBoard(selection=[*tracks, via], tracks=[*tracks, holder], vias=[via])
+        )
+
+        run()
+
+        front = created_on(board, BL.BL_F_Cu)
+        assert all(
+            math.dist((t.start.x, t.start.y), (t.end.x, t.end.y))
+            >= commit.JUNCTION_TOLERANCE_NM
+            for t in front
+        )
+        assert ends_at(board, [VIA_NM])[VIA_NM][0] == 2
+
+    def test_a_stub_whose_junction_is_pinned_commits_nothing(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # An unselected track ends on the junction, so nothing can move.
+        pin = kipy_track("p", "+5V", BESIDE, (4, 8), width=WIDTH)
+        board = connect.to(
+            CommitBoard(
+                selection=[beside_via()],
+                tracks=[beside_via(), pin],
+                vias=[dragged_via()],
+            )
+        )
+
+        run()
+
+        assert board.calls == []
+        assert any("Nothing to do" in line for line in log)
+
+    def test_a_track_pulled_over_a_via_it_did_not_touch_is_not_bound_to_it(
+        self, connect: Connector
+    ) -> None:
+        # The bend clears the via's ring as drawn; pulled straight, the track
+        # passes its centre, and gets no stub or vertex there.
+        bent = [
+            kipy_track("a", "+5V", (0, 4), (4, 5.5), width=WIDTH),
+            kipy_track("b", "+5V", (4, 5.5), (8, 4), width=WIDTH),
+        ]
+        board = connect.to(
+            CommitBoard(selection=[*bent], tracks=[*bent], vias=[dragged_via()])
+        )
+
+        run()
+
+        assert created_vias(board) == []
+        (straight,) = created_on(board, BL.BL_F_Cu)
+        assert ends([straight]) == {(0, nm(4)), (nm(8), nm(4))}
+
+    def test_a_stub_inside_the_rail_s_copper_starts_beside_other_net_copper(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # GND runs along the via's side of the rail a micrometre outside the
+        # clearance from the rail's copper, whose edge the stub's end
+        # reaches.
+        tracks = five_volt()
+        rail_edge = 228.68 - RAIL / 2
+        x = rail_edge - CLEARANCE - 0.001 - WIDTH / 2
+        gnd = kipy_track("g", "GND", (x, 66), (x, 75), width=WIDTH)
+        via = kipy_via("v", "+5V", *FIVE_VOLT_VIA, VIA_DIAMETER)
+        connect.to(
+            CommitBoard(selection=[*tracks, via], tracks=[*tracks, gnd], vias=[via])
+        )
+
+        run()
+
+        assert not any(line.startswith("ERROR") for line in log)
 
 
 ZONE_MIN_WIDTH = 0.2

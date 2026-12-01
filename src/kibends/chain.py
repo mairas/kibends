@@ -124,18 +124,18 @@ class SameNetTrack(NamedTuple):
 
 @dataclass(frozen=True, eq=False)
 class Contact:
-    """A pad or a via that stays: a region a chain need only keep one vertex
-    inside, anywhere, to stay connected to it.
+    """A pad: a region a chain need only keep one vertex inside, anywhere,
+    to stay connected to it.
 
     KiCad connects two items of one net when their copper overlaps on a
     layer they share (`CN_VISITOR` in its connectivity code), so a vertex
-    inside the pad or via connects both tracks that end there. `margin`,
-    mm, is how far inside its outline that vertex stays.
+    inside the pad connects both tracks that end there. `margin`, mm, is
+    how far inside its outline that vertex stays.
 
-    `anchor` is the pad's position or the via's centre. KiCad's drag of a
-    via or a footprint carries only the track ends there, so a chain vertex
-    on it stays on it. It is converted from integer nanometres as the
-    chain's vertices are, so float equality is nanometre equality."""
+    `anchor` is the pad's position. KiCad's drag of a footprint carries
+    only the track ends there, so a chain vertex on it stays on it. It is
+    converted from integer nanometres as the chain's vertices are, so float
+    equality is nanometre equality."""
 
     shape: BaseGeometry
     margin: float
@@ -148,7 +148,24 @@ class Contact:
         return self.shape.buffer(-self.margin)
 
 
-SameNetCopper = BaseGeometry | SameNetTrack | Contact
+@dataclass(frozen=True, eq=False)
+class ViaCopper:
+    """A via that stays, of copper `shape`, centred on `centre`, mm.
+
+    A chain with a vertex on its centre is pinned there, since KiCad's drag
+    of the via carries only the track ends there. A chain whose selected
+    copper reaches the centre through other selected tracks, a stub
+    included (`split_chains`), is connected to the via through them, so the
+    via does not hold it. Any other chain it touches it pins where it
+    touches, as other copper does. `centre` is converted from integer
+    nanometres as the chain's vertices are, so float equality is nanometre
+    equality."""
+
+    shape: BaseGeometry
+    centre: Point2
+
+
+SameNetCopper = BaseGeometry | SameNetTrack | Contact | ViaCopper
 
 
 class Cuts(NamedTuple):
@@ -156,13 +173,21 @@ class Cuts(NamedTuple):
 
     rings: Collection[Disc]
     """Their copper, mm: a chain with a vertex on one's centre ends there."""
-    carried: Callable[[Point2, float], bool]
-    """Whether one of them carries the chain end at a point, of a width,
-    mm: such an end pins no other chain."""
+    carried: Callable[[Point2], bool]
+    """Whether one of them carries the chain end at a point, mm: such an end
+    pins no other chain."""
 
 
-def _carries_none(_end: Point2, _width: float) -> bool:
+def _carries_none(_end: Point2) -> bool:
     return False
+
+
+TrackSplits = dict[frozenset[NmPoint], set[NmPoint]]
+"""By track, given by its two ends, the points inside it that split it."""
+
+Rings = dict[NmPoint, float]
+"""The vias of one layer and net, by centre: the radius of the widest ring
+there, nm (`_rings`)."""
 
 
 NO_CUTS = Cuts((), _carries_none)
@@ -214,12 +239,23 @@ def split_locked(
     return [s for s in segments if not s.locked], locked
 
 
+def _rings(vias: Iterable[Via], layer: str) -> Rings:
+    """The rings of those of `vias` that reach `layer`, by centre, the
+    widest of vias stacked on one centre."""
+    rings: Rings = {}
+    for v in vias:
+        if v.reaches(layer):
+            centre = _nm(v.position)
+            rings[centre] = max(rings.get(centre, 0.0), v.diameter / 2 * NM_PER_MM)
+    return rings
+
+
 def _via_cuts(
-    segments: Sequence[Segment], vias: Iterable[Via], *, layer: str, reach: float
-) -> dict[frozenset[NmPoint], set[NmPoint]]:
+    segments: Sequence[Segment], rings: Rings, *, reach: float
+) -> TrackSplits:
     """By track of `segments`, of one layer and net, its two ends, the
-    centres of those of `vias`, of its net, that reach `layer` and that its
-    centreline as drawn passes within `reach`, nm.
+    centres of `rings`, the vias of its net there, that its centreline as
+    drawn passes within `reach`, nm.
 
     KiCad snaps a via dragged onto a track to the track's centreline, on
     its nanometre grid, but leaves the track whole, so the track only
@@ -233,14 +269,8 @@ def _via_cuts(
     distances are exact.
     """
     edges, _ = _unique_edges(segments)
-    centres = sorted(
-        {
-            (round(v.position[0] * NM_PER_MM), round(v.position[1] * NM_PER_MM))
-            for v in vias
-            if v.reaches(layer)
-        }
-    )
-    cuts: dict[frozenset[NmPoint], set[NmPoint]] = defaultdict(set)
+    centres = sorted(rings)
+    cuts: TrackSplits = defaultdict(set)
     if not edges or not centres:
         return cuts
     centre_index, edge_index = shapely.STRtree(
@@ -273,7 +303,207 @@ def _passes(s: Segment, p: NmPoint, limit: Fraction) -> bool:
 def _apart(a: NmPoint, b: NmPoint) -> bool:
     """Whether `a` and `b` are at least `JUNCTION_TOLERANCE_NM` apart, so
     that a track between them has length (`_short_tracks_merged`)."""
-    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 >= JUNCTION_TOLERANCE_NM**2
+    return _distance_sq(a, b) >= JUNCTION_TOLERANCE_NM**2
+
+
+def _distance_sq(a: NmPoint, b: NmPoint) -> int:
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+
+
+def stub_width(
+    track_width: float, via_diameter: float, offset: float, *, at_end: bool = False
+) -> float:
+    """The width of the widest stub from a track to a via's centre whose
+    copper stays within the track's and the via's, in the unit given.
+
+    The stub leaves the track's centreline where it is nearest the centre,
+    `offset` away: beside the centre on a track that passes the via, or,
+    `at_end`, at the track's end, past which the centre lies. With h the
+    track's half width and r the via's radius: beside the centre, the
+    track's copper there is a strip of half width h, so a stub of half
+    width w keeps inside it up to h from the centreline and inside the ring
+    beyond, which gives w = min(h, max(r, h - offset)) for a centre inside
+    the strip and w = min(h, √(r² - (offset - h)²)) for one outside it. At
+    an end, the track's copper there is a disc of radius h, and the stub
+    is narrowest where that disc's circle crosses the ring's, at x from the
+    end along the stub: w = √(h² - x²) there if the crossing lies between
+    the end and the centre. Where the copper overlaps by a sliver, the stub
+    is that thin.
+    """
+    h, r = track_width / 2, via_diameter / 2
+    if not at_end:
+        if offset <= h:
+            return 2 * min(h, max(r, h - offset))
+        return 2 * min(h, math.sqrt(max(r * r - (offset - h) ** 2, 0.0)))
+    half = min(h, max(r, h - offset))
+    if offset > 0:
+        x = (offset * offset + h * h - r * r) / (2 * offset)
+        if 0 <= x <= offset:
+            half = min(half, math.sqrt(max(h * h - x * x, 0.0)))
+    return 2 * half
+
+
+class _Stub(NamedTuple):
+    """A stub to add, nm: from `foot` on `track`, as drawn, to a via's
+    `centre`, `width` wide."""
+
+    track: Segment
+    foot: NmPoint
+    centre: NmPoint
+    width: int
+
+
+class _Foot(NamedTuple):
+    """Where a stub to a via's centre `distance_sq` away, nm², leaves
+    `track`: `at`, beside the centre if `beside`, else at an end."""
+
+    distance_sq: Fraction
+    at: NmPoint
+    track: Segment
+    beside: bool
+
+
+def _stubs(
+    segments: Sequence[Segment],
+    rings: Rings,
+    *,
+    cuts: TrackSplits,
+    joins: Mapping[NmPoint, _Reach],
+) -> tuple[list[_Stub], TrackSplits]:
+    """The stubs from `segments`, of one layer and net and as drawn, to the
+    centres of `rings`, the vias of their net there, and `cuts`, the via
+    centres on each track (`_via_cuts`), with the stubs' feet inside a
+    track added.
+
+    The segments that are not held form groups: pieces connected end to
+    end, together with the pieces whose ends join their tracks (`joins`,
+    `_join_candidates`). A group gets one stub to each centre its copper
+    overlaps the ring of, unless it has a vertex on the centre already or
+    its tracks pass it on their centreline (`cuts`). The stub leaves the
+    group where its copper overlapping the ring is nearest the centre
+    (`_foot`), by the smaller point, then the wider track, then the smaller
+    id, so that the order of `segments` does not matter. A foot within
+    `JUNCTION_TOLERANCE_NM` of a cut on its track is that cut, so that each
+    track is split once there. The stub is as wide as the copper allows
+    (`stub_width`), to the nanometre: it adds no copper, so no clearance
+    changes. A foot beside the centre less than the track's half width
+    from an end of its track that no track as wide goes straight on from
+    is bounded by that end's cap too, since the copper there is no longer
+    a strip. The stub hangs off the track it leaves and shares its id. A
+    stub of no width, or shorter than `JUNCTION_TOLERANCE_NM`, is not made.
+    """
+    edges, _ = _unique_edges([s for s in segments if not s.held])
+    cut_at: TrackSplits = defaultdict(
+        set, {track: set(at) for track, at in cuts.items()}
+    )
+    if not edges or not rings:
+        return [], cut_at
+    adjacency = _adjacency(edges, ())
+    group_of = _groups(adjacency, joins)
+    centres = sorted(rings)
+    centre_index, edge_index = shapely.STRtree(
+        [LineString([s.start, s.end]) for s in edges]
+    ).query(
+        shapely.points(centres),
+        predicate="dwithin",
+        distance=max(s.width for s in edges) / 2
+        + max(rings.values())
+        + CANDIDATE_MARGIN_NM,
+    )
+    near: dict[tuple[NmPoint, int], list[Segment]] = defaultdict(list)
+    for i, j in zip(map(int, centre_index), map(int, edge_index), strict=True):
+        near[centres[i], group_of[edges[j].start]].append(edges[j])
+    stubs: list[_Stub] = []
+    for (centre, _), tracks in sorted(near.items(), key=lambda item: item[0]):
+        if any(
+            centre in (s.start, s.end) or centre in cut_at.get(_key(s), ())
+            for s in tracks
+        ):
+            continue
+        radius = rings[centre]
+        feet = [f for s in tracks if (f := _foot(s, centre, radius))]
+        if not feet:
+            continue
+        foot = min(
+            feet, key=lambda f: (f.distance_sq, f.at, -f.track.width, f.track.id)
+        )
+        at, track = foot.at, foot.track
+        if foot.beside:
+            at = next(
+                (c for c in sorted(cut_at.get(_key(track), ())) if not _apart(c, at)),
+                at,
+            )
+            width = stub_width(track.width, 2 * radius, math.sqrt(foot.distance_sq))
+            for end in (track.start, track.end):
+                if math.dist(at, end) < track.width / 2 and not _goes_on(
+                    track, end, adjacency
+                ):
+                    capped = stub_width(
+                        track.width, 2 * radius, math.dist(end, centre), at_end=True
+                    )
+                    width = min(width, capped)
+        else:
+            width = stub_width(
+                track.width, 2 * radius, math.dist(at, centre), at_end=True
+            )
+        if round(width) < 1 or not _apart(at, centre):
+            continue
+        if foot.beside:
+            cut_at[_key(track)].add(at)
+        stubs.append(_Stub(track, at, centre, round(width)))
+    return stubs, cut_at
+
+
+def _groups(
+    adjacency: Adjacency, joins: Mapping[NmPoint, _Reach]
+) -> dict[NmPoint, int]:
+    """By point of `adjacency`, its group: the pieces connected end to end
+    and by `joins`, an end joining a track of another piece."""
+    pieces = _pieces(adjacency)
+    piece_of = {p: k for k, piece in enumerate(pieces) for p in piece}
+    group = list(range(len(pieces)))
+
+    def root(k: int) -> int:
+        while group[k] != k:
+            k = group[k]
+        return k
+
+    for p, reach in joins.items():
+        if p in piece_of and reach.track.start in piece_of:
+            a, b = root(piece_of[p]), root(piece_of[reach.track.start])
+            group[max(a, b)] = min(a, b)
+    return {p: root(k) for p, k in piece_of.items()}
+
+
+def _goes_on(s: Segment, end: NmPoint, adjacency: Adjacency) -> bool:
+    """Whether a track at least as wide as `s` goes straight on from `s`'s
+    `end`, so that `s`'s copper there is no end cap."""
+    q = _other_end(s, end)
+    ax, ay = q[0] - end[0], q[1] - end[1]
+    for r in adjacency.get(end, ()):
+        o = _other_end(r, end)
+        bx, by = o[0] - end[0], o[1] - end[1]
+        if r.width >= s.width and ax * by == ay * bx and ax * bx + ay * by < 0:
+            return True
+    return False
+
+
+def _foot(s: Segment, centre: NmPoint, radius: float) -> _Foot | None:
+    """Where on `s`'s centreline a stub to `centre` leaves it: the point
+    nearest the centre, if it lies inside `s` at least
+    `JUNCTION_TOLERANCE_NM` from each end, else the nearer end; None if
+    `s`'s copper does not reach the ring of `radius`, nm, around it."""
+    distance_sq, at = _nearest_on(s, centre)
+    if math.sqrt(distance_sq) > s.width / 2 + radius:
+        return None
+    if at is not None and _apart(at, s.start) and _apart(at, s.end):
+        return _Foot(distance_sq, at, s, beside=True)
+    end = min(s.start, s.end, key=lambda q: (_distance_sq(q, centre), q))
+    return _Foot(Fraction(_distance_sq(end, centre)), end, s, beside=False)
+
+
+def _key(s: Segment) -> frozenset[NmPoint]:
+    return frozenset((s.start, s.end))
 
 
 def split_chains(
@@ -346,8 +576,21 @@ def split_chains(
     chains: list[Chain] = []
     for (layer, net), given in _group(kept, lambda s: (s.layer, s.net)).items():
         fixed = _fixed_copper(same_net_copper(layer, net), locked, layer, net)
-        at_vias = _via_cuts(given, vias_of.get(net, ()), layer=layer, reach=via_reach)
-        of_net, moved = _join_mid_track_ends(given, fixed, at_vias)
+        net_vias = vias_of.get(net, [])
+        via_rings = _rings(net_vias, layer)
+        at_vias = _via_cuts(given, via_rings, reach=via_reach)
+        joins = _join_candidates(given)
+        stubs, cut_at = _stubs(given, via_rings, cuts=at_vias, joins=joins)
+        of_net, moved = _join_mid_track_ends(given, fixed, joins, cut_at)
+        of_net += [
+            replace(
+                stub.track,
+                start=moved.get(stub.foot, stub.foot),
+                end=stub.centre,
+                width=stub.width,
+            )
+            for stub in stubs
+        ]
         moved_from: dict[Point2, list[Point2]] = defaultdict(list)
         for end, at in moved.items():
             moved_from[_mm(at)].append(_mm(end))
@@ -357,6 +600,8 @@ def split_chains(
         }
         all_edges = [e for _, edges, _ in by_width.values() for e in edges]
         adjacency = _adjacency(all_edges, ())
+        parts = _pieces(adjacency)
+        part_of = {p: k for k, part in enumerate(parts) for p in part}
         junctions = {
             p
             for p, segs in adjacency.items()
@@ -403,7 +648,7 @@ def split_chains(
             (k, SameNetTrack(Point(_mm(p)), width / NM_PER_MM))
             for k, (width, adjacency, _) in enumerate(pieces)
             for p, at in adjacency.items()
-            if len(at) == 1 and not cut.carried(_mm(p), width / NM_PER_MM)
+            if len(at) == 1 and not cut.carried(_mm(p))
         ]
         copper = _CopperIndex(
             [*fixed, *(t for _, t in ends)],
@@ -417,6 +662,11 @@ def split_chains(
             for s in dict.fromkeys(_edges_of(adjacency))
         ]
         bodies = _CopperIndex([t for _, t in tracks], [k for k, _ in tracks])
+        # A zero-length piece touches no edge, so it is a part of its own.
+        piece_parts = [
+            parts[part_of[p]] if (p := min(piece)) in part_of else {p}
+            for _, piece, _ in pieces
+        ]
         net_chains = [
             _held(chain) if all(s.held for s in _edges_of(adjacency)) else chain
             for k, (width, adjacency, piece_ids) in enumerate(pieces)
@@ -435,6 +685,7 @@ def split_chains(
                     cut_vertices=cut_vertices,
                     moved_from=moved_from,
                     left_out=left_out,
+                    part=piece_parts[k],
                 )
             )
             is not None
@@ -584,10 +835,13 @@ def _chain(
     cut_vertices: Collection[NmPoint],
     moved_from: Mapping[Point2, Sequence[Point2]],
     left_out: Callable[[str], None],
+    part: Collection[NmPoint],
 ) -> Chain | None:
     """The chain of one piece, or None, said to `left_out`, for a piece the
     run leaves out. The piece ends at its `cut_vertices` as at any other
-    end."""
+    end. `part` is every point of the selected copper of its net and layer
+    connected to it, stubs included, which a via there holds through it
+    (`ViaCopper`)."""
     ids = ", ".join(segment_ids)
     if not any(adjacency.values()):
         left_out(
@@ -614,11 +868,12 @@ def _chain(
             [t for t, _ in bodies.near(Point(p), half_width, piece)], p, half_width
         )
     }
-    near = copper.near(reached, half_width, piece)
+    near, centres = _via_holds(copper.near(reached, half_width, piece), walked, part)
     slides = _slides(walked, near, half_width, loose, {*loose, *held}, closed=closed)
     points, pinned, within = _pin_touches(
         walked, slides, half_width, loose, closed=closed
     )
+    pinned = [pin or p in centres for p, pin in zip(points, pinned, strict=True)]
     if closed:
         points, pinned, within = _cut_loop(points, pinned, within)
     return Chain(
@@ -634,6 +889,29 @@ def _chain(
     )
 
 
+def _via_holds(
+    near: Sequence[tuple[SameNetCopper, bool]],
+    vertices: Collection[Point2],
+    part: Collection[NmPoint],
+) -> tuple[list[tuple[SameNetCopper, bool]], set[Point2]]:
+    """`near` without the vias that stay (`ViaCopper`), the copper of those
+    added back that hold a chain of `vertices`, whose selected copper
+    connects `part`, where it touches, and the centres of those that pin
+    the vertex there. A via pins the vertex on its centre; it does not hold
+    the chain where the part reaches the centre otherwise; else it pins as
+    copper does."""
+    held: list[tuple[SameNetCopper, bool]] = []
+    centres: set[Point2] = set()
+    for item, selected in near:
+        if not isinstance(item, ViaCopper):
+            held.append((item, selected))
+        elif item.centre in vertices:
+            centres.add(item.centre)
+        elif _nm(item.centre) not in part:
+            held.append((item.shape, False))
+    return held, centres
+
+
 def _group[Item, Key](
     items: Iterable[Item], key: Callable[[Item], Key]
 ) -> dict[Key, list[Item]]:
@@ -645,6 +923,10 @@ def _group[Item, Key](
 
 def _mm(p: NmPoint) -> Point2:
     return p[0] / NM_PER_MM, p[1] / NM_PER_MM
+
+
+def _nm(p: Point2) -> NmPoint:
+    return round(p[0] * NM_PER_MM), round(p[1] * NM_PER_MM)
 
 
 def _fmt(p: NmPoint, frame: UserFrame) -> str:
@@ -703,32 +985,21 @@ class _Reach(NamedTuple):
     track: Segment
 
 
-def _join_mid_track_ends(
-    segments: Sequence[Segment],
-    fixed: Sequence[SameNetCopper],
-    at_vias: Mapping[frozenset[NmPoint], Collection[NmPoint]],
-) -> tuple[list[Segment], dict[NmPoint, NmPoint]]:
-    """`segments` of one net and layer, split where a stub meets a track
-    and at the via centres `at_vias` gives by a track's two ends
-    (`_via_cuts`), and where each moved end came from.
+def _join_candidates(segments: Sequence[Segment]) -> dict[NmPoint, _Reach]:
+    """The ends of `segments`, of one net and layer, as drawn, that join a
+    track inside it, each with the track and the point of its centreline
+    nearest the end.
 
     KiCad connects two tracks wherever their copper overlaps. An end `p`
     joins a track `r` that its copper reaches nearest a point inside `r`
-    when every selected track ending at `p` may join `r` (`_may_join`). `r`
-    is split at the nearest such point, rounded to the nanometre, or at a
-    via centre on `r` closer to it than `JUNCTION_TOLERANCE_NM`, since the
-    piece between the two would count as zero-length, and `p` moves there,
-    so the point joins them, unless `p` is off that point and `fixed`
-    copper, which pins, reaches `p`'s copper, which the move would take
-    away from it.
-    Other ends stay where they are, and copper overlap pins them. Every
-    point is found on the tracks as drawn, and each track is split once,
-    at all of its points. An STR tree narrows the candidates; the distances
-    are exact.
+    when every selected track ending at `p` may join `r` (`_may_join`); of
+    several, the nearest, then the smaller point, so that the input order
+    does not matter. Whether it moves there is `_join_mid_track_ends`'s to
+    decide. An STR tree narrows the candidates; the distances are exact.
     """
     edges, _ = _unique_edges(segments)
     if not edges:
-        return list(segments), {}
+        return {}
     adjacency = _adjacency(edges, ())
     piece_of = {p: k for k, piece in enumerate(_pieces(adjacency)) for p in piece}
     ends = sorted(adjacency)
@@ -741,10 +1012,7 @@ def _join_mid_track_ends(
     near: dict[NmPoint, list[Segment]] = defaultdict(list)
     for i, j in zip(map(int, end_index), map(int, edge_index), strict=True):
         near[ends[i]].append(edges[j])
-    moved: dict[NmPoint, NmPoint] = {}
-    cuts: dict[frozenset[NmPoint], set[NmPoint]] = defaultdict(
-        set, {track: set(points) for track, points in at_vias.items()}
-    )
+    joins: dict[NmPoint, _Reach] = {}
     for p, candidates in near.items():
         widest = max(s.width for s in adjacency[p])
         reaching = [
@@ -758,23 +1026,52 @@ def _join_mid_track_ends(
                 for s in adjacency[p]
             )
         ]
-        if not reaching:
-            continue
-        # Ties go to the smaller point, so the input order does not matter.
-        best = min(reaching, key=lambda r: (r.distance_sq, r.at))
-        track = frozenset((best.track.start, best.track.end))
+        if reaching:
+            joins[p] = min(reaching, key=lambda r: (r.distance_sq, r.at))
+    return joins
+
+
+def _join_mid_track_ends(
+    segments: Sequence[Segment],
+    fixed: Sequence[SameNetCopper],
+    joins: Mapping[NmPoint, _Reach],
+    cut_at: Mapping[frozenset[NmPoint], Collection[NmPoint]],
+) -> tuple[list[Segment], dict[NmPoint, NmPoint]]:
+    """`segments` of one net and layer, split where an end joins a track
+    (`joins`, `_join_candidates`) and at the points `cut_at` gives by a
+    track's two ends, the via centres on it (`_via_cuts`) and the feet of
+    the stubs to vias (`_stubs`), and where each moved end came from.
+
+    A joining end `p` moves to the point of the track's centreline nearest
+    it, rounded to the nanometre, or to a point of `cut_at` on the track
+    closer to it than `JUNCTION_TOLERANCE_NM`, since the piece between the
+    two would count as zero-length, and the track is split there, so the
+    point joins them, unless `p` is off that point and `fixed` copper,
+    which pins, reaches `p`'s copper, which the move would take away from
+    it. Other ends stay where they are, and copper overlap pins them. Every
+    point is found on the tracks as drawn, and each track is split once,
+    at all of its points.
+    """
+    widths: dict[NmPoint, int] = defaultdict(int)
+    for s in segments:
+        for q in (s.start, s.end):
+            widths[q] = max(widths[q], s.width)
+    moved: dict[NmPoint, NmPoint] = {}
+    cuts: TrackSplits = defaultdict(
+        set, {track: set(points) for track, points in cut_at.items()}
+    )
+    for p, best in joins.items():
+        track = _key(best.track)
         at = next(
-            (c for c in sorted(at_vias.get(track, ())) if not _apart(c, best.at)),
+            (c for c in sorted(cut_at.get(track, ())) if not _apart(c, best.at)),
             best.at,
         )
-        if at == p or not _reaches(fixed, _mm(p), widest / NM_PER_MM / 2):
+        if at == p or not _reaches(fixed, _mm(p), widths[p] / NM_PER_MM / 2):
             moved[p] = at
             cuts[track].add(at)
     joined: list[Segment] = []
     for s in segments:
-        inside = sorted(
-            cuts.get(frozenset((s.start, s.end)), ()), key=lambda q: _along(s, q)
-        )
+        inside = sorted(cuts.get(_key(s), ()), key=lambda q: _along(s, q))
         path = [moved.get(s.start, s.start), *inside, moved.get(s.end, s.end)]
         joined += [replace(s, start=a, end=b) for a, b in pairwise(path)]
     return joined, moved
@@ -794,7 +1091,7 @@ def _outline(item: SameNetCopper) -> BaseGeometry:
     """A track's centreline, or the copper of anything else."""
     if isinstance(item, SameNetTrack):
         return item.centreline
-    if isinstance(item, Contact):
+    if isinstance(item, Contact | ViaCopper):
         return item.shape
     return item
 

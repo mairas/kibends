@@ -16,6 +16,7 @@ with nothing to commit, never gets here and leaves the selection alone.
 trimmed from kistitch's commit.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import astuple, dataclass
 from datetime import datetime
@@ -43,7 +44,14 @@ from kipy.util.proto import pack_any
 from kipy.wrapper import Wrapper
 from loguru import logger
 
-from kibends.chain import NM_PER_MM, Chain, NmPoint, Point2, Segment
+from kibends.chain import (
+    JUNCTION_TOLERANCE_NM,
+    NM_PER_MM,
+    Chain,
+    NmPoint,
+    Point2,
+    Segment,
+)
 from kibends.energy import FloatArray
 from kibends.snapshot import (
     Arc,
@@ -127,7 +135,7 @@ def commit_chains(
     current, current_vias = _unchanged_items(board, track_ids, selected, vias, arcs)
     new_items: list[Wrapper] = [
         track
-        for chain, polyline in chains
+        for chain, polyline in collapsed_merged(chains)
         for track in track_items(polyline, chain.width, current[chain.segment_ids[0]])
     ]
     new_items += [_moved(current_vias[m.via.id], m.position) for m in vias]
@@ -227,6 +235,50 @@ def _moved(via: kbt.Via, position: Point2) -> kbt.Via:
     moved.proto.ClearField("parent")
     moved.position = Vector2.from_xy(_nm(position[0]), _nm(position[1]))
     return moved
+
+
+def collapsed_merged(
+    chains: Sequence[tuple[Chain, FloatArray]],
+) -> list[tuple[Chain, FloatArray]]:
+    """`chains` with each one the run left shorter than
+    `JUNCTION_TOLERANCE_NM`, with one end pinned and the other loose,
+    merged into its pinned end: it becomes that point alone, which adds no
+    track, and every other chain of its layer and net ending where its
+    loose end did ends there instead.
+
+    Such a track counts as zero-length, as `chain.split_chains` merges a
+    short drawn track's ends. It is a stub whose junction, or a loose end
+    inside a via's ring, the optimizer drew into the via's centre but a
+    few nanometres short of it; merged, the chains there end on the centre,
+    which KiCad's drag of the via carries.
+    """
+    moves: dict[tuple[str, str, NmPoint], NmPoint] = {}
+    merged: list[tuple[Chain, FloatArray]] = []
+    for chain, polyline in chains:
+        path = snapped_path(polyline)
+        pinned = (chain.pinned[0], chain.pinned[-1])
+        if _length(path) >= JUNCTION_TOLERANCE_NM or pinned.count(True) != 1:
+            merged.append((chain, polyline))
+            continue
+        kept, loose = (path[0], path[-1]) if pinned[0] else (path[-1], path[0])
+        moves[chain.layer, chain.net, loose] = kept
+        merged.append((chain, polyline[:1] if pinned[0] else polyline[-1:]))
+    if not moves:
+        return merged
+    out: list[tuple[Chain, FloatArray]] = []
+    for chain, polyline in merged:
+        moved = polyline.copy()
+        for i in (0, -1):
+            at = (_nm(moved[i][0]), _nm(moved[i][1]))
+            to = moves.get((chain.layer, chain.net, at))
+            if to is not None and len(moved) > 1:
+                moved[i] = (to[0] / NM_PER_MM, to[1] / NM_PER_MM)
+        out.append((chain, moved))
+    return out
+
+
+def _length(path: Sequence[NmPoint]) -> float:
+    return sum(math.dist(a, b) for a, b in pairwise(path))
 
 
 def track_items(
