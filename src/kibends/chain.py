@@ -28,17 +28,24 @@ past the track it crosses, its end beyond that track's copper, is not
 joined and may come off it without a warning; docs/selection.md tells users to
 end stubs on the track or check the ratsnest.
 
-A route through a via is one chain per layer. A selected via that may move
-cuts the chains with a vertex on its centre into chains that end there,
-pinned. Neither its copper nor the chain ends it carries (`Cuts.carried`)
+A route through a via is one chain per layer. A selected track whose
+centreline passes the centre of a via of its net, as KiCad leaves a via
+dragged onto it, is split there into tracks that end on the centre
+(`_via_cuts`), so that its chain has a vertex there. Those centres and
+the points where stubs join a track are both found on the tracks as
+drawn, and each track is split once at all of them; a stub that would
+join a track within `JUNCTION_TOLERANCE_NM` of a via's centre on it joins
+on the centre. A selected via that may move cuts the chains with a vertex
+on its centre into chains that end there, pinned. Neither its copper nor
+the chain ends it carries (`Cuts.carried`)
 pin, so that they do not tether the chains it carries; an end within its
 reach that a via standing still owns pins as other copper does. `vias`
 decides which ends each via owns and which vias move, and `run` extracts
 the chains again with the fixed ones whole and their copper pinning. A
 chain that passes a via with no vertex on its centre is not cut there. It
 holds the via fixed unless other chains and selected vias join it to the
-via and the via keeps a connection on its layer (`vias`); a via that moves
-then neither holds nor carries it.
+via and the via keeps a connection on its layer (`vias`); a via that
+moves then neither holds nor carries it.
 
 Units: segment endpoints and widths are integer nanometres, as KiCad stores
 them, so that endpoint matching and deduplication are exact. Same-net copper
@@ -65,7 +72,7 @@ from kibends.coords import UserFrame
 
 if TYPE_CHECKING:
     # snapshot imports this module.
-    from kibends.snapshot import Disc
+    from kibends.snapshot import Disc, Via
 
 Point2 = tuple[float, float]
 NmPoint = tuple[int, int]
@@ -171,9 +178,9 @@ class Chain:
     vertices that keep a `Contact` instead: each may move anywhere inside
     its region, and is not pinned.
     `segment_ids` includes duplicate and zero-length segments, which the
-    chain also replaces. A track split where another ends inside it is in
-    the `segment_ids` of every chain that has a part of it
-    (`shared_track_groups`).
+    chain also replaces. A track split where another ends inside it, or at
+    a via's centre (`_via_cuts`), is in the `segment_ids` of every
+    chain that has a part of it (`shared_track_groups`).
     """
 
     points: tuple[Point2, ...]
@@ -207,6 +214,68 @@ def split_locked(
     return [s for s in segments if not s.locked], locked
 
 
+def _via_cuts(
+    segments: Sequence[Segment], vias: Iterable[Via], *, layer: str, reach: float
+) -> dict[frozenset[NmPoint], set[NmPoint]]:
+    """By track of `segments`, of one layer and net, its two ends, the
+    centres of those of `vias`, of its net, that reach `layer` and that its
+    centreline as drawn passes within `reach`, nm.
+
+    KiCad snaps a via dragged onto a track to the track's centreline, on
+    its nanometre grid, but leaves the track whole, so the track only
+    passes the via. Split there, its chain has a vertex on the via's
+    centre: a via that moves cuts the chain there and carries both ends
+    (`Cuts`), and one that stays pins the vertex (`Contact.anchor`). The
+    pieces end on the centre in nanometres, so the copper moves by no more
+    than `reach`. A centre within `JUNCTION_TOLERANCE_NM` of an end cuts
+    nothing, since the piece there would count as zero-length
+    (`_short_tracks_merged`). An STR tree narrows the candidates; the
+    distances are exact.
+    """
+    edges, _ = _unique_edges(segments)
+    centres = sorted(
+        {
+            (round(v.position[0] * NM_PER_MM), round(v.position[1] * NM_PER_MM))
+            for v in vias
+            if v.reaches(layer)
+        }
+    )
+    cuts: dict[frozenset[NmPoint], set[NmPoint]] = defaultdict(set)
+    if not edges or not centres:
+        return cuts
+    centre_index, edge_index = shapely.STRtree(
+        [LineString([s.start, s.end]) for s in edges]
+    ).query(
+        shapely.points(centres),
+        predicate="dwithin",
+        distance=reach + CANDIDATE_MARGIN_NM,
+    )
+    limit = Fraction(reach) ** 2
+    for i, j in zip(map(int, centre_index), map(int, edge_index), strict=True):
+        s = edges[j]
+        if _passes(s, centres[i], limit):
+            cuts[frozenset((s.start, s.end))].add(centres[i])
+    return cuts
+
+
+def _passes(s: Segment, p: NmPoint, limit: Fraction) -> bool:
+    """Whether `s`'s centreline passes `p` within the square root of
+    `limit`, nm², between its ends and at least `JUNCTION_TOLERANCE_NM`
+    from each."""
+    distance_sq, at = _nearest_on(s, p)
+    return (
+        at is not None
+        and distance_sq <= limit
+        and all(_apart(p, q) for q in (s.start, s.end))
+    )
+
+
+def _apart(a: NmPoint, b: NmPoint) -> bool:
+    """Whether `a` and `b` are at least `JUNCTION_TOLERANCE_NM` apart, so
+    that a track between them has length (`_short_tracks_merged`)."""
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 >= JUNCTION_TOLERANCE_NM**2
+
+
 def split_chains(
     kept: Sequence[Segment],
     locked: Sequence[Segment],
@@ -215,6 +284,8 @@ def split_chains(
     frame: UserFrame,
     left_out: Callable[[str], None] = logger.debug,
     cuts: Callable[[str, str], Cuts] = lambda _layer, _net: NO_CUTS,
+    vias: Iterable[Via] = (),
+    via_tolerance: float = 0.0,
 ) -> list[Chain]:
     """Split the unlocked segments `kept` into chains, one per connected
     piece, or raise when none is left or has length; `split_locked` splits
@@ -234,7 +305,14 @@ def split_chains(
     copper pins any of them there, which pins them all. A stub whose end
     reaches the copper of another track inside it meets it at a junction:
     the other is split at the point of its centreline nearest the end, and
-    the end moves there (`_join_mid_track_ends`). `same_net_copper(layer,
+    the end moves there (`_join_mid_track_ends`). Each track is also split
+    at the centre of each of `vias` of its net that reaches its layer and
+    that its centreline passes within `via_tolerance`, mm, so that its
+    chain has a vertex there (`_via_cuts`). Both kinds of cut are measured
+    on the tracks as drawn and applied together, each track split once at
+    all of its cuts; a stub that would join a track within
+    `JUNCTION_TOLERANCE_NM` of a via's centre on it joins on the centre,
+    the one cut there. `same_net_copper(layer,
     net)` returns the copper of `net` on `layer` that pins its chains: pad,
     via and copper shape outlines (polygons) and unselected tracks, a track
     touching a chain where its copper reaches the chain's copper, and pads
@@ -263,10 +341,13 @@ def split_chains(
     if all(s.start == s.end for s in kept):
         raise ChainError("selection has no tracks of non-zero length")
 
+    vias_of = _group(vias, lambda v: v.net)
+    via_reach = via_tolerance * NM_PER_MM
     chains: list[Chain] = []
     for (layer, net), given in _group(kept, lambda s: (s.layer, s.net)).items():
         fixed = _fixed_copper(same_net_copper(layer, net), locked, layer, net)
-        of_net, moved = _join_mid_track_ends(given, fixed)
+        at_vias = _via_cuts(given, vias_of.get(net, ()), layer=layer, reach=via_reach)
+        of_net, moved = _join_mid_track_ends(given, fixed, at_vias)
         moved_from: dict[Point2, list[Point2]] = defaultdict(list)
         for end, at in moved.items():
             moved_from[_mm(at)].append(_mm(end))
@@ -374,8 +455,9 @@ def shared_track_groups(segment_ids: Sequence[Collection[str]]) -> list[int]:
     """For each chain, given by its `segment_ids`, the smallest index of the
     chains it shares a track with, directly or through others.
 
-    A track split at a junction belongs to every chain that meets there, so
-    those chains are replaced together and count as one.
+    A track split at a junction or at a via's centre belongs to every chain
+    that has a part of it, so those chains are replaced together and count
+    as one.
     """
     group = list(range(len(segment_ids)))
     first_with: dict[str, int] = {}
@@ -552,12 +634,12 @@ def _chain(
     )
 
 
-def _group[Key](
-    segments: Iterable[Segment], key: Callable[[Segment], Key]
-) -> dict[Key, list[Segment]]:
-    groups: dict[Key, list[Segment]] = defaultdict(list)
-    for s in segments:
-        groups[key(s)].append(s)
+def _group[Item, Key](
+    items: Iterable[Item], key: Callable[[Item], Key]
+) -> dict[Key, list[Item]]:
+    groups: dict[Key, list[Item]] = defaultdict(list)
+    for item in items:
+        groups[key(item)].append(item)
     return groups
 
 
@@ -622,20 +704,27 @@ class _Reach(NamedTuple):
 
 
 def _join_mid_track_ends(
-    segments: Sequence[Segment], fixed: Sequence[SameNetCopper]
+    segments: Sequence[Segment],
+    fixed: Sequence[SameNetCopper],
+    at_vias: Mapping[frozenset[NmPoint], Collection[NmPoint]],
 ) -> tuple[list[Segment], dict[NmPoint, NmPoint]]:
-    """`segments` of one net and layer, split where a stub meets a track,
-    and where each moved end came from.
+    """`segments` of one net and layer, split where a stub meets a track
+    and at the via centres `at_vias` gives by a track's two ends
+    (`_via_cuts`), and where each moved end came from.
 
     KiCad connects two tracks wherever their copper overlaps. An end `p`
     joins a track `r` that its copper reaches nearest a point inside `r`
     when every selected track ending at `p` may join `r` (`_may_join`). `r`
-    is split at the nearest such point, rounded to the nanometre, and `p`
-    moves there, so the point joins them, unless `p` is off that point and
-    `fixed` copper, which pins, reaches `p`'s copper, which the move would
-    take away from it.
-    Other ends stay where they are, and copper overlap pins them. An STR
-    tree narrows the candidates; the distances are exact.
+    is split at the nearest such point, rounded to the nanometre, or at a
+    via centre on `r` closer to it than `JUNCTION_TOLERANCE_NM`, since the
+    piece between the two would count as zero-length, and `p` moves there,
+    so the point joins them, unless `p` is off that point and `fixed`
+    copper, which pins, reaches `p`'s copper, which the move would take
+    away from it.
+    Other ends stay where they are, and copper overlap pins them. Every
+    point is found on the tracks as drawn, and each track is split once,
+    at all of its points. An STR tree narrows the candidates; the distances
+    are exact.
     """
     edges, _ = _unique_edges(segments)
     if not edges:
@@ -653,7 +742,9 @@ def _join_mid_track_ends(
     for i, j in zip(map(int, end_index), map(int, edge_index), strict=True):
         near[ends[i]].append(edges[j])
     moved: dict[NmPoint, NmPoint] = {}
-    cuts: dict[frozenset[NmPoint], set[NmPoint]] = defaultdict(set)
+    cuts: dict[frozenset[NmPoint], set[NmPoint]] = defaultdict(
+        set, {track: set(points) for track, points in at_vias.items()}
+    )
     for p, candidates in near.items():
         widest = max(s.width for s in adjacency[p])
         reaching = [
@@ -671,16 +762,18 @@ def _join_mid_track_ends(
             continue
         # Ties go to the smaller point, so the input order does not matter.
         best = min(reaching, key=lambda r: (r.distance_sq, r.at))
-        if best.at == p or not _reaches(fixed, _mm(p), widest / NM_PER_MM / 2):
-            moved[p] = best.at
-            cuts[frozenset((best.track.start, best.track.end))].add(best.at)
-    if not moved:
-        return list(segments), {}
+        track = frozenset((best.track.start, best.track.end))
+        at = next(
+            (c for c in sorted(at_vias.get(track, ())) if not _apart(c, best.at)),
+            best.at,
+        )
+        if at == p or not _reaches(fixed, _mm(p), widest / NM_PER_MM / 2):
+            moved[p] = at
+            cuts[track].add(at)
     joined: list[Segment] = []
     for s in segments:
         inside = sorted(
-            cuts.get(frozenset((s.start, s.end)), ()),
-            key=lambda q: math.dist(s.start, q),
+            cuts.get(frozenset((s.start, s.end)), ()), key=lambda q: _along(s, q)
         )
         path = [moved.get(s.start, s.start), *inside, moved.get(s.end, s.end)]
         joined += [replace(s, start=a, end=b) for a, b in pairwise(path)]

@@ -4049,6 +4049,388 @@ class TestMovingVias:
         assert marks == {"SIG on B.Cu": 1, "SIG on F.Cu": 1, "SIG2 on In1.Cu": 0}
 
 
+RAIL = 1.5
+"""The width of the +5V rail a via was dragged onto, mm."""
+
+
+def rail(track_id: str, start: Point2, end: Point2) -> kbt.Track:
+    """A +5V rail track on F.Cu."""
+    return kipy_track(track_id, "+5V", start, end, width=RAIL)
+
+
+def dragged_via() -> kbt.Via:
+    """A +5V via at `VIA`, as KiCad leaves one dragged onto a rail: on its
+    centreline, the rail not split there."""
+    return kipy_via("v", "+5V", *VIA, VIA_DIAMETER)
+
+
+def stub(off: float) -> list[kbt.Track]:
+    """+5V on F.Cu from `off` mm below `VIA`, inside the copper of a rail
+    along y = 4, down to (4, 8) and right to (8, 8)."""
+    return [
+        kipy_track("s", "+5V", (VIA[0], VIA[1] + off), (4, 8), width=WIDTH),
+        kipy_track("r", "+5V", (4, 8), (8, 8), width=WIDTH),
+    ]
+
+
+def cross() -> list[kbt.Track]:
+    """+5V on F.Cu along y = 4, and crossing it at `VIA` from (4, 0) down
+    to (4, 8) and right to (8, 8), with no vertex at the crossing."""
+    return [
+        kipy_track("h", "+5V", (0, 4), (8, 4), width=WIDTH),
+        kipy_track("w", "+5V", (4, 0), (4, 8), width=WIDTH),
+        kipy_track("x", "+5V", (4, 8), (8, 8), width=WIDTH),
+    ]
+
+
+SLANTED_VIA = (5.5, 6.5)
+"""On the centreline of `slanted`'s track as drawn."""
+SLANTED_VIA_NM = (nm(SLANTED_VIA[0]), nm(SLANTED_VIA[1]))
+
+
+def slanted() -> list[kbt.Track]:
+    """+5V on F.Cu: a rail along y = 4, and a track slanting down through
+    `SLANTED_VIA` from inside the rail's copper, 0.5 mm off its centreline,
+    so that joining the rail swings the track off the via."""
+    return [
+        rail("w", (0, 4), (12, 4)),
+        kipy_track("t", "+5V", (3.5, 4.5), (7.5, 8.5), width=WIDTH),
+    ]
+
+
+ANGLED_VIA = (3.000006, 1.732055)
+"""0.59 nm off the centreline of a 30° rail from (0, 0) to (7, 4.041452),
+where KiCad's rounding leaves a via dragged onto it: the point of the
+centreline nearest it rounds to a nanometre beside it."""
+ANGLED_VIA_NM = (nm(ANGLED_VIA[0]), nm(ANGLED_VIA[1]))
+
+
+@pytest.mark.usefixtures("coarse_optimizer")
+class TestViaOnATrack:
+    @pytest.mark.parametrize(
+        "stray",
+        [[], [kipy_track("z", "+5V", (12, 12), (12, 12), width=WIDTH)]],
+        ids=["alone", "beside-a-left-out-track"],
+    )
+    def test_a_via_dragged_onto_a_rail_moves_carrying_both_pieces(
+        self, connect: Connector, log: list[str], stray: list[kbt.Track]
+    ) -> None:
+        # A stray zero-length track forms no chain, so the run extracts the
+        # chains again without it, splitting the rail there too.
+        down = [
+            kipy_track("e", "+5V", VIA, (8, 4), width=RAIL, layer=BL.BL_B_Cu),
+            kipy_track("f", "+5V", (8, 4), (8, 0), width=RAIL, layer=BL.BL_B_Cu),
+        ]
+        through = rail("t", (4, 0), (4, 8))
+        via = dragged_via()
+        board = connect.to(
+            CommitBoard(
+                selection=[through, *down, *stray, via],
+                tracks=[through, *down, *stray],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        assert board.calls == COMMIT_CALLS
+        assert sorted(board.deleted) == ["e", "f", "t", "v"]
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert math.dist(at, VIA_NM) > nm(0.1)
+        assert ends_at(board, [at]) == {at: (2, 1)}
+
+    @pytest.mark.parametrize("via_selected", [True, False], ids=["held", "unselected"])
+    def test_a_rail_keeps_its_vertex_on_the_centre_of_a_via_that_stays(
+        self, connect: Connector, log: list[str], via_selected: bool
+    ) -> None:
+        # Cutting the corner at (4, 8) pulls the rail right, off the via.
+        bent = [rail("t", (4, 0), (4, 8)), rail("u", (4, 8), (8, 8))]
+        via = dragged_via()
+        holder = kipy_track("h", "+5V", VIA, (0, 4), width=WIDTH, layer=BL.BL_B_Cu)
+        board = connect.to(
+            CommitBoard(
+                selection=[*bent, *([via] if via_selected else [])],
+                tracks=[*bent, *([holder] if via_selected else [])],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert created_vias(board) == []
+        assert sorted(board.deleted) == ["t", "u"]
+        assert ends_at(board, [VIA_NM]) == {VIA_NM: (2, 0)}
+        stays = [line for line in log if "stays fixed" in line]
+        assert [line.split("stays fixed: ")[1].rstrip() for line in stays] == (
+            ["track h on B.Cu connects to it"] if via_selected else []
+        )
+
+    @pytest.mark.parametrize(
+        "via_selected", [True, False], ids=["selected", "unselected"]
+    )
+    def test_a_straight_rail_through_a_via_s_centre_commits_nothing(
+        self, connect: Connector, log: list[str], via_selected: bool
+    ) -> None:
+        straight = rail("t", (0, 4), (8, 4))
+        via = dragged_via()
+        board = connect.to(
+            CommitBoard(
+                selection=[straight, *([via] if via_selected else [])],
+                tracks=[straight],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert board.calls == []
+        assert any("Nothing to do" in line for line in log)
+
+    def test_the_rail_is_replaced_with_both_pieces_when_one_changes(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The pieces pull the via both ways along the rail, so it stays; past
+        # the unselected track that pins the rail at (8, 4), the corner at
+        # (8, 8) is cut, which changes only the piece from the via on.
+        straight = rail("t", (0, 4), (8, 4))
+        bend = [rail("u", (8, 4), (8, 8)), rail("w", (8, 8), (12, 8))]
+        pin = rail("p", (8, 0), (8, 4))
+        via = dragged_via()
+        board = connect.to(
+            CommitBoard(
+                selection=[straight, *bend, via],
+                tracks=[straight, *bend, pin],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        assert created_vias(board) == []
+        assert sorted(board.deleted) == ["t", "u", "w"]
+        assert ends_at(board, [VIA_NM]) == {VIA_NM: (2, 0)}
+        unchanged = [
+            t
+            for t in created_on(board, BL.BL_F_Cu)
+            if {(t.start.x, t.start.y), (t.end.x, t.end.y)} == {(0, nm(4)), VIA_NM}
+        ]
+        assert len(unchanged) == 1
+
+    @pytest.mark.parametrize("off", [0.6, 0.2], ids=["beyond-its-ring", "on-its-ring"])
+    def test_a_stub_ending_on_the_rail_beside_the_via_joins_on_its_centre(
+        self, connect: Connector, log: list[str], off: float
+    ) -> None:
+        # The point of the rail's centreline nearest the stub's end is the
+        # via's centre, so the stub joins the rail there, and the via carries
+        # all three ends on its centre.
+        straight = rail("t", (0, 4), (8, 4))
+        via = dragged_via()
+        board = connect.to(
+            CommitBoard(
+                selection=[straight, *stub(off), via],
+                tracks=[straight, *stub(off)],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        assert sorted(board.deleted) == ["r", "s", "t", "v"]
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert math.dist(at, VIA_NM) > nm(0.1)
+        assert ends_at(board, [at]) == {at: (3, 0)}
+
+    def test_a_stub_ending_on_the_rail_beside_an_unselected_via_joins_on_its_centre(
+        self, connect: Connector
+    ) -> None:
+        straight = rail("t", (0, 4), (8, 4))
+        board = connect.to(
+            CommitBoard(
+                selection=[straight, *stub(0.6)],
+                tracks=[straight, *stub(0.6)],
+                vias=[dragged_via()],
+            )
+        )
+
+        run()
+
+        # Only the stub changes: the rail's pieces are straight and pinned at
+        # both ends.
+        assert sorted(board.deleted) == ["r", "s"]
+        assert ends_at(board, [VIA_NM]) == {VIA_NM: (1, 0)}
+
+    def test_a_grouped_rail_through_the_via_s_centre_holds_it(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The group's rail is split at the via's centre too, so its held
+        # pieces end at the via, which stays; only the route on B.Cu, its
+        # corner cut, is committed.
+        straight = rail("t", (0, 4), (8, 4))
+        group = kipy_group("Tuning Pattern", [straight])
+        down = [
+            kipy_track("e", "+5V", VIA, (4, 8), width=WIDTH, layer=BL.BL_B_Cu),
+            kipy_track("f", "+5V", (4, 8), (8, 8), width=WIDTH, layer=BL.BL_B_Cu),
+        ]
+        via = dragged_via()
+        board = connect.to(
+            CommitBoard(
+                selection=[group, *down, via],
+                tracks=[straight, *down],
+                vias=[via],
+                groups=[group],
+            )
+        )
+
+        run()
+
+        assert board.calls == COMMIT_CALLS
+        assert created_vias(board) == []
+        assert sorted(board.deleted) == ["e", "f"]
+        assert ends_at(board, [VIA_NM]) == {VIA_NM: (0, 1)}
+        assert any("a track of a selected group ends at it" in line for line in log)
+
+    def test_tracks_crossing_at_the_via_s_centre_move_with_it(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # Both are split at the centre, where four chains meet; the corner at
+        # (4, 8) pulls the junction, which the via carries.
+        via = dragged_via()
+        board = connect.to(
+            CommitBoard(selection=[*cross(), via], tracks=[*cross()], vias=[via])
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        assert sorted(board.deleted) == ["h", "v", "w", "x"]
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert math.dist(at, VIA_NM) > nm(0.1)
+        assert ends_at(board, [at]) == {at: (4, 0)}
+
+    def test_tracks_crossing_at_an_unselected_via_s_centre_meet_on_it(
+        self, connect: Connector
+    ) -> None:
+        board = connect.to(
+            CommitBoard(selection=[*cross()], tracks=[*cross()], vias=[dragged_via()])
+        )
+
+        run()
+
+        # The track that turns is replaced whole, both its pieces ending on
+        # the centre; the straight one is unchanged and stays through it.
+        assert created_vias(board) == []
+        assert sorted(board.deleted) == ["w", "x"]
+        assert ends_at(board, [VIA_NM]) == {VIA_NM: (2, 0)}
+
+    def test_a_track_whose_end_joins_off_its_line_moves_with_the_via(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        via = kipy_via("v", "+5V", *SLANTED_VIA, VIA_DIAMETER)
+        down = [
+            kipy_track(
+                "e", "+5V", SLANTED_VIA, (10, 6.5), width=WIDTH, layer=BL.BL_B_Cu
+            ),
+            kipy_track("f", "+5V", (10, 6.5), (10, 2), width=WIDTH, layer=BL.BL_B_Cu),
+        ]
+        board = connect.to(
+            CommitBoard(
+                selection=[*slanted(), *down, via],
+                tracks=[*slanted(), *down],
+                vias=[via],
+            )
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert math.dist(at, SLANTED_VIA_NM) > nm(0.1)
+        assert ends_at(board, [at]) == {at: (2, 1)}
+
+    def test_a_track_whose_end_joins_off_its_line_meets_an_unselected_via_s_centre(
+        self, connect: Connector
+    ) -> None:
+        via = kipy_via("v", "+5V", *SLANTED_VIA, VIA_DIAMETER)
+        board = connect.to(
+            CommitBoard(selection=[*slanted()], tracks=[*slanted()], vias=[via])
+        )
+
+        run()
+
+        assert ends_at(board, [SLANTED_VIA_NM]) == {SLANTED_VIA_NM: (2, 0)}
+
+    def test_a_track_from_a_via_just_off_an_angled_rail_moves_with_it(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The track joins the rail on the via's centre, not a nanometre
+        # beside it, so that every end the via carries stays on its centre.
+        corner = (ANGLED_VIA[0], 4.732055)
+        via = kipy_via("v", "+5V", *ANGLED_VIA, VIA_DIAMETER)
+        tracks = [
+            rail("t", (0, 0), (7, 4.041452)),
+            kipy_track("s", "+5V", ANGLED_VIA, corner, width=WIDTH),
+            kipy_track("r", "+5V", corner, (7, corner[1]), width=WIDTH),
+            kipy_track("e", "+5V", ANGLED_VIA, (0, 1), width=WIDTH, layer=BL.BL_B_Cu),
+            kipy_track("f", "+5V", (0, 1), (0, -2), width=WIDTH, layer=BL.BL_B_Cu),
+        ]
+        board = connect.to(
+            CommitBoard(selection=[*tracks, via], tracks=[*tracks], vias=[via])
+        )
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        (moved,) = created_vias(board)
+        at = (moved.position.x, moved.position.y)
+        assert math.dist(at, ANGLED_VIA_NM) > nm(0.1)
+        assert ends_at(board, [at]) == {at: (3, 1)}
+
+    def test_same_net_copper_beside_a_dragged_via_holds_it_as_if_drawn_there(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The unselected track touches the rail inside the disc of the rail
+        # end the via owns, outside the via's ring. The via must own the same
+        # ends from the first extraction on as when the rail is drawn in two
+        # tracks meeting at its centre.
+        def outcome(
+            rail_tracks: list[kbt.Track],
+        ) -> tuple[list[str], list[tuple[int, int]], list[str]]:
+            via = dragged_via()
+            down = [
+                kipy_track("e", "+5V", VIA, (4, 8), width=WIDTH, layer=BL.BL_B_Cu),
+                kipy_track("f", "+5V", (4, 8), (8, 8), width=WIDTH, layer=BL.BL_B_Cu),
+            ]
+            touching = kipy_track("u", "+5V", (4.5, 4), (4.5, 0), width=WIDTH)
+            board = connect.to(
+                CommitBoard(
+                    selection=[*rail_tracks, *down, via],
+                    tracks=[*rail_tracks, *down, touching],
+                    vias=[via],
+                )
+            )
+            log.clear()
+
+            run()
+
+            deleted = sorted(
+                i for d in board.deleted for i in (["t1", "t2"] if d == "t" else [d])
+            )
+            vias = [(v.position.x, v.position.y) for v in created_vias(board)]
+            return deleted, vias, [line for line in log if "Via v " in line]
+
+        dragged = outcome([rail("t", (0, 4), (8, 4))])
+        drawn = outcome([rail("t1", (0, 4), VIA), rail("t2", VIA, (8, 4))])
+
+        assert dragged == drawn
+
+
 ZONE_MIN_WIDTH = 0.2
 """The SIG plane's minimum fill width in `plane_board`, mm."""
 ZONE_MARGIN = ZONE_MIN_WIDTH / 2 + KICAD_MAX_ERROR
@@ -4200,6 +4582,7 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         layers: Iterable[str],
         selected_vias: Sequence[Via] = (),
         *,
+        board_vias: Sequence[Via] | None = None,
         carried: Mapping[str, Sequence[Disc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
@@ -4209,6 +4592,7 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             board,
             layers,
             selected_vias,
+            board_vias=board_vias,
             carried=carried,
             every_copper_layer=every_copper_layer,
             with_pad_connections=with_pad_connections,

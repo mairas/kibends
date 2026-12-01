@@ -6,7 +6,9 @@ coordinate is in KiCad's board frame, with y pointing down.
 
 A run reads the selection, or every track, arc and via of the board
 (`read_board`), and the board once: the copper layers of what it read, or
-every enabled copper layer when a via it read may move.
+every enabled copper layer when a via it read may move. It reads the
+board's vias ahead of the rest (`read_vias`), since extracting the chains
+splits tracks at their centres, and hands them to that read.
 `BoardSnapshot.slice` gives one `LayerSnapshot` per layer without further
 requests.
 
@@ -490,6 +492,7 @@ class BoardSnapshot:
         layers: Iterable[str],
         selected_vias: Sequence[Via] = (),
         *,
+        board_vias: Sequence[Via] | None = None,
         carried: Mapping[str, Sequence[Disc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
@@ -501,7 +504,8 @@ class BoardSnapshot:
         plated through-hole pad connects, from what the read already holds,
         without a further request. Pads are judged on the layers read only,
         so a caller judging them on every layer asks for every copper
-        layer."""
+        layer. `board_vias` are every via of the board (`read_vias`), when
+        the caller has read them already."""
         enabled = set(board.get_enabled_layers()) if every_copper_layer else None
         wanted = sorted(
             {*layers, *(canonical_name(L) for L in enabled or () if is_copper_layer(L))}
@@ -509,7 +513,7 @@ class BoardSnapshot:
         footprints = board.get_footprints()
         all_tracks = board.get_tracks()
         kipy_pads = board.get_pads()
-        vias = tuple(via_from_kipy(v) for v in board.get_vias())
+        vias = read_vias(board) if board_vias is None else tuple(board_vias)
         shapes = [
             *board.get_shapes(),
             *(s for f in footprints for s in f.definition.shapes),
@@ -1027,6 +1031,11 @@ def via_from_kipy(v: kbt.Via) -> Via:
         span=(canonical_name(span[0]), canonical_name(span[1])),
         locked=v.locked,
     )
+
+
+def read_vias(board: kipy.board.Board) -> tuple[Via, ...]:
+    """Every via of the board, as `via_from_kipy` reads it."""
+    return tuple(via_from_kipy(v) for v in board.get_vias())
 
 
 def _rectangle_ring(shape: common_types.Rectangle) -> list[Point2]:

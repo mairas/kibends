@@ -85,7 +85,7 @@ from kibends.energy import (
     obstacle_reach,
     quadrature_points,
 )
-from kibends.inside import InsideClearanceError, Violation
+from kibends.inside import START_TOLERANCE, InsideClearanceError, Violation
 from kibends.members import Member, members_energy, seen_parts
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
@@ -505,11 +505,21 @@ def extract_chains(
     *,
     frame: UserFrame,
     cuts: Callable[[str, str], Cuts] = lambda _layer, _net: NO_CUTS,
+    vias: Iterable[Via] = (),
 ) -> list[Chain]:
-    """The chains of a selection, its locked segments split off as the run
+    """The chains of a selection, its locked segments split off and its
+    tracks split at the centres of `vias` on their centrelines as the run
     splits them (`chain.split_chains`)."""
     kept, locked = split_locked(segments)
-    return split_chains(kept, locked, same_net_copper, frame=frame, cuts=cuts)
+    return split_chains(
+        kept,
+        locked,
+        same_net_copper,
+        frame=frame,
+        cuts=cuts,
+        vias=vias,
+        via_tolerance=START_TOLERANCE,
+    )
 
 
 def one_chain(

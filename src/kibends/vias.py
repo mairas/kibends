@@ -30,14 +30,16 @@ Through, blind, buried and micro vias move alike, each on the layers of its
 span: copper on a layer it does not reach neither moves with it nor holds
 it (`owned_ends`, `snapshot.Via.reaches`). A chain that runs through a
 via that may move, with a vertex on its centre, is cut there into two
-chains that end at it (`chain_cuts`), which it then owns; one that
-passes it with no vertex there is a track touching it, which holds it
-unless it is joined to it and the via keeps its layer. A via that
-moves stays inside the zones of its net whose region reaches its ring,
-taken together on each layer where one does (`zone_unions`): its centre
-stays inside the region of one of them by that zone's margin
-(`ViaZone.margin`), or inside the union of their regions by the largest of
-their margins, so that the next refill reconnects it through one of them.
+chains that end at it (`chain_cuts`), which it then owns; a selected
+track whose centreline passes its centre has a vertex there
+(`chain.split_chains`). One that passes it with no vertex there is a
+track touching it, which holds it unless it is joined to it and the via
+keeps its layer. A via that moves stays inside the zones of its net whose
+region reaches its ring, taken together on each layer where one does
+(`zone_unions`): its centre stays inside the region of one of them by that
+zone's margin (`ViaZone.margin`), or inside the union of their regions by
+the largest of their margins, so that the next refill reconnects it
+through one of them.
 One whose centre does not start so, and may be connected only now, stays
 fixed, with a debug line naming the zones and layers. One that starts
 closer to other nets' copper than the zone's clearance and the

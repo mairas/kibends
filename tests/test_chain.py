@@ -8,18 +8,21 @@ from conftest import BOARD_FRAME, POSITION_ROUND_OFF, extract_chains, one_chain
 from shapely.geometry import LineString, Point, Polygon, box
 
 from kibends.chain import (
+    JUNCTION_TOLERANCE_NM,
     NM_PER_MM,
     NO_CUTS,
     Chain,
     ChainError,
     Contact,
     Cuts,
+    NmPoint,
     SameNetTrack,
     Segment,
     shared_track_groups,
 )
 from kibends.coords import UserFrame
-from kibends.snapshot import Arc, Disc
+from kibends.inside import START_TOLERANCE
+from kibends.snapshot import Arc, Disc, Via
 from kibends.vias import carries
 
 WIDTH_NM = 250_000
@@ -1089,6 +1092,211 @@ class TestCuts:
 
         assert_points(chain, [(9.9, 0.1), (10, 0), (10, 2.5), (15, 2.5)])
         assert chain.pinned == (True, False, False, True)
+
+
+def via_at(
+    centre: NmPoint,
+    *,
+    net: str = NET,
+    span: tuple[str, str] = (LAYER, "B.Cu"),
+    via_id: str = "v",
+) -> Via:
+    """A 0.6 mm via of `net` through `span`, centred on `centre`, nm."""
+    position = (centre[0] / NM_PER_MM, centre[1] / NM_PER_MM)
+    return Via(via_id, net, position, 2 * VIA_RADIUS_MM, 0.3, span)
+
+
+def through(segments: Sequence[Segment], *vias: Via) -> list[Chain]:
+    """The chains of `segments`, split at `vias` as a run splits them."""
+    return extract_chains(segments, frame=BOARD_FRAME, vias=vias)
+
+
+def vertices(chain: Chain) -> list[NmPoint]:
+    """`chain`'s points, nm."""
+    return [(round(x * NM_PER_MM), round(y * NM_PER_MM)) for x, y in chain.points]
+
+
+DIAGONAL_MIDDLE = (1_000_000, 1_000_000)
+"""The middle of a diagonal track from (0, 0) to (2, 2), nm."""
+
+
+class TestSplitAtVias:
+    """A track is split where its centreline passes a via's centre, as KiCad
+    leaves a via dragged onto it."""
+
+    @pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
+    def test_its_chain_has_a_vertex_on_the_via_s_centre(self, held: bool) -> None:
+        track = replace(seg("a", (0, 0), (4, 0)), held=held)
+
+        (chain,) = through([track], via_at(nm(2, 0)))
+
+        assert vertices(chain) == [nm(0, 0), nm(2, 0), nm(4, 0)]
+        assert chain.segment_ids == ("a",)
+        assert chain.held == held
+
+    def test_a_track_through_two_via_centres_is_split_at_each(self) -> None:
+        track = seg("a", (6, 0), (0, 0))
+
+        (chain,) = through([track], via_at(nm(2, 0)), via_at(nm(4, 0), via_id="w"))
+
+        assert vertices(chain) == [nm(0, 0), nm(2, 0), nm(4, 0), nm(6, 0)]
+        assert chain.segment_ids == ("a",)
+
+    def test_stacked_vias_split_it_once(self) -> None:
+        stacked = via_at(nm(2, 0), via_id="w", span=(LAYER, "In1.Cu"))
+
+        (chain,) = through([seg("a", (0, 0), (4, 0))], via_at(nm(2, 0)), stacked)
+
+        assert vertices(chain) == [nm(0, 0), nm(2, 0), nm(4, 0)]
+
+    def test_the_chain_keeps_the_order_of_its_tracks(self) -> None:
+        segments = [seg("a", (0, 0), (4, 0)), seg("b", (4, 0), (4, 4))]
+
+        (chain,) = through([*segments, seg("c", (4, 4), (8, 4))], via_at(nm(4, 2)))
+
+        assert chain.segment_ids == ("a", "b", "c")
+        assert nm(4, 2) in vertices(chain)
+
+    def test_a_track_listed_after_other_nets_and_layers_is_split(self) -> None:
+        others = [
+            seg("x", (0, 0), (4, 0), net="OTHER"),
+            seg("y", (0, 3), (4, 3), layer="B.Cu"),
+        ]
+
+        chains = through([*others, seg("a", (0, 0), (4, 0))], via_at(nm(2, 0)))
+
+        assert {c.segment_ids: vertices(c) for c in chains} == {
+            ("x",): [nm(0, 0), nm(4, 0)],
+            ("y",): [nm(0, 3), nm(4, 3)],
+            ("a",): [nm(0, 0), nm(2, 0), nm(4, 0)],
+        }
+
+    @pytest.mark.parametrize(
+        ("off", "splits"),
+        [((1, -1), True), ((1, 0), True), ((2, -1), False), ((707, -707), False)],
+        ids=["sqrt-2-nm", "under-1-nm", "over-sqrt-2-nm", "1-um"],
+    )
+    def test_splits_where_its_centreline_passes_within_the_start_tolerance(
+        self, off: NmPoint, splits: bool
+    ) -> None:
+        track = seg("a", (0, 0), (2, 2))
+        centre = (DIAGONAL_MIDDLE[0] + off[0], DIAGONAL_MIDDLE[1] + off[1])
+
+        (chain,) = through([track], via_at(centre))
+
+        whole = [track.start, track.end]
+        split_there = [track.start, centre, track.end]
+        assert vertices(chain) == (split_there if splits else whole)
+
+    def test_the_pieces_keep_the_copper_where_it_was(self) -> None:
+        # √2 nm off the centreline, the most the start check forgives.
+        track = seg("a", (0, 0), (2, 2))
+        centre = (DIAGONAL_MIDDLE[0] + 1, DIAGONAL_MIDDLE[1] - 1)
+
+        (chain,) = through([track], via_at(centre))
+
+        assert len(chain.points) == 3
+        centreline = LineString([(0, 0), (2, 2)])
+        for p in chain.points:
+            off = centreline.distance(Point(p))
+            assert off <= START_TOLERANCE + POSITION_ROUND_OFF
+
+    @pytest.mark.parametrize(
+        ("via", "layer", "count"),
+        [
+            (via_at(nm(2, 0), net="OTHER"), LAYER, 2),
+            (via_at(nm(2, 0), span=("In1.Cu", "B.Cu")), LAYER, 2),
+            (via_at(nm(2, 0)), "In1.Cu", 3),
+        ],
+        ids=["another-net", "not-on-its-layer", "through-its-inner-layer"],
+    )
+    def test_only_a_via_of_its_net_that_reaches_its_layer_splits_it(
+        self, via: Via, layer: str, count: int
+    ) -> None:
+        (chain,) = through([seg("a", (0, 0), (4, 0), layer=layer)], via)
+
+        assert len(chain.points) == count
+
+    @pytest.mark.parametrize(
+        ("centre", "splits"),
+        [
+            ((0, 0), False),
+            ((JUNCTION_TOLERANCE_NM - 1, 0), False),
+            ((JUNCTION_TOLERANCE_NM, 0), True),
+            ((-1_000, 0), False),
+            ((4_001_000, 0), False),
+        ],
+        ids=[
+            "on-its-end",
+            "too-near-its-end",
+            "a-junction-tolerance-from-its-end",
+            "before-its-start",
+            "past-its-end",
+        ],
+    )
+    def test_splits_only_between_its_ends(self, centre: NmPoint, splits: bool) -> None:
+        # A piece shorter than the junction tolerance would count as no
+        # length, its ends merged into one.
+        (chain,) = through([seg("a", (0, 0), (4, 0))], via_at(centre))
+
+        assert len(chain.points) == (3 if splits else 2)
+
+    def test_a_stub_ending_beside_the_via_joins_on_its_centre(self) -> None:
+        # The point of the rail's centreline nearest the stub's end is the
+        # via's centre, so the stub joins the rail where the via splits it.
+        rail = seg("t", (0, 0), (4, 0), width=1_500_000)
+        stub = seg("s", (2, 0.6), (2, 4))
+
+        chains = through([rail, stub], via_at(nm(2, 0)))
+
+        assert sorted(c.segment_ids for c in chains) == [("s",), ("t",), ("t",)]
+        assert all((2, 0) in (c.points[0], c.points[-1]) for c in chains)
+
+    def test_a_stub_joining_away_from_the_via_splits_the_rail_there_too(
+        self,
+    ) -> None:
+        # The stub reaches the rail 4 mm from the via, so it joins loose
+        # where its end projects, not on the via's centre.
+        rail = seg("t", (0, 0), (8, 0), width=1_500_000)
+        stub = seg("s", (6, 0.6), (6, 4))
+
+        chains = through([rail, stub], via_at(nm(2, 0)))
+
+        assert sorted((c.segment_ids, vertices(c), c.pinned) for c in chains) == [
+            (("s",), [nm(6, 0), nm(6, 4)], (False, True)),
+            (("t",), [nm(0, 0), nm(2, 0), nm(6, 0)], (True, False, False)),
+            (("t",), [nm(6, 0), nm(8, 0)], (False, True)),
+        ]
+
+    def test_a_track_whose_end_joins_off_its_line_keeps_the_via_s_vertex(
+        self,
+    ) -> None:
+        # Its end moves 0.5 mm onto the rail's centreline, which swings it
+        # off the via: the via is found on the track as drawn.
+        rail = seg("w", (0, 4), (12, 4), width=1_500_000)
+        track = seg("t", (3.5, 4.5), (7.5, 8.5))
+
+        chains = through([rail, track], via_at(nm(5.5, 6.5)))
+
+        (chain,) = [c for c in chains if c.segment_ids == ("t",)]
+        assert_points(chain, [(3.5, 4), (5.5, 6.5), (7.5, 8.5)])
+
+    def test_a_stub_from_a_via_just_off_an_angled_rail_joins_on_its_centre(
+        self,
+    ) -> None:
+        # The via is 0.59 nm off the 30° rail's centreline, and the point of
+        # the centreline nearest it rounds to a nanometre beside it.
+        centre = (3_000_006, 1_732_055)
+        rail = seg("t", (0, 0), (7, 4.041452), width=1_500_000)
+        stub = Segment("s", centre, (3_000_006, 4_732_055), WIDTH_NM, LAYER, NET)
+
+        chains = through([rail, stub], via_at(centre))
+
+        assert sorted((c.segment_ids, vertices(c)) for c in chains) == [
+            (("s",), [centre, stub.end]),
+            (("t",), [rail.start, centre]),
+            (("t",), [centre, rail.end]),
+        ]
 
 
 def via_stub_segments() -> list[Segment]:

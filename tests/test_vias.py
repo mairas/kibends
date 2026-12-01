@@ -35,6 +35,7 @@ from kibends.snapshot import (
     Via,
     ViaZone,
     read_selection,
+    read_vias,
     via_from_kipy,
 )
 from kibends.vias import (
@@ -54,6 +55,11 @@ from kibends.vias import (
 VIA = (4.0, 4.0)
 CORNER = (4.0, 0.0)
 """Where `front` turns."""
+ON_A = (2.0, 0.0)
+"""On the centreline of `front`'s first track, mid-way."""
+BESIDE_A = (2.0, 0.1)
+"""0.1 mm off the centreline of `front`'s first track, mid-way: a via here
+overlaps the track's copper."""
 
 
 def front() -> list[kbt.Track]:
@@ -94,9 +100,10 @@ def judge(
     frame: UserFrame = BOARD_FRAME,
 ) -> tuple[list[MovableVia], list[Chain]]:
     """The selection's chains and movable vias, read as a run reads them
-    before it knows which vias move: cut at every selected via that may,
-    whose contacts are read with the copper of the ends each owns among
-    every selected via."""
+    before it knows which vias move: its tracks split at the centres of the
+    board's vias on their centrelines and cut at every selected via that may
+    move, whose contacts are read with the copper of the ends each owns
+    among every selected via."""
     fake = cast(
         kipy.board.Board,
         FakeBoard(
@@ -112,11 +119,20 @@ def judge(
     layers = {s.layer for s in chosen.segments if not s.locked}
     may = [v for v in chosen.vias if may_move(v, chosen.nets)]
     cuts = chain_cuts(may, chosen.vias)
+    board_vias = read_vias(fake)
     bare = extract_chains(
-        chosen.segments, lambda layer, net: (), frame=BOARD_FRAME, cuts=cuts
+        chosen.segments,
+        lambda layer, net: (),
+        frame=BOARD_FRAME,
+        cuts=cuts,
+        vias=board_vias,
     )
     whole = BoardSnapshot.read(
-        fake, layers, may, carried=carried_copper(chosen.vias, bare)
+        fake,
+        layers,
+        may,
+        board_vias=board_vias,
+        carried=carried_copper(chosen.vias, bare),
     )
     snapshots = {layer: whole.slice(layer, replaced) for layer in layers}
     chains = extract_chains(
@@ -124,6 +140,7 @@ def judge(
         lambda layer, net: snapshots[layer].same_net_copper(net),
         frame=BOARD_FRAME,
         cuts=cuts,
+        vias=board_vias,
     )
     movable = movable_vias(
         chosen.vias,
@@ -584,7 +601,7 @@ class TestMovableVias:
     def test_via_a_selected_chain_passes_without_a_vertex_at_its_centre_stays(
         self, log: list[str]
     ) -> None:
-        v = kipy_via("v", "SIG", 2, 0)
+        v = kipy_via("v", "SIG", *BESIDE_A)
 
         movable, _ = judge([*front(), v], front(), [v])
 
@@ -597,7 +614,7 @@ class TestMovableVias:
         self, log: list[str], selected: bool
     ) -> None:
         # The chain passes over it, so it keeps one vertex inside it.
-        v = kipy_via("v", "SIG", 2, 0)
+        v = kipy_via("v", "SIG", *BESIDE_A)
 
         movable, chains = judge([*front(), *([v] if selected else [])], front(), [v])
 
@@ -606,6 +623,33 @@ class TestMovableVias:
         assert pinned_points(chain) == [(0, 0), VIA]
         assert [chain.points[i] for i, _ in chain.slides] == [pytest.approx((2, 0))]
         assert len(warnings(log)) == int(selected)
+
+    def test_via_on_a_selected_chain_s_centreline_moves_carrying_both_sides(
+        self, log: list[str]
+    ) -> None:
+        # Dragged onto track a, which KiCad leaves whole.
+        v = kipy_via("v", "SIG", *ON_A)
+
+        movable, chains = judge([*front(), v], front(), [v])
+
+        (via,) = movable
+        assert [end_point(chains, end) for end in via.ends] == [ON_A, ON_A]
+        assert [c.segment_ids for c in chains] == [("a",), ("a", "b")]
+        assert all(c.pinned[0] and c.pinned[-1] for c in chains)
+        assert warnings(log) == []
+
+    def test_an_unselected_via_on_the_chain_s_centreline_pins_it_on_its_centre(
+        self, log: list[str]
+    ) -> None:
+        v = kipy_via("v", "SIG", *ON_A)
+
+        movable, chains = judge([*front()], front(), [v])
+
+        assert movable == []
+        (chain,) = chains
+        assert pinned_points(chain) == [(0, 0), ON_A, VIA]
+        assert chain.slides == ()
+        assert chain.segment_ids == ("a", "b")
 
 
 def sig_zone(
@@ -873,6 +917,15 @@ SHARED_END = (4.45, 4.0)
 BESIDE = (4.9, 4.0)
 
 
+def down() -> list[kbt.Track]:
+    """On B.Cu from `VIA` down and right, clear of a via at `BESIDE`, which
+    `back` runs through the centre of."""
+    return [
+        kipy_track("e", "SIG", VIA, (4, 8), layer=BL.BL_B_Cu),
+        kipy_track("f", "SIG", (4, 8), (8, 8), layer=BL.BL_B_Cu),
+    ]
+
+
 def front_to(end: tuple[float, float], width: float = 0.25) -> list[kbt.Track]:
     return [
         kipy_track("a", "SIG", (0, 0), (end[0], 0), width=width),
@@ -924,14 +977,15 @@ class TestCopperAtCarriedEnds:
     ) -> None:
         # The end within reach of both, as near either, is v's alone: w
         # reaches v through it, and b, the track to it, which ends at no end
-        # of w, touches w.
+        # of w, touches w. On B.Cu, v's route leaves away from w, so that no
+        # selected chain joins the two.
         front = front_to(SHARED_END, width=0.4)
         beside = [
             kipy_track("g", "SIG", BESIDE, (9, 8), layer=BL.BL_In1_Cu),
             kipy_track("h", "SIG", (9, 8), (12, 8), layer=BL.BL_In1_Cu),
         ]
         v, w = kipy_via("v", "SIG", *VIA), kipy_via("w", "SIG", *BESIDE)
-        route = [*front, *back(), *beside]
+        route = [*front, *down(), *beside]
 
         movable, _ = judge([*route, v, w], route, [v, w])
 
@@ -1015,7 +1069,7 @@ class TestEndOwners:
         # neither position nor order decides.
         front = front_to(SHARED_END, width=0.4)
         b, a = kipy_via("b", "SIG", *VIA), kipy_via("a", "SIG", *BESIDE)
-        _, chains = judge([*front, *back(), b, a], [*front, *back()], [b, a])
+        _, chains = judge([*front, *down(), b, a], [*front, *down()], [b, a])
         vias = [via_from_kipy(v) for v in (b, a)]
 
         owned = owned_ends(vias[::-1] if reverse else vias, chains)
@@ -1267,12 +1321,12 @@ class TestSelectedCopperTouchingAVia:
         # v carries the B.Cu chain to w's place; the F.Cu chain passes v with
         # no vertex on its centre. With w there, both chains end at w, which
         # joins the F.Cu chain to v, but v would slide off it.
-        v = kipy_via("v", "SIG", 2, 0)
+        v = kipy_via("v", "SIG", *BESIDE_A)
         w = kipy_via("w", "SIG", *VIA)
-        down = kipy_track("g", "SIG", (2, 0), VIA, layer=BL.BL_B_Cu)
+        to_w = kipy_track("g", "SIG", BESIDE_A, VIA, layer=BL.BL_B_Cu)
         vias = [v, w] if joined else [v]
 
-        movable, _ = judge([*front(), down, *vias], [*front(), down], vias)
+        movable, _ = judge([*front(), to_w, *vias], [*front(), to_w], vias)
 
         assert [m.via.id for m in movable] == (["w"] if joined else [])
         assert reasons(log) == {"v": "track a on F.Cu connects to it"}
@@ -1280,13 +1334,13 @@ class TestSelectedCopperTouchingAVia:
     def test_a_zone_on_the_layer_of_a_chain_passing_it_frees_it(
         self, log: list[str]
     ) -> None:
-        v = kipy_via("v", "SIG", 2, 0)
+        v = kipy_via("v", "SIG", *BESIDE_A)
         w = kipy_via("w", "SIG", *VIA)
-        down = kipy_track("g", "SIG", (2, 0), VIA, layer=BL.BL_B_Cu)
+        to_w = kipy_track("g", "SIG", BESIDE_A, VIA, layer=BL.BL_B_Cu)
         zone = sig_zone("top", (1, -1, 3, 1), [BL.BL_F_Cu])
 
         movable, _ = judge(
-            [*front(), down, v, w], [*front(), down], [v, w], zones=[zone]
+            [*front(), to_w, v, w], [*front(), to_w], [v, w], zones=[zone]
         )
 
         assert [m.via.id for m in movable] == ["v", "w"]

@@ -50,6 +50,11 @@ it need not touch it in the same place:
 - A point exactly on a pad's anchor or a via's centre stays there. KiCad
   drags only the track ends there along when you later move the footprint
   or via, so moving them would leave the tracks behind.
+- A track whose centreline runs exactly through a via's centre gets such a
+  point there. KiCad leaves a via that you drag onto a track on the
+  track's centreline without splitting the track; kibends splits it there
+  into two tracks that end at the via. The track is replaced by the two
+  only when the run changes its chain.
 
 KiCad connects a track to a pad or via wherever their copper overlaps, so
 these rules keep every connection. A via that moves may leave a chain none
@@ -130,12 +135,13 @@ that only where the fabricator fills and caps vias in pads: KiCad's DRC
 does not check via-in-pad.
 
 Where two selected tracks meet at the centre of a moving via, the chain is
-cut there into two chains that end at the via, and both move with it. A
-selected track that passes over a via without a corner at its centre
-holds the via where it is unless the selection joins the two, and a chain
-on the track's layer ends at the via or a zone of its net reaches the via
-on that layer. Otherwise the via could slide off the track and be left
-connecting a single layer.
+cut there into two chains that end at the via, and both move with it. So
+is a selected track whose centreline runs through the via's centre, as
+after you drag the via onto it (see above). A selected track that passes
+over a via without a corner at its centre holds the via where it is
+unless the selection joins the two, and a chain on the track's layer ends
+at the via or a zone of its net reaches the via on that layer. Otherwise
+the via could slide off the track and be left connecting a single layer.
 
 Vias of one net set close together, such as a few vias where a wide track
 changes layers, may touch each other and the tracks ending at their
