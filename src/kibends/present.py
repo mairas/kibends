@@ -121,6 +121,7 @@ class SmoothValues:
     lbfgs_ftol: float = DEFAULT_SETTINGS.lbfgs_ftol
     lbfgs_gtol: float = DEFAULT_SETTINGS.lbfgs_gtol
     time_limit: float | None = None
+    weight_by_width: bool = DEFAULT_SETTINGS.weight_by_width
     scope: ScopeOption = ScopeOption.SELECTION
     dry_run: bool = False
     plot: Path | None = None
@@ -168,6 +169,7 @@ def smooth_options(values: SmoothValues) -> SmoothOptions:
             lbfgs_ftol=values.lbfgs_ftol,
             lbfgs_gtol=values.lbfgs_gtol,
             time_limit=values.time_limit,
+            weight_by_width=values.weight_by_width,
         ),
     )
 

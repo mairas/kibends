@@ -20,6 +20,7 @@ from conftest import (
     CURVATURE_ATOL,
     CURVATURE_RTOL,
     CURVATURE_STEP,
+    NM_ROUNDING,
     STRAIGHT_TOLERANCE,
     SUM_ORDER_ROUNDING,
     all_abnormal_bursts,
@@ -569,32 +570,60 @@ class TestPair:
         assert math.dist(a, b) >= apart - INSIDE_TOLERANCE
 
 
-class TestWeightByWidth:
-    WEIGHED = replace(COARSE, weight_by_width=True)
+CARRIED_BALANCE = 0.01
+"""mm from where it stops at equal weight within which a via carrying wide
+tracks stops above `scenarios.HEMMING_TRACK` when weighed by width: its own
+terms weigh as its tracks, so the balance holds. Weighed 1 against them,
+it would press about 0.1 mm deeper."""
 
-    def test_one_width_runs_as_without_it_to_the_bit(self) -> None:
+
+class TestWeightByWidth:
+    EQUAL = replace(COARSE, weight_by_width=False)
+
+    def test_a_moving_via_weighs_as_the_wide_tracks_it_carries(self) -> None:
+        # A far 0.2 mm chain makes the 1.5 mm route weigh 7.5; only the via
+        # sees the hemming track.
+        hemmed = scenarios.via_hemmed(DEFAULT_PARAMS)
+        wide = tuple(
+            replace(c, centreline=replace(c.centreline, width=1.5))
+            for c in hemmed.chains
+        )
+        far = selected("SIG", "SIG", FreeSpace(), (0.0, -6.0), (10.0, -6.0))
+        scenario = replace(hemmed, chains=(*wide, far))
+        one_spacing = replace(COARSE, coarse_spacings=())
+
+        weighed = run(scenario, one_spacing)
+        equal = run(scenario, replace(one_spacing, weight_by_width=False))
+
+        (at,) = weighed.vias
+        (equal_at,) = equal.vias
+        assert at.position[1] == pytest.approx(
+            equal_at.position[1], abs=CARRIED_BALANCE
+        )
+
+    def test_one_width_runs_as_with_equal_weight_to_the_bit(self) -> None:
         scenario = scenarios.via_pair()
 
-        plain = run(scenario)
-        weighed = run(scenario, self.WEIGHED)
+        weighed = run(scenario)
+        equal = run(scenario, self.EQUAL)
 
-        assert weighed.iterations == plain.iterations
-        assert weighed.vias == plain.vias
-        for a, b in zip(weighed.chains, plain.chains, strict=True):
+        assert weighed.iterations == equal.iterations
+        assert weighed.vias == equal.vias
+        for a, b in zip(weighed.chains, equal.chains, strict=True):
             assert np.array_equal(a.polyline, b.polyline)
 
-    def test_a_loose_width_change_moves_to_shorten_the_wide_route(self) -> None:
+    def test_a_loose_width_change_slides_until_the_wide_route_vanishes(
+        self,
+    ) -> None:
         scenario = scenarios.width_change()
 
-        def wide_length(settings: OptimizerSettings) -> float:
-            result = optimize_chains(
-                scenario.chains, scenario.params, settings, pair_gaps={}
-            )
-            return length(result.chains[0].polyline)
+        result = optimize_chains(scenario.chains, scenario.params, COARSE, pair_gaps={})
 
-        # Unweighted, the junction may lie anywhere on the straight line;
-        # weighted, the wide route costs twice as much a millimetre.
-        assert wide_length(self.WEIGHED) < wide_length(COARSE) / 2
+        # A millimetre of the wide route costs twice one of the narrow, so
+        # the junction slides to its pinned start: nothing of the wide route
+        # outlasts KiCad's rounding.
+        assert COARSE.weight_by_width
+        assert length(result.chains[0].polyline) < NM_ROUNDING
 
 
 REACHED = 0.01

@@ -191,14 +191,22 @@ board can tell apart."""
 
 
 def at(settings: OptimizerSettings) -> Callable[..., RunResult]:
-    """`optimize_chains` at `settings`, but the time limit the run gives it."""
+    """`optimize_chains` at `settings`, but the time limit and the weighting
+    the run gives it."""
     real: Callable[..., RunResult] = optimize_chains
 
     def optimize(
         chains: object, params: object, given: OptimizerSettings, **kwargs: object
     ) -> RunResult:
         return real(
-            chains, params, replace(settings, time_limit=given.time_limit), **kwargs
+            chains,
+            params,
+            replace(
+                settings,
+                time_limit=given.time_limit,
+                weight_by_width=given.weight_by_width,
+            ),
+            **kwargs,
         )
 
     return optimize
@@ -419,7 +427,8 @@ class TestSmooth:
         tracks = width_change()
         board = connect.to(CommitBoard(selection=list(tracks), tracks=list(tracks)))
 
-        run()
+        # Weighed by width, the change would slide to the wide end.
+        run("--equal-weight")
 
         assert sorted(board.deleted) == ["n", "w1", "w2"]
         created = cast(list[kbt.Track], board.created)
@@ -430,6 +439,40 @@ class TestSmooth:
         assert (narrow.end.x, narrow.end.y) == (nm(20), nm(4))
         line = LineString([(0, 0), (20, 4)])
         assert line.distance(Point(segment(wide).coords[-1])) < STRAIGHT_TOLERANCE
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_one_width_commits_the_same_with_equal_weight_to_the_bit(
+        self, connect: Connector
+    ) -> None:
+        def committed(*args: str) -> list[tuple[int, int, int, int, int]]:
+            board = connect.to(l_board())
+            run(*args)
+            return [
+                (t.start.x, t.start.y, t.end.x, t.end.y, t.width)
+                for t in cast(list[kbt.Track], board.created)
+            ]
+
+        weighed = committed()
+
+        assert len(weighed) > len(l_chain())
+        assert weighed == committed("--equal-weight")
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_weighed_by_width_a_loose_width_change_slides_to_the_wide_end(
+        self, connect: Connector
+    ) -> None:
+        tracks = width_change()
+        board = connect.to(CommitBoard(selection=list(tracks), tracks=list(tracks)))
+
+        run()
+
+        # A millimetre of the wide route costs twice one of the narrow, so
+        # nothing of the wide route is left: one narrow straight track.
+        assert sorted(board.deleted) == ["n", "w1", "w2"]
+        (narrow,) = cast(list[kbt.Track], board.created)
+        assert narrow.width == nm(NARROW)
+        assert (narrow.start.x, narrow.start.y) == (0, 0)
+        assert (narrow.end.x, narrow.end.y) == (nm(20), nm(4))
 
     @pytest.mark.usefixtures("coarse_optimizer")
     @pytest.mark.parametrize("holder", ["pad", "track"])
@@ -977,6 +1020,14 @@ class TestSmooth:
         options = cli.smooth_options(cli.parse_args(["smooth"]))
 
         assert options.settings == DEFAULT_SETTINGS
+
+    def test_tracks_are_weighed_by_width_unless_equal_weight(self) -> None:
+        def weighed(*args: str) -> bool:
+            options = cli.smooth_options(cli.parse_args(["smooth", *args]))
+            return options.settings.weight_by_width
+
+        assert weighed()
+        assert not weighed("--equal-weight")
 
     @pytest.mark.parametrize(
         ("args", "coarse", "final"),
@@ -3368,7 +3419,9 @@ class TestMovingVias:
             CommitBoard(selection=[*tracks, via], tracks=list(tracks), vias=[via])
         )
 
-        run()
+        # Weighed by width, the via would slide to the wide route's end and
+        # carry no wide track.
+        run("--equal-weight")
 
         assert sorted(board.deleted) == ["n", "v", "w1", "w2"]
         (moved,) = created_vias(board)
@@ -4588,6 +4641,24 @@ class TestStubsToViaCentres:
         # junction met it.
         assert widths_ending_at(board, BL.BL_B_Cu, at) == [nm(RAIL)] * 2
         assert ends_at(board, [at]) == {at: (1, 2)}
+
+    def test_a_stub_weighs_as_its_track_so_one_width_runs_as_equal_weight(
+        self, connect: Connector
+    ) -> None:
+        # The stubs to the third via's centre are narrower than the rail
+        # they hang off, which is the board's one width.
+        def committed(*args: str) -> list[tuple[int, ...]]:
+            board = connect.to(beside_swap_board())
+            run(*args)
+            vias = [(v.position.x, v.position.y) for v in created_vias(board)]
+            tracks = [
+                (t.layer, t.start.x, t.start.y, t.end.x, t.end.y, t.width)
+                for layer in (BL.BL_F_Cu, BL.BL_B_Cu)
+                for t in created_on(board, layer)
+            ]
+            return [*vias, *tracks]
+
+        assert committed() == committed("--equal-weight")
 
     @pytest.mark.parametrize("via_selected", [True, False], ids=["held", "unselected"])
     def test_a_stub_to_a_via_that_stays_ends_on_its_centre_and_its_junction_moves(

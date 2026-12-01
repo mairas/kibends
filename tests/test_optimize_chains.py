@@ -1699,15 +1699,24 @@ def fermat_tee(
     ]
 
 
+MIXED = (0.2, 0.4, 0.3)
+"""Branch widths, mm, whose weights by width, 1, 2 and 1.5, each fall
+short of the other two's sum, so that their junction stays inside the
+tee."""
+
+
 @pytest.mark.parametrize(
-    "widths", [(0.2, 0.2, 0.2), (0.2, 0.4, 0.3)], ids=["even", "mixed"]
+    ("widths", "weight_by_width"),
+    [((0.2, 0.2, 0.2), True), (MIXED, False)],
+    ids=["even", "mixed-equal-weight"],
 )
 def test_a_tee_moves_its_junction_to_where_the_branches_meet_at_120_degrees(
-    widths: tuple[float, float, float],
+    widths: tuple[float, float, float], weight_by_width: bool
 ) -> None:
     chains = fermat_tee(widths)
+    settings = replace(JUNCTION_SETTINGS, weight_by_width=weight_by_width)
 
-    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
+    result = optimize_chains(chains, scenarios.PARAMS, settings, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     np.testing.assert_allclose(
@@ -1719,6 +1728,27 @@ def test_a_tee_moves_its_junction_to_where_the_branches_meet_at_120_degrees(
     )
     for chain, given in zip(result.chains, chains, strict=True):
         np.testing.assert_array_equal(chain.polyline[-1], given.centreline.points[-1])
+
+
+def test_weighed_by_width_a_tee_s_branches_pull_its_junction_in_balance() -> None:
+    chains = fermat_tee(MIXED)
+
+    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
+
+    assert result.termination is Termination.CONVERGED
+    junction = junction_of(result)
+    weights = [w / min(MIXED) for w in MIXED]
+    pulls: list[FloatArray] = [
+        w * (c.polyline[1] - junction) / np.linalg.norm(c.polyline[1] - junction)
+        for w, c in zip(weights, result.chains, strict=True)
+    ]
+    # Each branch pulls the junction as hard as it weighs; turned by
+    # JUNCTION_ANGLE, the heaviest would leave this much unbalanced.
+    assert np.linalg.norm(np.sum(pulls, axis=0)) < max(weights) * math.radians(
+        JUNCTION_ANGLE
+    )
+    # Not where equal weights meet.
+    assert np.linalg.norm(junction - scenarios.FERMAT_POINT) > JUNCTION_PLACE
 
 
 def test_a_star_of_four_branches_meets_in_the_middle() -> None:
