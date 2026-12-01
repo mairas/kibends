@@ -81,8 +81,8 @@ impl Integrand {
     }
 }
 
-/// An integrand's second derivative by the distance: called with
-/// distances, it gives the curvature at each.
+/// The second derivative of `obstacle_integrand` by the distance: called
+/// with distances, it gives the curvature at each.
 #[gen_stub_pyclass]
 #[pyclass(frozen, module = "kibends._core")]
 pub struct Curvature {
@@ -179,16 +179,6 @@ fn attraction_integrand(params: Params) -> PairIntegrand {
 fn obstacle_curvature(params: Params) -> Curvature {
     Curvature {
         inner: CoreCurvature::obstacle(&params.0),
-    }
-}
-
-/// The second derivative of `hinge_integrand` by the distance, inside an
-/// obstacle taken at its boundary.
-#[gen_stub_pyfunction]
-#[pyfunction]
-fn hinge_curvature(params: Params) -> Curvature {
-    Curvature {
-        inner: CoreCurvature::hinge(&params.0),
     }
 }
 
@@ -427,7 +417,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(repulsion_integrand, m)?)?;
     m.add_function(wrap_pyfunction!(attraction_integrand, m)?)?;
     m.add_function(wrap_pyfunction!(obstacle_curvature, m)?)?;
-    m.add_function(wrap_pyfunction!(hinge_curvature, m)?)?;
     m.add_function(wrap_pyfunction!(obstacle_reach, m)?)?;
     m.add_function(wrap_pyfunction!(shape_energy, m)?)?;
     m.add_function(wrap_pyfunction!(bend_radius_energy, m)?)?;

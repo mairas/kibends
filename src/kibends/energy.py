@@ -109,7 +109,6 @@ combine_fields = _core.combine_fields
 edge_bend_radii = _core.edge_bend_radii
 edge_curvature = _core.edge_curvature
 edge_integral = _core.edge_integral
-hinge_curvature = _core.hinge_curvature
 hinge_integrand = _core.hinge_integrand
 obstacle_curvature = _core.obstacle_curvature
 obstacle_integrand = _core.obstacle_integrand

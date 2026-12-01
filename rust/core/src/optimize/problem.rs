@@ -119,19 +119,11 @@ impl Problem {
         StaticList::new(fields, self.params.obstacle_reach(), listed)
     }
 
-    /// The two via terms: what each sees, its integrand and its curvature.
-    fn via_parts(&self) -> [(&ViaSight, Integrand, Curvature); 2] {
+    /// The two via terms: what each sees and its integrand.
+    fn via_parts(&self) -> [(&ViaSight, Integrand); 2] {
         [
-            (
-                &self.repel,
-                Integrand::obstacle(&self.params),
-                Curvature::obstacle(&self.params),
-            ),
-            (
-                &self.stop,
-                Integrand::hinge(&self.params),
-                Curvature::hinge(&self.params),
-            ),
+            (&self.repel, Integrand::obstacle(&self.params)),
+            (&self.stop, Integrand::hinge(&self.params)),
         ]
     }
 
@@ -255,7 +247,7 @@ impl Problem {
         self.via_parts()
             .iter()
             .zip(statics)
-            .map(|((sight, _, _), (fixed, toward))| {
+            .map(|((sight, _), (fixed, toward))| {
                 let near = sight.smooth_answers(polylines, positions, reach);
                 let (distance, shares) = combine_fields(&[&fixed, &near.distance]);
                 let direction = toward
@@ -299,7 +291,7 @@ impl Problem {
             };
         }
         let mut value = 0.0;
-        for ((_, integrand, _), field) in self
+        for ((_, integrand), field) in self
             .via_parts()
             .iter()
             .zip(self.via_fields(polylines, positions, statics))
@@ -355,14 +347,15 @@ impl Problem {
         if self.vias.is_empty() {
             return Vec::new();
         }
-        let (_, integrand, curvature) = &self.via_parts()[0];
+        let (_, integrand) = &self.via_parts()[0];
+        let curvature = Curvature::obstacle(&self.params);
         let field = &self.via_fields(polylines, positions, statics)[0];
         self.vias
             .iter()
             .enumerate()
             .map(|(k, via)| {
                 let s =
-                    point_stiffness(field.distance[k], field.direction[k], integrand, curvature);
+                    point_stiffness(field.distance[k], field.direction[k], integrand, &curvature);
                 maximum(via.diameter * s.x, via.diameter * s.y)
             })
             .collect()

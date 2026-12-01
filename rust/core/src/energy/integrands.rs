@@ -77,26 +77,21 @@ impl Integrand {
     }
 }
 
-/// An integrand's second derivative by the distance, and inside an
-/// obstacle that at its boundary. Inside, the integrand is linear, but a
+/// `Integrand::Obstacle`'s second derivative by the distance, and inside
+/// an obstacle that at its boundary. Inside, the integrand is linear, but a
 /// step back out meets the boundary's curvature, and a track pressed at
 /// the clearance lies a round-off inside it as often as outside.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Curvature {
-    /// `Integrand::Obstacle`'s.
-    Obstacle {
-        repulsion: f64,
-        falloff_range: f64,
-        clearance_weight: f64,
-        standoff: f64,
-    },
-    /// `Integrand::Hinge`'s.
-    Hinge { weight: f64, standoff: f64 },
+pub struct Curvature {
+    repulsion: f64,
+    falloff_range: f64,
+    clearance_weight: f64,
+    standoff: f64,
 }
 
 impl Curvature {
     pub fn obstacle(params: &EnergyParams) -> Self {
-        Self::Obstacle {
+        Self {
             repulsion: params.repulsion,
             falloff_range: params.falloff_range,
             clearance_weight: params.clearance_weight,
@@ -104,28 +99,11 @@ impl Curvature {
         }
     }
 
-    pub fn hinge(params: &EnergyParams) -> Self {
-        Self::Hinge {
-            weight: params.clearance_weight,
-            standoff: params.standoff,
-        }
-    }
-
     /// The curvature at `distance`.
     pub fn at(&self, distance: f64) -> f64 {
         let outside = maximum(distance, 0.0);
-        match *self {
-            Self::Obstacle {
-                repulsion,
-                falloff_range,
-                clearance_weight,
-                standoff,
-            } => {
-                repulsion * falloff_curvature(falloff_range, outside)
-                    + clearance_weight * hinge_curvature(standoff, outside)
-            }
-            Self::Hinge { weight, standoff } => weight * hinge_curvature(standoff, outside),
-        }
+        self.repulsion * falloff_curvature(self.falloff_range, outside)
+            + self.clearance_weight * hinge_curvature(self.standoff, outside)
     }
 }
 
@@ -257,30 +235,26 @@ mod tests {
     }
 
     #[test]
-    fn each_curvature_is_its_slope_s_derivative_outside() {
+    fn the_curvature_is_the_slope_s_derivative_outside() {
         let p = params();
-        for (integrand, curvature) in [
-            (Integrand::obstacle(&p), Curvature::obstacle(&p)),
-            (Integrand::hinge(&p), Curvature::hinge(&p)),
-        ] {
-            for d in SWEEP.into_iter().filter(|&d| d > 0.0 && d != 0.199) {
-                let numeric = central_slope(|x| integrand.at(x).1, d);
-                let exact = curvature.at(d);
-                assert!(
-                    (numeric - exact).abs() <= 1e-4 * exact.abs().max(1.0),
-                    "{curvature:?} at {d}: {exact} against {numeric}"
-                );
-            }
+        let integrand = Integrand::obstacle(&p);
+        let curvature = Curvature::obstacle(&p);
+        for d in SWEEP.into_iter().filter(|&d| d > 0.0 && d != 0.199) {
+            let numeric = central_slope(|x| integrand.at(x).1, d);
+            let exact = curvature.at(d);
+            assert!(
+                (numeric - exact).abs() <= 1e-4 * exact.abs().max(1.0),
+                "at {d}: {exact} against {numeric}"
+            );
         }
     }
 
     #[test]
     fn inside_an_obstacle_the_curvature_is_the_boundary_s() {
         let p = params();
-        for curvature in [Curvature::obstacle(&p), Curvature::hinge(&p)] {
-            assert_eq!(curvature.at(-0.05), curvature.at(0.0));
-            assert!(curvature.at(0.0) > 0.0);
-        }
+        let curvature = Curvature::obstacle(&p);
+        assert_eq!(curvature.at(-0.05), curvature.at(0.0));
+        assert!(curvature.at(0.0) > 0.0);
     }
 
     #[test]
