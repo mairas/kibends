@@ -42,6 +42,7 @@ value disables Run and shows a message under its field.
 |---|---|---|
 | Ground nets | detected | The nets whose vias and through-hole pads are returns for the others ([Return vias](return-vias.md)). |
 | Time limit | none | Seconds each spacing level may optimize. At the last level, the run stops and commits the best result so far. |
+| Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
 
 The caption under Ground nets says how the nets were found. Typing in the
 field makes the list yours; Use detected, or emptying the field, goes back
@@ -59,7 +60,8 @@ Under Advanced:
 | Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. One value runs at it alone, which rarely helps. |
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
 
-Restore defaults resets the fields under Advanced.
+Restore defaults resets the fields under Advanced, and leaves Ground
+nets, Time limit and Weight by width as they are.
 
 With the defaults, a 90° corner around a pad gets a bend radius of about
 1.3 mm. More Repulsion or a longer range widens bends and spreads tracks
@@ -67,6 +69,31 @@ further from their neighbours where there is room.
 
 The edge, hole and hole-to-hole clearances come from the project file (see
 [Clearances](clearances.md)); the panel has no fields for them.
+
+## Track width
+
+With Weight by width on, the default, each selected track's length and
+its push away from other copper count in proportion to its width, against
+the narrowest selected track: a millimetre of a 1.5 mm track costs 7.5
+times one of a 0.2 mm track. Where widths are sized for current, a
+track's resistive loss is in proportion to its width times its length, so
+the run trades the thin tracks' length for the wide ones'. A moving via
+weighs as the widest selected track whose end it carries.
+
+- Where a wide track and a thin one compete for room, as around one
+  corner, the thin one gives way and the wide one takes the shorter path.
+  Tracks that do not compete keep their shapes.
+- A point where widths meet and that nothing holds moves toward the wide
+  side. A loose neck-down, where a route narrows with no pad or via at the
+  change, slides to the wide route's other end, and the wide part can
+  vanish. A via where a wide track forks into thin ones slides back along
+  the wide track, lengthening the thin branches. Where the wide part must
+  stay, hold the change with a pad or a via that stays, or lock a track.
+
+Turn Weight by width off (`--equal-weight` on the command line) where
+width does not follow current: wide ground returns, widths set for
+impedance, or wide tracks drawn for heat rather than current. Those would
+otherwise push the signals beside them aside.
 
 ## Running
 

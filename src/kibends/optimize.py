@@ -13,6 +13,12 @@ What does not depend on a problem lives beside it: `members` (the members
 as the energy takes them), `polylines` (statistics), `contacts` (the terms
 that keep a vertex on its contact) and `results` (what a run returns).
 
+Unless the settings ask for equal weights, the problem weighs each member
+and moving via by width (`OptimizerSettings.weight_by_width`,
+`kibends_core::optimize::problem::Problem::weigh_by_width`): each via by
+the members whose ends it carries, which `_Problem` hands the Rust problem.
+Every free point where widths meet then moves toward the wide side.
+
 Nothing in the energy keeps a chain's ends apart, so a moving via may shrink
 a chain it carries to nothing, as a fan-out whose via reaches its pad's
 anchor. The result then moves the via by at most MIN_TRACK_LENGTH, so that
