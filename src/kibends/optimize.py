@@ -1057,7 +1057,9 @@ class _Problem:
         polylines: Sequence[FloatArray],
         positions: Sequence[FloatArray],
     ) -> FloatArray:
-        """Each moving via's stiffness under its own obstacle terms."""
+        """Each moving via's stiffness under its obstacle term, without what
+        only stops it
+        (`kibends_core::optimize::problem::Problem::via_stiffness`)."""
         return self.core.via_stiffness(list(polylines), positions_array(positions))
 
     def energy_masks(self, masks: Sequence[BoolArray]) -> list[BoolArray]:

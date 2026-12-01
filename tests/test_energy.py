@@ -27,8 +27,6 @@ from kibends.energy import (
     bend_radius_energy,
     edge_curvature,
     edge_integral,
-    hinge_curvature,
-    hinge_integrand,
     obstacle_curvature,
     obstacle_integrand,
     quadrature_points,
@@ -673,20 +671,5 @@ def test_edge_curvature_is_the_diagonal_curvature_between_flat_walls(
 
 def test_inside_an_obstacle_the_curvature_is_the_boundary_s() -> None:
     inside, boundary = obstacle_curvature(PARAMS)(np.array([-0.05, 0.0]))
-    hinge_inside, hinge_boundary = hinge_curvature(PARAMS)(np.array([-0.05, 0.0]))
 
     assert inside == boundary > 0.0
-    assert hinge_inside == hinge_boundary > 0.0
-
-
-def test_the_hinge_curvature_is_its_slope_s_derivative_within_the_standoff() -> None:
-    distance = PARAMS.standoff * np.array([0.1, 0.5, 0.9])
-    _, up = hinge_integrand(PARAMS)(distance + CURVATURE_STEP)
-    _, down = hinge_integrand(PARAMS)(distance - CURVATURE_STEP)
-
-    np.testing.assert_allclose(
-        hinge_curvature(PARAMS)(distance),
-        (up - down) / (2 * CURVATURE_STEP),
-        rtol=CURVATURE_RTOL,
-        atol=CURVATURE_ATOL,
-    )

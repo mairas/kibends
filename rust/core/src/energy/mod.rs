@@ -33,9 +33,10 @@
 //!
 //! The optimizer scales its variables by each one's stiffness, which
 //! `quadrature::edge_curvature` and `quadrature::point_stiffness` build
-//! from an integrand's second derivative, its `integrands::Curvature`.
-//! Nothing derives one from the other: a change to an integrand must change
-//! its curvature too, which the tests check against central differences.
+//! from the obstacle integrand's second derivative, `integrands::Curvature`.
+//! Nothing derives one from the other: a change to that integrand must
+//! change the curvature too, which the tests check against central
+//! differences.
 //!
 //! The terms keep numpy's order of operations (`numeric`), which keeps the
 //! optimizer's results on the recorded baseline

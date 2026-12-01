@@ -14,11 +14,20 @@
 //! (https://github.com/mairas/kibends/issues/170). The stiffness is the
 //! diagonal second derivative of the energy, the larger over x and y, from
 //! the length term (`length_stiffness`), each member's obstacle term at its
-//! own quadrature points (`members::Members::stiffness`) and the moving
-//! vias' own terms, without the distance field's own curvature
-//! (`energy::edge_curvature`). It leaves out the pull of a member's
-//! obstacle term on another member's edges, the pairwise via term, the
-//! contact stops and a section's bend-radius hinge.
+//! own quadrature points (`members::Members::stiffness`) and each moving
+//! via's obstacle term (`problem::Problem::via_stiffness`), without the
+//! distance field's own curvature (`energy::edge_curvature`). It leaves out
+//! the pull of a member's obstacle term on another member's edges, the
+//! pairwise via term, and the limits: the contact stops, a section's
+//! bend-radius hinge and what only stops a via (its zones' outside, its
+//! own net's stops and the moving vias of its net). Within its standoff a
+//! limit is stiff toward it alone, and the one scale of a variable's two
+//! coordinates, from the larger, would freeze the moves along it: two vias
+//! of one net held hole to hole, which round a corner by moving together,
+//! barely moved in a burst among many other variables
+//! (https://github.com/mairas/kibends/issues/260). Left out of the scale,
+//! a via's stops still hold it: the line searches take no trial that
+//! enters one anew or deeper (`checks`).
 
 use crate::energy::MIN_EDGE_LENGTH;
 use crate::geometry::V2;

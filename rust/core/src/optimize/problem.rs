@@ -119,19 +119,11 @@ impl Problem {
         StaticList::new(fields, self.params.obstacle_reach(), listed)
     }
 
-    /// The two via terms: what each sees, its integrand and its curvature.
-    fn via_parts(&self) -> [(&ViaSight, Integrand, Curvature); 2] {
+    /// The two via terms: what each sees and its integrand.
+    fn via_parts(&self) -> [(&ViaSight, Integrand); 2] {
         [
-            (
-                &self.repel,
-                Integrand::obstacle(&self.params),
-                Curvature::obstacle(&self.params),
-            ),
-            (
-                &self.stop,
-                Integrand::hinge(&self.params),
-                Curvature::hinge(&self.params),
-            ),
+            (&self.repel, Integrand::obstacle(&self.params)),
+            (&self.stop, Integrand::hinge(&self.params)),
         ]
     }
 
@@ -255,7 +247,7 @@ impl Problem {
         self.via_parts()
             .iter()
             .zip(statics)
-            .map(|((sight, _, _), (fixed, toward))| {
+            .map(|((sight, _), (fixed, toward))| {
                 let near = sight.smooth_answers(polylines, positions, reach);
                 let (distance, shares) = combine_fields(&[&fixed, &near.distance]);
                 let direction = toward
@@ -299,7 +291,7 @@ impl Problem {
             };
         }
         let mut value = 0.0;
-        for ((_, integrand, _), field) in self
+        for ((_, integrand), field) in self
             .via_parts()
             .iter()
             .zip(self.via_fields(polylines, positions, statics))
@@ -341,9 +333,11 @@ impl Problem {
         }
     }
 
-    /// Each moving via's stiffness under its own obstacle terms: the larger
-    /// over x and y of their `point_stiffness` summed. `statics` is as for
-    /// `via_statics`.
+    /// Each moving via's stiffness under the first of its own terms, the
+    /// obstacle term over what it repels: the larger over x and y of its
+    /// `point_stiffness`. The second, the hinge over what only stops it, is
+    /// left out, as a member's contact stops are (`layout`). `statics` is
+    /// as for `via_statics`.
     pub fn via_stiffness(
         &self,
         polylines: &[&[V2]],
@@ -353,24 +347,23 @@ impl Problem {
         if self.vias.is_empty() {
             return Vec::new();
         }
-        let mut stiffness = vec![V2::default(); self.vias.len()];
-        for ((_, integrand, curvature), field) in self
-            .via_parts()
+        let (_, integrand) = &self.via_parts()[0];
+        let curvature = Curvature::obstacle(&self.params);
+        let field = &self.via_fields(polylines, positions, statics)[0];
+        self.vias
             .iter()
-            .zip(self.via_fields(polylines, positions, statics))
-        {
-            for (k, via) in self.vias.iter().enumerate() {
+            .enumerate()
+            .map(|(k, via)| {
                 let s =
-                    point_stiffness(field.distance[k], field.direction[k], integrand, curvature);
-                stiffness[k] = stiffness[k] + V2::new(via.diameter * s.x, via.diameter * s.y);
-            }
-        }
-        stiffness.into_iter().map(|s| maximum(s.x, s.y)).collect()
+                    point_stiffness(field.distance[k], field.direction[k], integrand, &curvature);
+                maximum(via.diameter * s.x, via.diameter * s.y)
+            })
+            .collect()
     }
 
     /// Per member, each vertex's stiffness under its obstacle term
-    /// (`members::Members::stiffness`), and each via's under its own terms
-    /// (`via_stiffness`), at `polylines` and `positions`, searched through
+    /// (`members::Members::stiffness`), and each via's under its obstacle
+    /// term (`via_stiffness`), at `polylines` and `positions`, searched through
     /// `lookups` as `total` searches.
     pub fn stiffness(
         &self,

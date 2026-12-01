@@ -94,7 +94,6 @@ __all__ = [
     "field_queries",
     "fold_edge",
     "free_distances",
-    "hinge_curvature",
     "hinge_integrand",
     "interp",
     "kept_vertices",
@@ -405,8 +404,8 @@ class CompositeField:
 @typing.final
 class Curvature:
     r"""
-    An integrand's second derivative by the distance: called with
-    distances, it gives the curvature at each.
+    The second derivative of `obstacle_integrand` by the distance: called
+    with distances, it gives the curvature at each.
     """
     def __call__(self, distance: numpy.typing.NDArray[numpy.float64]) -> numpy.typing.NDArray[numpy.float64]: ...
 
@@ -792,12 +791,14 @@ class Problem:
         """
     def via_stiffness(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], positions: numpy.typing.NDArray[numpy.float64]) -> numpy.typing.NDArray[numpy.float64]:
         r"""
-        Each moving via's stiffness under its own obstacle terms.
+        Each moving via's stiffness under its obstacle term, without what
+        only stops it.
         """
     def stiffness(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], positions: numpy.typing.NDArray[numpy.float64], seen: Seen, lookups: typing.Optional[Lookups] = None) -> tuple[builtins.list[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]]:
         r"""
         Per member, each vertex's stiffness under its obstacle term, and
-        each via's under its own terms, at `polylines` and `positions` as
+        each via's under its obstacle term (`via_stiffness`), at
+        `polylines` and `positions` as
         `seen` shows them, searching through `lookups` if given.
         """
     def objective(self, starts: typing.Sequence[numpy.typing.NDArray[numpy.float64]], index: typing.Sequence[numpy.typing.NDArray[numpy.intp]], offsets: typing.Sequence[numpy.typing.NDArray[numpy.float64]], via_index: numpy.typing.NDArray[numpy.intp], count: builtins.int, masks: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], contact_of: typing.Sequence[numpy.typing.NDArray[numpy.intp]], seen: Seen, lookups: typing.Optional[Lookups] = None) -> Objective:
@@ -1480,12 +1481,6 @@ def free_distances(statics: typing.Sequence[typing.Sequence[typing.Optional[Obst
     each part of its `statics`, and to each of the members at `polylines`
     and the vias at `positions` that `sight` finds
     (`kibends_core::vias::free::free_distances`).
-    """
-
-def hinge_curvature(params: energy.EnergyParams) -> Curvature:
-    r"""
-    The second derivative of `hinge_integrand` by the distance, inside an
-    obstacle taken at its boundary.
     """
 
 def hinge_integrand(params: energy.EnergyParams) -> Integrand:

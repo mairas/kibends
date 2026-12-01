@@ -1496,7 +1496,7 @@ impl State {
 
     /// Each of `layout`'s variables' stiffness at its start: that of the
     /// length term, of the members' obstacle terms and of the moving vias'
-    /// own (`problem::Problem::stiffness`), summed over the vertices it
+    /// (`problem::Problem::stiffness`), summed over the vertices it
     /// moves. `seen` and `lookups` are as for the objective.
     pub fn stiffness(
         &self,

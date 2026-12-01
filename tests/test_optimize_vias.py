@@ -1907,29 +1907,109 @@ def alone_problem(scenario: ViasScenario) -> optimize_module._Problem:
 
 class TestViaStiffness:
     @pytest.mark.parametrize("gap", [WITHIN_STANDOFF, WITHIN_FALLOFF])
-    @pytest.mark.parametrize("pushing", ["copper", "zone"])
-    def test_is_the_curvature_along_the_push(self, pushing: str, gap: float) -> None:
-        # One obstacle with a flat face toward the via, so that the push has
-        # one direction and the diagonal curvature along it is exactly the
-        # integrand's f'' (static copper, the repulsion's term) or the
-        # hinge's alone (the zone's edge, a stop).
-        if pushing == "copper":
-            scenario, axis = alone(gap=gap), 0
-        else:
-            scenario, axis = alone(top=ALONE_Y + STITCH_MARGIN + gap), 1
-        problem = alone_problem(scenario)
+    def test_is_the_curvature_along_the_push(self, gap: float) -> None:
+        # Static copper beside the via and nothing else in reach, so that
+        # the push has one direction and the diagonal curvature along it is
+        # exactly the repulsion's f''.
+        problem = alone_problem(alone(gap=gap))
         polylines, (at,) = problem.points, problem.positions
 
         (stiffness,) = problem.via_stiffness(polylines, [at])
 
-        step = np.zeros(2)
-        step[axis] = CURVATURE_STEP
-        up = problem.via_energy(polylines, [at + step])[2][0, axis]
-        down = problem.via_energy(polylines, [at - step])[2][0, axis]
+        step = np.array((CURVATURE_STEP, 0.0))
+        up = problem.via_energy(polylines, [at + step])[2][0, 0]
+        down = problem.via_energy(polylines, [at - step])[2][0, 0]
         numeric = (up - down) / (2 * CURVATURE_STEP)
         assert stiffness == pytest.approx(
             numeric, rel=CURVATURE_RTOL, abs=CURVATURE_ATOL
         )
+
+    @pytest.mark.parametrize("gap", [WITHIN_STANDOFF, WITHIN_FALLOFF])
+    @pytest.mark.parametrize("stop", ["zone", "via"])
+    def test_leaves_out_what_only_stops_it(self, stop: str, gap: float) -> None:
+        # A stop above the via, `gap` beyond its limit: its zone's edge, or
+        # a moving via of its net hole to hole. Within the standoff its
+        # hinge makes the via stiff toward it alone, and the scale leaves
+        # it out as it leaves out a member's contact stops; the copper
+        # beside the via gives what the scale keeps.
+        if stop == "zone":
+            scenario = alone(gap=WITHIN_FALLOFF, top=ALONE_Y + STITCH_MARGIN + gap)
+        else:
+            scenario = stitched(ALONE_Y, ALONE_Y + HOLES_APART + gap, top=OPEN_TOP)
+            first, second = scenario.vias
+            (copper,) = alone(gap=WITHIN_FALLOFF).vias
+            first = replace(first, field=copper.field)
+            scenario = replace(scenario, vias=(first, second))
+        stopped = alone_problem(scenario)
+        free = alone_problem(alone(gap=WITHIN_FALLOFF))
+        (expected,) = free.via_stiffness(free.points, free.positions)
+
+        stiffness = stopped.via_stiffness(stopped.points, stopped.positions)[0]
+
+        assert expected > 0.0
+        assert stiffness == expected
+
+
+APEX = 3.0
+"""How high above the straight route at y = 0 a layer swap's two vias make
+its corner, mm."""
+PRESSED = 0.005
+"""How far beyond hole-to-hole the two vias' centres start apart, mm:
+inside their stop's standoff, so that its hinge holds them."""
+CROWD = 10
+"""How many bowed chains of other nets share the corner's problem: at
+COARSE's spacing it then holds some 370 free vertices, as a region of a
+board does."""
+DROPPED = 1.0
+"""How far the corner's vias drop in one burst at least, mm: a third of
+the way to the straight route. Here, with their stop in the scale, they
+dropped 0.1 mm (https://github.com/mairas/kibends/issues/260)."""
+
+
+def swapped_at_corner() -> ViasScenario:
+    """A route of net P up on F.Cu from (0, 0) to a via, across on B.Cu to a
+    second via PRESSED beyond hole-to-hole beside it, and down on F.Cu to the
+    level of its start, the two vias making a corner at APEX; and CROWD
+    bowed chains of other nets out of its reach above it, which straighten
+    while the burst runs."""
+    free = FreeSpace()
+    left = (STITCH_X, APEX)
+    right = (STITCH_X + HOLES_APART + PRESSED, APEX)
+    route = (
+        selected("P up", "P", free, (0.0, 0.0), left),
+        selected("P across", "P", free, left, right, layer="B.Cu"),
+        selected("P down", "P", free, right, (2 * STITCH_X + HOLES_APART, 0.0)),
+    )
+    crowd = tuple(
+        selected(f"o{k}", f"N{k}", free, (0.0, y), (5.0, y + 1.0), (10.0, y))
+        for k in range(CROWD)
+        for y in (10.0 + 2.0 * k,)
+    )
+    vias = tuple(
+        ViaInput(
+            scenarios.through_via(via_id, "P", at),
+            (ChainEnd(first, True), ChainEnd(first + 1, False)),
+            free,
+            scenarios.PAIR_CLEARANCE,
+            own_vias=(),
+        )
+        for via_id, at, first in (("a", left, 0), ("b", right, 1))
+    )
+    return ViasScenario("swapped-at-corner", (*route, *crowd), vias, scenarios.PARAMS)
+
+
+def test_a_pair_pressed_at_hole_to_hole_drops_in_a_crowded_burst() -> None:
+    # Pressed together, the pair is stiff along the line between its vias
+    # and soft moving together, which rounds the corner. Scaled by the stop
+    # that holds them, the soft moves froze among the crowd's variables.
+    one_burst = replace(COARSE, max_iterations=1, coarse_spacings=())
+
+    result = run(swapped_at_corner(), one_burst)
+
+    left, right = (np.asarray(v.position) for v in result.vias)
+    assert APEX - max(left[1], right[1]) > DROPPED
+    assert math.dist(left, right) >= HOLES_APART - INSIDE_TOLERANCE
+    assert left[0] < right[0]
 
 
 class TestStitchingVia:
