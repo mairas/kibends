@@ -242,23 +242,23 @@ def collapsed_merged(
 ) -> list[tuple[Chain, FloatArray]]:
     """`chains` with each one the run left shorter than
     `JUNCTION_TOLERANCE_NM`, with one end pinned and the other loose, or
-    with an end loose inside a via's ring (`Chain.loose_in_ring`), merged
+    with an end loose inside a via's ring or a pad (`Chain.loose_inside`), merged
     into its other end: it becomes that point alone, which adds no
     track, and every other chain of its layer and net ending where its
     loose end did ends there instead.
 
     Such a track counts as zero-length, as `chain.split_chains` merges a
     short drawn track's ends. It is a stub whose junction, or a loose end
-    inside a via's ring, the optimizer drew into the via's centre but a
-    few nanometres short of it; merged, the chains there end on the centre,
-    which KiCad's drag of the via carries.
+    inside a via's ring or a pad, the optimizer drew into the via's centre
+    or the pad's anchor but a few nanometres short of it; merged, the
+    chains there end on the anchor, which KiCad's drag carries.
     """
     moves: dict[tuple[str, str, NmPoint], NmPoint] = {}
     merged: list[tuple[Chain, FloatArray]] = []
     for chain, polyline in chains:
         path = snapped_path(polyline)
         pinned = (chain.pinned[0], chain.pinned[-1])
-        free = [i for i in (0, -1) if chain.points[i] in chain.loose_in_ring]
+        free = [i for i in (0, -1) if chain.points[i] in chain.loose_inside]
         if _length(path) >= JUNCTION_TOLERANCE_NM or (
             not free and pinned.count(True) != 1
         ):

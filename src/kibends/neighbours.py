@@ -39,5 +39,5 @@ class ChainInput:
     them, as laying a chain out does."""
     free_ends: tuple[tuple[float, float], ...] = ()
     """The points of its ends that may move on their own, though no other
-    chain shares them: loose ends inside a via's ring
-    (`chain.Chain.loose_in_ring`)."""
+    chain shares them: loose ends inside a via's ring or a pad
+    (`chain.Chain.loose_inside`)."""

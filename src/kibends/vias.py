@@ -56,7 +56,7 @@ the netclass, hole and edge rules (`inside`). Every other selected via
 stays fixed,
 with a debug line naming the reason, and holds the chains it touches like
 an unselected via: a chain vertex on its centre stays there
-(`chain.ViaCopper`).
+(`chain.AnchoredCopper`).
 
 Every via is a ground via, on one of the run's ground nets, or a regular
 one, on any other net (`ViaInput.ground`, `StaticVia`). One rule,

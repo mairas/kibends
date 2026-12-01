@@ -92,13 +92,12 @@ from shapely.ops import polygonize, unary_union
 from kibends import _core
 from kibends.chain import (
     NM_PER_MM,
-    Contact,
+    AnchoredCopper,
     NmPoint,
     Point2,
     SameNetCopper,
     SameNetTrack,
     Segment,
-    ViaCopper,
 )
 from kibends.coords import UserFrame
 
@@ -221,11 +220,6 @@ KICAD_MAX_ERROR = 0.005
 """How far, in mm, KiCad lets a polygon stray from the arc it approximates:
 the board's "maximum allowed deviation", at its default. The API does not
 expose the board's setting."""
-
-CONTACT_MARGIN = KICAD_MAX_ERROR + 1 / NM_PER_MM
-"""How far, in mm, a vertex that keeps a pad (`Contact`) stays inside
-its outline: the pad shape KiCad hands out approximates its rounded edges
-within KICAD_MAX_ERROR, and the commit rounds the vertex to the nanometre."""
 
 
 @dataclass(frozen=True)
@@ -417,23 +411,27 @@ class LayerSnapshot:
         return self.clearances.get(net, self.default_clearance)
 
     def same_net_copper(self, net: str) -> list[SameNetCopper]:
-        """Pad outlines, as contacts, via copper, copper shape outlines and
-        the tracks of `net` on the layer, a zero-length one as its point.
+        """Pad and via copper, copper shape outlines and the tracks of `net`
+        on the layer, a zero-length one as its point.
 
-        This is what `chain.split_chains` pins the chains to, or, for the
-        pads, keeps one vertex of the chain inside, unless a vertex lies on
-        the pad's position, which pins it there. A via pins a vertex on its
-        centre, and holds no chain its selected copper reaches the centre
-        through otherwise (`chain.ViaCopper`).
+        This is what `chain.split_chains` pins the chains to. A pad or a
+        via pins a vertex on its anchor, its position, and holds no chain
+        its selected copper reaches the anchor through otherwise
+        (`chain.AnchoredCopper`); selected copper that overlaps a pad off
+        its anchor reaches it through a stub. A plated pad's drill may come
+        as a hole in its copper, which would put the anchor outside it, so
+        that hole is filled: a track over it still connects to the pad
+        (`_drill_filled`). Any other hole, as in a drill-less ring pad, is
+        no copper.
         """
         return [
             *(
-                Contact(p.shape, CONTACT_MARGIN, p.position)
+                AnchoredCopper(_drill_filled(p), p.position, pad=True)
                 for p in self.pads
                 if p.net == net and p.shape is not None
             ),
             *(
-                ViaCopper(Point(v.position).buffer(v.diameter / 2), v.position)
+                AnchoredCopper(Point(v.position).buffer(v.diameter / 2), v.position)
                 for v in self.vias
                 if v.net == net
             ),
@@ -444,6 +442,26 @@ class LayerSnapshot:
             ),
             *(g.geometry for g in self.graphics if g.net == net),
         ]
+
+
+def _drill_filled(pad: Pad) -> BaseGeometry:
+    """`pad`'s copper, with the hole its drill makes, the one around its
+    position, filled if it is a plated pad with a drill."""
+    assert pad.shape is not None
+    if pad.kind is not PadKind.PTH or pad.drill <= 0:
+        return pad.shape
+    at = Point(pad.position)
+    return unary_union(
+        [
+            Polygon(
+                part.exterior,
+                [r for r in part.interiors if not Polygon(r).contains(at)],
+            )
+            if isinstance(part, Polygon)
+            else part
+            for part in shapely.get_parts(pad.shape)
+        ]
+    )
 
 
 def _touching(centreline: LineString) -> LineString | Point:

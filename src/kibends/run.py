@@ -7,9 +7,10 @@ it hands over; it prints nothing.
 leave out from the project file (`rules.read_clearances`), reads the
 selection, or the whole board as `SmoothOptions.scope` asks (`ScopeOption`;
 what it read is called the selection below), and the board once, extracts
-the chains, their tracks split at the centres of the board's vias on
-their centrelines and joined by stubs to those whose rings they overlap
-off the centre (`chain.split_chains`), and cut at every selected via
+the chains, their tracks split at the anchors of the board's vias and
+their pads on their centrelines and joined by stubs to those whose copper
+they overlap off the anchor (`chain.split_chains`), and cut at every
+selected via
 that may move, and, if any of them stays fixed, extracts them
 again with the chains through that via whole and its copper pinning. A
 diff pair's vias never move (`vias.may_move`), so no moving via carries a
@@ -565,6 +566,9 @@ def _read(
     chained = bool(kept) or not selection.vias
     # Pins never change a chain's order or ends, which is all that the
     # ends' owners among every selected via, and `movable_vias`, look at.
+    # Stubs to pads need the board's copper and are left out here. They end
+    # on pads' anchors, where a via that may move would touch the pad and
+    # so stay, so the ends a moving via owns are the same without them.
     carried = carried_copper(
         selection.vias,
         split_chains(
@@ -757,10 +761,7 @@ def _build(read: _Read, options: SmoothOptions) -> _Built:
     # Every field of the run shares the board's items, read once.
     board = board_items(read.snapshots.values(), moving)
     whole = _chain_inputs(read.chains, read.snapshots, clearances, board, read.frame)
-    # A diff pair's tracks keep their contacts where they are.
-    parts = cut_parts(
-        [chain.with_slides_pinned() for chain in read.chains], options.chord_tolerance
-    )
+    parts = cut_parts(read.chains, options.chord_tolerance)
     pairs = find_pairs([part.chain for part in parts], options.chord_tolerance)
 
     def section_field(
@@ -963,10 +964,10 @@ def _extract_chains(
 ) -> list[Chain]:
     """The chains of the selection split into `kept` and `locked`, held by
     the same-net copper of their layers but the vias `moving`: pinned where
-    it touches them, kept by a vertex inside a pad, or, for a via, pinned
-    on its centre. Its tracks are split at the centres of the `board_vias`
-    on their centrelines, and get stubs to those whose rings their copper
-    overlaps off the centre (`chain.split_chains`). The vias `moving` cut the chains
+    it touches them, or, for a pad or a via, pinned on its anchor. Its
+    tracks are split at the anchors of the `board_vias` and the pads on
+    their centrelines, and get stubs to those whose copper their copper
+    overlaps off the anchor (`chain.split_chains`). The vias `moving` cut the chains
     through their centres instead, and carry the ends they own among the
     `selected` ones. Each piece that forms no chain is said to `left_out`."""
     ids = {v.id for v in moving}
@@ -1022,9 +1023,8 @@ def _chain_inputs(
                 chain.layer,
                 np.array(chain.pinned),
                 fields[key],
-                tuple((i, Obstacles((), region)) for i, region in chain.slides),
                 held=chain.held,
-                free_ends=chain.loose_in_ring,
+                free_ends=chain.loose_inside,
             )
         )
     return inputs
