@@ -105,8 +105,6 @@ via moves when all of these hold:
 - every copper item of its net touching it, or touching a chain end it
   carries, on a layer it spans, is a zone of its net, or a selected track
   or via that the selection joins to it (below);
-- on each layer where a selected track touches it, it carries a chain end
-  on that layer, or a zone of its net reaches it there;
 - it carries no end of a selected group's track;
 - it is not at the edge of a zone of its net, where moving it might lose
   the connection it has now;
@@ -132,10 +130,10 @@ does not check via-in-pad.
 Where two selected tracks meet at the centre of a moving via, the chain is
 cut there into two chains that end at the via, and both move with it. A
 selected track that passes over a via without a corner at its centre
-holds the via where it is unless the selection joins the two, and a chain
-on the track's layer ends at the via or a zone of its net reaches the via
-on that layer. Otherwise the via could slide off the track and be left
-connecting a single layer.
+holds the via where it is unless the selection joins the two, on whatever
+layer. A via that moves does not carry such a track and may slide off it.
+The chains and vias that join them keep the track connected, and KiCad's
+DRC reports a via left connecting a single layer.
 
 Vias of one net set close together, such as a few vias where a wide track
 changes layers, may touch each other and the tracks ending at their
@@ -160,9 +158,6 @@ A selected via that does not move stays because:
   carry: an unselected or locked track, a pad, a copper shape, an
   unselected via, or a selected track or via that the selection does not
   join to it;
-- a selected track touches it on a layer where no selected chain ends at
-  it and no zone of its net reaches it, such as a track passing over it
-  without a corner at its centre;
 - it sits at the edge of a zone of its net, so moving it might lose the
   connection it has now;
 - no selected track ends at it and no zone of its net reaches it.

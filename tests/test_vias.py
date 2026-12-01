@@ -581,16 +581,19 @@ class TestMovableVias:
         (warning,) = warnings(log)
         assert warning.rstrip().endswith("stays fixed: track s on F.Cu connects to it")
 
-    def test_via_a_selected_chain_passes_without_a_vertex_at_its_centre_stays(
-        self, log: list[str]
+    @pytest.mark.parametrize("zoned", [False, True])
+    def test_via_carrying_no_end_that_a_selected_chain_passes_stays(
+        self, log: list[str], zoned: bool
     ) -> None:
+        # The chain passes it with no vertex on its centre. Carrying no end,
+        # the via is joined to nothing, with a zone of its net or without.
         v = kipy_via("v", "SIG", 2, 0)
+        zones = [sig_zone("top", (1, -1, 3, 1), [BL.BL_F_Cu])] if zoned else []
 
-        movable, _ = judge([*front(), v], front(), [v])
+        movable, _ = judge([*front(), v], front(), [v], zones=zones)
 
         assert movable == []
-        (warning,) = warnings(log)
-        assert "track a on F.Cu" in warning
+        assert reasons(log) == {"v": "track a on F.Cu connects to it"}
 
     @pytest.mark.parametrize("selected", [False, True])
     def test_unselected_via_holds_the_chain_as_before(
@@ -1100,6 +1103,32 @@ class TestEndOwners:
         assert (4.35, 4.75) in pinned_points(through)
 
 
+SWAP = ((4.0, 4.0), (4.75, 4.0), (5.5, 4.0))
+"""Three 1 mm vias of one net at hole-to-hole pitch, 0.25 mm between their
+0.5 mm holes, where `swap_route` changes layers."""
+
+
+def swap_vias() -> list[kbt.Via]:
+    return [
+        kipy_via(f"v{k}", "PWR", *at, diameter=1.0, drill=0.5)
+        for k, at in enumerate(SWAP)
+    ]
+
+
+def swap_route() -> list[kbt.Track]:
+    """1.5 mm PWR tracks: on F.Cu from (0, 0) through the centres of `SWAP`,
+    ending on the third; on B.Cu from the first through the second to
+    (10, 0), its copper over the third's ring, 0.45 mm from its centre."""
+    return [
+        kipy_track(f"{prefix}{k}", "PWR", a, b, width=1.5, layer=layer)
+        for prefix, layer, points in (
+            ("f", BL.BL_F_Cu, [(0.0, 0.0), *SWAP]),
+            ("b", BL.BL_B_Cu, [*SWAP[:2], (10.0, 0.0)]),
+        )
+        for k, (a, b) in enumerate(pairwise(points))
+    ]
+
+
 def reasons(log: list[str]) -> dict[str, str]:
     """By via id, why each via that stays fixed does."""
     return {
@@ -1121,8 +1150,7 @@ def judge_cluster(
 
 class TestSelectedCopperTouchingAVia:
     """Selected tracks and vias touching a via hold it only when the run does
-    not keep them connected to it, or when it would leave a layer they touch
-    it on."""
+    not keep them connected to it, on whatever layer they touch it."""
 
     def test_every_via_of_a_selected_cluster_moves(self, log: list[str]) -> None:
         # Each via touches its neighbours and the tracks ending at them.
@@ -1260,13 +1288,28 @@ class TestSelectedCopperTouchingAVia:
         assert [m.via.id for m in movable] == ["v1", "v2"]
         assert reasons(log) == {"v0": "a track of a selected group ends at it"}
 
+    def test_a_via_the_rail_of_a_layer_swap_passes_moves(self, log: list[str]) -> None:
+        # v2 carries no B.Cu end, but the F.Cu chain ending at it joins it
+        # through v1 to the B.Cu chains passing over it.
+        vias = swap_vias()
+        route = swap_route()
+
+        movable, chains = judge([*route, *vias], route, vias)
+
+        assert [m.via.id for m in movable] == ["v0", "v1", "v2"]
+        assert warnings(log) == []
+        third = movable[2]
+        assert [(chains[e.chain].layer, end_point(chains, e)) for e in third.ends] == [
+            ("F.Cu", SWAP[2])
+        ]
+
     @pytest.mark.parametrize("joined", [False, True])
-    def test_a_chain_passing_it_on_a_layer_it_carries_no_end_on_holds_it(
+    def test_a_chain_passing_it_on_a_layer_it_carries_no_end_on_holds_it_unless_joined(
         self, log: list[str], joined: bool
     ) -> None:
         # v carries the B.Cu chain to w's place; the F.Cu chain passes v with
         # no vertex on its centre. With w there, both chains end at w, which
-        # joins the F.Cu chain to v, but v would slide off it.
+        # joins the F.Cu chain to v.
         v = kipy_via("v", "SIG", 2, 0)
         w = kipy_via("w", "SIG", *VIA)
         down = kipy_track("g", "SIG", (2, 0), VIA, layer=BL.BL_B_Cu)
@@ -1274,23 +1317,9 @@ class TestSelectedCopperTouchingAVia:
 
         movable, _ = judge([*front(), down, *vias], [*front(), down], vias)
 
-        assert [m.via.id for m in movable] == (["w"] if joined else [])
-        assert reasons(log) == {"v": "track a on F.Cu connects to it"}
-
-    def test_a_zone_on_the_layer_of_a_chain_passing_it_frees_it(
-        self, log: list[str]
-    ) -> None:
-        v = kipy_via("v", "SIG", 2, 0)
-        w = kipy_via("w", "SIG", *VIA)
-        down = kipy_track("g", "SIG", (2, 0), VIA, layer=BL.BL_B_Cu)
-        zone = sig_zone("top", (1, -1, 3, 1), [BL.BL_F_Cu])
-
-        movable, _ = judge(
-            [*front(), down, v, w], [*front(), down], [v, w], zones=[zone]
-        )
-
-        assert [m.via.id for m in movable] == ["v", "w"]
-        assert warnings(log) == []
+        held = {"v": "track a on F.Cu connects to it"}
+        assert [m.via.id for m in movable] == (["v", "w"] if joined else [])
+        assert reasons(log) == ({} if joined else held)
 
 
 GROUND = frozenset({"GND", "AGND"})

@@ -11,16 +11,14 @@ A selected via moves only when it is unlocked, not on a net of a diff pair
 (`pairs.in_diff_pair`: KiCad's naming rule, with the other net on the
 board, whether or not the selection pairs its tracks), every copper item
 of its net, zones aside, that touches it, or an end it owns, on a layer it
-spans is joined to it, it keeps every layer a selected track touches it
-on, and either it owns an end or a zone of its net reaches it. Joined
-copper is a selected via, or a track of a chain, that the graph of the
-chains and the selected vias connects to it, an edge joining each chain to
-the owner of each of its ends (`_Joins`): each edge is a connection the
-run keeps whatever moves, since a via that moves carries the ends it owns
-and one that stays pins them. Unselected and locked tracks, pads, copper
-shapes and unselected vias are never joined. It keeps a layer when it owns
-an end of a chain on it or a zone of its net reaches it there; else it
-could slide off a track that passes it and be left joining one layer.
+spans is joined to it, and either it owns an end or a zone of its net
+reaches it. Joined copper is a selected via, or a track of a chain, that
+the graph of the chains and the selected vias connects to it, an edge
+joining each chain to the owner of each of its ends (`_Joins`), whatever
+layer it touches the via on: each edge is a connection the run keeps
+whatever moves, since a via that moves carries the ends it owns and one
+that stays pins them. Unselected and locked tracks, pads, copper shapes
+and unselected vias are never joined.
 Vias of one net set close together, which touch each other and the tracks
 ending at their neighbours, move so, each on its own. One end is enough:
 a pad's fan-out via moves along its track toward the pad. One with no end
@@ -32,7 +30,9 @@ it (`owned_ends`, `snapshot.Via.reaches`). A chain that runs through a
 via that may move, with a vertex on its centre, is cut there into two
 chains that end at it (`chain_cuts`), which it then owns; one that
 passes it with no vertex there is a track touching it, which holds it
-unless it is joined to it and the via keeps its layer. A via that
+unless it is joined to it. A via that moves neither holds nor carries
+such a track and may slide off it: the join keeps the track connected,
+and KiCad's DRC reports a via so left joining one layer. A via that
 moves stays inside the zones of its net whose region reaches its ring,
 taken together on each layer where one does (`zone_unions`): its centre
 stays inside the region of one of them by that zone's margin
@@ -360,11 +360,10 @@ def movable_vias(
         ends = owned[via.id]
         inside = tuple(zones.get(via.id, ()))
         unions = zone_unions(inside)
-        kept = {chains[end.chain].layer for end in ends} | unions.keys()
         strangers = [
             c.description
             for c in contacts.get(via.id, ())
-            if not joins.keeps(c, via.id, kept)
+            if not joins.keeps(c, via.id)
         ]
         held = any(chains[end.chain].held for end in ends)
         reason = _fixed_reason(
@@ -411,24 +410,20 @@ class _Joins:
                     if node not in self._part:
                         self._part[node] = via_id
                         reached.append(node)
-        self._chains = chains
         self._chains_of: dict[str, list[int]] = defaultdict(list)
         for k, chain in enumerate(chains):
             for s in chain.segment_ids:
                 self._chains_of[s].append(k)
 
-    def keeps(self, contact: ViaContact, via_id: str, layers: Collection[str]) -> bool:
+    def keeps(self, contact: ViaContact, via_id: str) -> bool:
         """Whether the run keeps `contact`, copper touching the via `via_id`
         or an end it owns, connected to it: a selected via joined to it, or
-        a track one of whose chains is joined to it, on one of `layers`."""
+        a track one of whose chains is joined to it, on whatever layer."""
         here = self._part[via_id]
         if contact.track_id is None:
             return contact.via_id is not None and self._part.get(contact.via_id) == here
-        of = self._chains_of.get(contact.track_id, [])
-        return (
-            any(self._part.get(k) == here for k in of)
-            and self._chains[of[0]].layer in layers
-        )
+        of = self._chains_of.get(contact.track_id, ())
+        return any(self._part.get(k) == here for k in of)
 
 
 def _fixed_reason(

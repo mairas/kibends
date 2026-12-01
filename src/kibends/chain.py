@@ -37,8 +37,7 @@ decides which ends each via owns and which vias move, and `run` extracts
 the chains again with the fixed ones whole and their copper pinning. A
 chain that passes a via with no vertex on its centre is not cut there. It
 holds the via fixed unless other chains and selected vias join it to the
-via and the via keeps a connection on its layer (`vias`); a via that moves
-then neither holds nor carries it.
+via (`vias`); a via that moves then neither holds nor carries it.
 
 Units: segment endpoints and widths are integer nanometres, as KiCad stores
 them, so that endpoint matching and deduplication are exact. Same-net copper
