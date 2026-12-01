@@ -275,6 +275,7 @@ class TestReadPanel:
         fields = PanelFields(
             ground_nets="GND, PGND  AGND",
             time_limit="2.5",
+            weight_by_width=False,
             repulsion="0",
             falloff_range="0.7",
             attraction="0",
@@ -288,6 +289,7 @@ class TestReadPanel:
         assert values == SmoothValues(
             ground_nets=("GND", "PGND", "AGND"),
             time_limit=2.5,
+            weight_by_width=False,
             repulsion=0.0,
             falloff_range=0.7,
             attraction=0.0,

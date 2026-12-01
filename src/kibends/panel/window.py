@@ -3,10 +3,10 @@
 another, and brings its own window forward at start (`instance`).
 
 `PanelWindow` lays out one column: the scope line (what Run touches),
-the settings (Ground nets and Time limit, then the rest behind an Advanced
-disclosure, collapsed at launch), the activity area (the progress line
-with the elapsed time, the graph's header, the graph (`curve`) and the
-report area), then Run and Stop. It mirrors its `Controller` on every
+the settings (Ground nets, Time limit and Weight by width, then the rest
+behind an Advanced disclosure, collapsed at launch), the activity area
+(the progress line with the elapsed time, the graph's header, the graph
+(`curve`) and the report area), then Run and Stop. It mirrors its `Controller` on every
 change and keeps no state of its own beyond what the widgets hold and
 whether the run's warnings are shown: each edit hands the controller the
 fields as typed, each field the user leaves is reported (`leave`), and
@@ -14,7 +14,7 @@ each refresh sets the widgets from the controller. A timer ticks the
 controller ten times a second, which sends the probe and keeps the
 elapsed time moving.
 
-Return runs from anywhere, unless a button other than Stop or the
+Return runs from anywhere, unless a button other than Stop or a
 checkbox has focus, which it then activates; it never stops a run. Esc
 stops and never closes the window. Closing
 while the run can still stop asks first; later in a run the window waits
@@ -183,6 +183,11 @@ TIPS = {
     "value, at most 0.1 mm, is the final spacing; one value runs at it alone. At "
     "most 8 values, each smaller than the one before.",
 }
+WEIGHT_BY_WIDTH_TIP = (
+    "Wide tracks weigh more, so thin tracks give way to them where they compete "
+    "for room. Turn it off where width does not follow current, such as wide "
+    "ground returns or impedance-set widths."
+)
 VIA_IN_PAD_TIP = (
     "Let a moving via settle inside a pad of its own net. KiCad's DRC does not "
     "check via-in-pad, so this is the only guard: use it only where the "
@@ -535,6 +540,7 @@ class PanelWindow(QWidget):
         self.use_detected = QPushButton("Use detected")
         self.use_detected.setFlat(True)
         self.use_detected.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.weight_by_width = QCheckBox("Weight by &width")
         self.via_in_pad = QCheckBox("Allow via in pad")
         self.restore = QPushButton("Restore defaults")
         self.disclosure = QToolButton()
@@ -573,6 +579,8 @@ class PanelWindow(QWidget):
         self.nets.edited.connect(self.controller.type_ground_nets)
         self.nets.left.connect(lambda: self.controller.leave(Field.GROUND_NETS))
         self.use_detected.clicked.connect(self.controller.use_detected)
+        self.weight_by_width.setChecked(fields.weight_by_width)
+        self.weight_by_width.toggled.connect(self._edited)
         self.via_in_pad.setChecked(fields.allow_via_in_pad)
         self.via_in_pad.toggled.connect(self._edited)
         self.restore.clicked.connect(self.controller.restore_defaults)
@@ -633,6 +641,7 @@ class PanelWindow(QWidget):
         time = Row((Field.TIME_LIMIT,), None)
         settings.addWidget(time.message, 3, 1)
         self.rows.append(time)
+        settings.addWidget(self.weight_by_width, 4, 1)
         column.addLayout(settings)
 
         column.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
@@ -720,6 +729,7 @@ class PanelWindow(QWidget):
             self.nets,
             self.use_detected,
             self.edits[Field.TIME_LIMIT],
+            self.weight_by_width,
             self.disclosure,
             *(self.edits[f] for f in Field if f in ADVANCED),
             self.via_in_pad,
@@ -757,6 +767,9 @@ class PanelWindow(QWidget):
         self.nets.setAccessibleName(Field.GROUND_NETS.value)
         self.nets.setToolTip(TIPS[Field.GROUND_NETS])
         self.nets.setAccessibleDescription(TIPS[Field.GROUND_NETS])
+        self.weight_by_width.setAccessibleName("Weight by width")
+        self.weight_by_width.setToolTip(WEIGHT_BY_WIDTH_TIP)
+        self.weight_by_width.setAccessibleDescription(WEIGHT_BY_WIDTH_TIP)
         self.via_in_pad.setAccessibleName("Allow via in pad")
         self.via_in_pad.setToolTip(VIA_IN_PAD_TIP)
         self.via_in_pad.setAccessibleDescription(VIA_IN_PAD_TIP)
@@ -790,6 +803,8 @@ class PanelWindow(QWidget):
         self.ground_caption.setVisible(bool(ground.caption))
         self.use_detected.setVisible(ground.use_detected)
         self.use_detected.setEnabled(editable)
+        self.weight_by_width.setChecked(fields.weight_by_width)
+        self.weight_by_width.setEnabled(editable)
         self.via_in_pad.setChecked(fields.allow_via_in_pad)
         self.via_in_pad.setEnabled(editable)
         self.restore.setEnabled(editable)
@@ -873,7 +888,11 @@ class PanelWindow(QWidget):
     def _edited(self) -> None:
         texts = {ATTRIBUTES[f]: e.text() for f, e in self.edits.items()}
         self.controller.edit(
-            PanelFields(**texts, allow_via_in_pad=self.via_in_pad.isChecked())
+            PanelFields(
+                **texts,
+                weight_by_width=self.weight_by_width.isChecked(),
+                allow_via_in_pad=self.via_in_pad.isChecked(),
+            )
         )
 
     def _disclose(self, shown: bool) -> None:

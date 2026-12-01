@@ -230,6 +230,7 @@ class PanelFields:
     ground_nets: str = ""
     """Net names separated by commas or spaces."""
     time_limit: str = ""
+    weight_by_width: bool = DEFAULT_SETTINGS.weight_by_width
     repulsion: str = f"{DEFAULT_REPULSION:g}"
     falloff_range: str = f"{DEFAULT_RANGE:g}"
     attraction: str = f"{DEFAULT_ATTRACTION:g}"
@@ -316,6 +317,7 @@ def read_panel(fields: PanelFields) -> SmoothValues | Invalid:
     values = SmoothValues(
         ground_nets=tuple(_words(fields.ground_nets)),
         time_limit=read(Field.TIME_LIMIT, lambda: _time_limit(fields.time_limit), None),
+        weight_by_width=fields.weight_by_width,
         repulsion=read(
             Field.REPULSION,
             lambda: _required(fields.repulsion, non_negative_problem),
