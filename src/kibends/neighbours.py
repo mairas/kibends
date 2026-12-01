@@ -14,7 +14,7 @@ through between the two nets of a diff pair.
 
 from dataclasses import dataclass
 
-from kibends.energy import BoolArray, DistanceField, ObstacleField
+from kibends.energy import BoolArray, ObstacleField
 from kibends.obstacles import ChainCentreline
 
 
@@ -29,11 +29,6 @@ class ChainInput:
     fixed: BoolArray
     field: ObstacleField
     """Obstacles for its net and width, without any selected chain."""
-    contacts: tuple[tuple[int, DistanceField], ...] = ()
-    """The vertices that keep a pad, by index, each with the outside
-    of the region it may lie in, held as the board edge is: positive inside.
-    Such a vertex is free, but a stop keeps it inside and a burst never
-    leaves it outside. A fixed vertex keeps its contact by staying."""
     held: bool = False
     """It stays as drawn: every vertex is fixed, and none is added between
     them, as laying a chain out does."""

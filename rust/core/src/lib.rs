@@ -2,7 +2,6 @@
 //! `kibends-py` crate wraps it as the extension module `kibends._core`.
 
 pub mod burst;
-pub mod contacts;
 pub mod energy;
 pub mod field;
 pub mod geometry;

@@ -11,8 +11,6 @@ pub struct MemberState {
     pub polyline: Vec<V2>,
     /// Its pinned vertices.
     pub mask: Vec<bool>,
-    /// Each vertex's contact among the member's, None for none.
-    pub contact_of: Vec<Option<usize>>,
     /// Edges whose burst moves were undone because they crossed an
     /// obstacle.
     pub rejected_edges: usize,
@@ -31,23 +29,14 @@ impl State {
     pub fn member(&self, k: usize, best: bool) -> MemberState {
         let shared = self.shared();
         let given = &shared.setup.members[k];
-        let (polyline, mask, contact_of) = if best {
-            (
-                self.best.points[k].clone(),
-                self.best.masks[k].clone(),
-                self.best.contact_of[k].clone(),
-            )
+        let (polyline, mask) = if best {
+            (self.best.points[k].clone(), self.best.masks[k].clone())
         } else {
-            (
-                given.original.clone(),
-                given.anchors.clone(),
-                shared.given_contact_of[k].clone(),
-            )
+            (given.original.clone(), given.anchors.clone())
         };
         MemberState {
             polyline,
             mask,
-            contact_of,
             rejected_edges: self.rejected_edges[k],
         }
     }

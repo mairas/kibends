@@ -171,8 +171,8 @@ pub struct Member {
 impl Member {
     /// On `layer`, keeping clear of the others as the track `viewer`,
     /// ignoring the tracks of the nets `ignored`, showing the others the
-    /// tracks `shown`, in its static `field`, its contact stops weighed by
-    /// `width` and its contacts' regions `contacts`; a coupled section with
+    /// tracks `shown`, in its static `field`, of track width `width`; a
+    /// coupled section with
     /// its `section` offset, its bend-radius `limit`, none for none, and
     /// `spacing`, the one the centreline is laid out at, which set its fold
     /// length (`kibends_core::members::Section::layout_limits`), and with
@@ -180,7 +180,7 @@ impl Member {
     /// weighed by the spacing; weighed by width as `weighs_as` wide, none
     /// for its track width (`kibends_core::members::Member::weighs_as`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, contacts, section = None, limit = None, spacing = None, hinged = true, weighs_as = None))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -189,7 +189,6 @@ impl Member {
         shown: Vec<TraceArg>,
         field: FieldArg,
         width: f64,
-        contacts: Vec<FieldArg>,
         section: Option<PyRef<'_, PairOffset>>,
         limit: Option<f64>,
         spacing: Option<f64>,
@@ -215,7 +214,6 @@ impl Member {
                 shown: shown.into_iter().map(trace).collect(),
                 field: field.0,
                 width,
-                contacts: contacts.into_iter().map(|f| f.0).collect(),
                 section: section.map(|s| members::Section {
                     offset: s.inner.clone(),
                     bend,
@@ -909,21 +907,6 @@ impl Problem {
         seen.check(self.inner.members.len(), flat.len())
     }
 
-    fn contact_of(
-        &self,
-        contact_of: &[IntpArg<'_>],
-        polylines: &[Vec<V2>],
-    ) -> PyResult<Vec<Vec<Option<usize>>>> {
-        let rows = contact_of
-            .iter()
-            .zip(&self.inner.members.members)
-            .map(|(c, m)| optional_indices(c, m.contacts.len()))
-            .collect::<PyResult<Vec<_>>>()?;
-        check_count("contacts", contact_of.len(), polylines.len())?;
-        check_rows("contacts", &rows, polylines)?;
-        Ok(rows)
-    }
-
     fn lookups_of<'a>(
         seen: &Seen,
         lookups: Option<&'a mut PyRefMut<'_, Lookups>>,
@@ -1057,12 +1040,12 @@ impl Problem {
     }
 
     /// The problem's energy at `polylines` and `positions`, the members'
-    /// terms with the vertices of `masks` zeroed and each vertex's contact
-    /// by `contact_of`, -1 for none, as `seen` shows them, and its gradient
+    /// terms with the vertices of `masks` zeroed, as `seen` shows them, and
+    /// its gradient
     /// at every vertex and every via's centre; searching through
     /// `lookups`, made for `seen`, if given. Raises ValueError if the
     /// members' energy is not finite.
-    #[pyo3(signature = (polylines, positions, masks, contact_of, seen, lookups = None))]
+    #[pyo3(signature = (polylines, positions, masks, seen, lookups = None))]
     #[allow(clippy::too_many_arguments)]
     fn total<'py>(
         &self,
@@ -1070,14 +1053,12 @@ impl Problem {
         polylines: Vec<Polyline<'_>>,
         positions: Polyline<'_>,
         masks: Vec<BoolArg<'_>>,
-        contact_of: Vec<IntpArg<'_>>,
         seen: PyRef<'_, Seen>,
         lookups: Option<PyRefMut<'_, Lookups>>,
     ) -> PyResult<(f64, Vec<Points<'py>>, Points<'py>)> {
         let state = self.state(&polylines, &positions)?;
         self.check_seen(&seen, &state)?;
         let masks = masks_of(&masks, &state.polylines)?;
-        let contact_of = self.contact_of(&contact_of, &state.polylines)?;
         let mut lookups = lookups;
         let lookups = Self::lookups_of(&seen, lookups.as_mut())?;
         let energy = self
@@ -1086,7 +1067,6 @@ impl Problem {
                 &refs(&state.polylines),
                 &state.positions,
                 &masks.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-                &contact_of.iter().map(Vec::as_slice).collect::<Vec<_>>(),
                 &seen.inner,
                 lookups,
             )
@@ -1166,9 +1146,9 @@ impl Problem {
     /// from `starts` with each vertex's variable in `index`, -1 where it
     /// stays, and its offset from it in `offsets`, each via's variable in
     /// `via_index`, of `count` variables; with what each member sees of the
-    /// others as `seen`, the energy `masks` and each vertex's contact by
-    /// `contact_of`, searching through `lookups` if given.
-    #[pyo3(signature = (starts, index, offsets, via_index, count, masks, contact_of, seen, lookups = None))]
+    /// others as `seen` and the energy `masks`, searching through `lookups`
+    /// if given.
+    #[pyo3(signature = (starts, index, offsets, via_index, count, masks, seen, lookups = None))]
     #[allow(clippy::too_many_arguments)]
     fn objective(
         &self,
@@ -1179,7 +1159,6 @@ impl Problem {
         via_index: IntpArg<'_>,
         count: usize,
         masks: Vec<BoolArg<'_>>,
-        contact_of: Vec<IntpArg<'_>>,
         seen: PyRef<'_, Seen>,
         lookups: Option<Py<Lookups>>,
     ) -> PyResult<Objective> {
@@ -1195,7 +1174,6 @@ impl Problem {
         let via_index = crate::arrays::indices_of(&via_index, count)?;
         check_count("via variables", via_index.len(), self.inner.vias.len())?;
         let masks = masks_of(&masks, &starts)?;
-        let contact_of = self.contact_of(&contact_of, &starts)?;
         let positions = vec![V2::default(); via_index.len()];
         self.check_seen(
             &seen,
@@ -1224,7 +1202,6 @@ impl Problem {
                         count,
                     },
                     masks,
-                    contact_of,
                 },
                 lookups,
             },

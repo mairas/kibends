@@ -57,13 +57,12 @@ def _trace(chain: ChainInput) -> tuple[str, float, float]:
 def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
     """`member` as the Rust energy takes it: what it keeps clear of the
     others as and the nets it ignores (`viewer_of`), the tracks it shows
-    (`shown`), its body's field, width and contacts (`body_of`), and a
+    (`shown`), its body's field and width (`body_of`), and a
     section's offset, its bend-radius limit and spacing, which set its fold
     length, and, `hinged`, its bend-radius hinge; the width it weighs as
     (`ChainCentreline.weighs_as`)."""
     own, ignored = viewer_of(member)
     body = body_of(member)
-    contacts = [core_field(field) for _, field in body.contacts]
     section: _core.PairOffset | None = None
     limit: float | None = None
     spacing: float | None = None
@@ -80,7 +79,6 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
         [_trace(track) for track in tracks],
         core_field(body.field),
         body.centreline.width,
-        contacts,
         section,
         limit,
         spacing,

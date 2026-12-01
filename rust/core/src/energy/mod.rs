@@ -79,8 +79,8 @@ pub const DEFAULT_ATTRACTION_RANGE: f64 = 3.0;
 /// vertices apart; the gradient then misstates stretching such an edge but
 /// not moving it. The layout before the next burst merges such an edge
 /// where one of its ends is free and the chord that replaces it is clear
-/// (`simplify::merge_short_edges`); one between pinned, contact-keeping or
-/// via-carried vertices stays.
+/// (`simplify::merge_short_edges`); one between pinned or via-carried
+/// vertices stays.
 pub const MIN_EDGE_LENGTH: f64 = 1e-6;
 
 /// Beyond this turning angle the curvature 2·tan(φ/2) is continued linearly

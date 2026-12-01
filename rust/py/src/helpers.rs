@@ -1,7 +1,6 @@
-//! numpy's interpolation, the diff pair helpers, segment merging and the
-//! contact terms as Python sees them (`kibends_core::numeric`,
-//! `kibends_core::pairs`, `kibends_core::simplify`,
-//! `kibends_core::contacts`).
+//! numpy's interpolation, the diff pair helpers and segment merging as
+//! Python sees them (`kibends_core::numeric`, `kibends_core::pairs`,
+//! `kibends_core::simplify`).
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -10,14 +9,10 @@ use pyo3::types::PyFrozenSet;
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
 
 use crate::arrays::{
-    BoolArg, BoolArray, Flags, Floats, IntpArg, Points, flags_of, floats, floats_of, points_of,
-    same_lengths, vectors,
+    BoolArg, BoolArray, Flags, Floats, flags_of, floats, floats_of, points_of, same_lengths,
 };
-use crate::energy::Integrand;
-
 use crate::fields::FieldArg;
-use kibends_core::field::Field;
-use kibends_core::{contacts, numeric, pairs, simplify};
+use kibends_core::{numeric, pairs, simplify};
 
 /// The name the other net of a diff pair would have, by KiCad's router's
 /// rule, or None (`kibends_core::pairs::complementary_net`).
@@ -133,65 +128,6 @@ fn kept_vertices(
     ))
 }
 
-/// Each vertex's contact as an index among `count` regions, -1 for none.
-fn contacts_of(
-    contact_of: &IntpArg<'_>,
-    points: usize,
-    count: usize,
-) -> PyResult<Vec<Option<usize>>> {
-    let contact_of: Vec<Option<usize>> = contact_of
-        .0
-        .as_array()
-        .iter()
-        .map(|&c| usize::try_from(c).ok())
-        .collect();
-    same_lengths(&[contact_of.len(), points])?;
-    if contact_of.iter().flatten().any(|&c| c >= count) {
-        return Err(PyValueError::new_err("a contact is not among the regions"));
-    }
-    Ok(contact_of)
-}
-
-/// The stops that keep each vertex of `points` that keeps a contact inside
-/// its region among `within`, and their gradient at every vertex
-/// (`kibends_core::contacts::contact_stops`).
-#[gen_stub_pyfunction]
-#[pyfunction]
-fn contact_stops<'py>(
-    py: Python<'py>,
-    points: PyReadonlyArray2<'_, f64>,
-    contact_of: IntpArg<'_>,
-    within: Vec<FieldArg>,
-    width: f64,
-    limit: PyRef<'_, Integrand>,
-) -> PyResult<(f64, Points<'py>)> {
-    let points = points_of(&points)?;
-    let contact_of = contacts_of(&contact_of, points.len(), within.len())?;
-    let regions: Vec<&dyn Field> = within.iter().map(|f| f.0.as_ref()).collect();
-    let (value, gradient) =
-        contacts::contact_stops(&points, &contact_of, &regions, width, &limit.inner);
-    Ok((value, vectors(py, &gradient)?))
-}
-
-/// The vertices of `points` that keep a contact and lie outside its region
-/// among `within` by more than `tolerance`
-/// (`kibends_core::contacts::contacts_left`).
-#[gen_stub_pyfunction]
-#[pyfunction]
-fn contacts_left<'py>(
-    py: Python<'py>,
-    points: PyReadonlyArray2<'_, f64>,
-    contact_of: IntpArg<'_>,
-    within: Vec<FieldArg>,
-    tolerance: f64,
-) -> PyResult<Flags<'py>> {
-    let points = points_of(&points)?;
-    let contact_of = contacts_of(&contact_of, points.len(), within.len())?;
-    let regions: Vec<&dyn Field> = within.iter().map(|f| f.0.as_ref()).collect();
-    let left = contacts::contacts_left(&points, &contact_of, &regions, tolerance);
-    Ok(BoolArray(left.into_pyarray(py)))
-}
-
 /// `numpy.interp(x, xp, fp)` for ascending knots `xp`, its product fused
 /// into the sum on every platform as the macOS arm64 wheel computes it
 /// (`kibends_core::numeric::interp`).
@@ -228,7 +164,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(too_tight, m)?)?;
     m.add_function(wrap_pyfunction!(check_bend_radius, m)?)?;
     m.add_function(wrap_pyfunction!(kept_vertices, m)?)?;
-    m.add_function(wrap_pyfunction!(contact_stops, m)?)?;
-    m.add_function(wrap_pyfunction!(contacts_left, m)?)?;
     Ok(())
 }

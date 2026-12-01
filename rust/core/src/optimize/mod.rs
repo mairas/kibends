@@ -18,8 +18,7 @@
 //! stiffness (`layout`), its line searches taking no trial that enters a
 //! clearance anew or deeper (`checks::Check::clearance_entered`), so that every state
 //! a burst takes keeps the clearance its start keeps, and move back what
-//! the checks reject after it, a vertex outside its contact or a section
-//! bent too tightly (`checks`).
+//! the checks reject after it, a section bent too tightly (`checks`).
 //!
 //! Copper of one net does not interact: a chain sees nothing of the chains,
 //! tracks and vias of its net (`members::Members::seen`), and its static

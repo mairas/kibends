@@ -119,11 +119,8 @@ pub struct Member {
     pub shown: Vec<Trace>,
     /// Its static field, without any selected chain.
     pub field: Arc<dyn Field>,
-    /// The width its contact stops weigh by, mm.
+    /// Its track width as a chain, mm (`Member::track_width`).
     pub width: f64,
-    /// The regions its vertices that keep a contact stay inside, held as
-    /// the board edge is: positive inside.
-    pub contacts: Vec<Arc<dyn Field>>,
     pub section: Option<Section>,
     /// The width it weighs as where that is not its track width: a stub's
     /// to a via's centre, which is as wide as the copper there allows, is
@@ -708,7 +705,6 @@ mod tests {
             }],
             field: Arc::new(FreeSpace),
             width: 0.2,
-            contacts: vec![],
             section: None,
             weighs_as: None,
             weight: 1.0,

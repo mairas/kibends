@@ -3,9 +3,8 @@
 //! clearance anew or deeper (`Check::clearance_entered`, `burst::ClearanceEntered`), which names
 //! the coordinates to move back as the revert would; after L-BFGS the
 //! checks move back what they reject (`Check::revert`): for a burst run
-//! so, a vertex newly outside its contact or a section newly
-//! bent below its limit, which are no clearance and which the line search
-//! takes.
+//! so, a section newly bent below its limit, which is no clearance and
+//! which the line search takes.
 //!
 //! An edge that starts clear of static copper and ends crossing it moves
 //! its free ends back to the burst's start, and the check repeats, as
@@ -59,12 +58,6 @@
 //! moves back with that edge. A crossing whose moving sides are all back
 //! already, as some that start inside something can be, moves the whole
 //! burst back.
-//!
-//! A vertex that keeps a pad is free: it has a stop,
-//! the clearance hinge at its distance to the region's edge
-//! (`contacts::contact_stops`), which limits without repelling, and the
-//! check moves it back if it newly ends outside (`contacts::contacts_left`).
-//! Every state a burst leaves, and so the best state, has it inside.
 
 use std::sync::Arc;
 
@@ -163,10 +156,10 @@ fn refs(polylines: &[Vec<V2>]) -> Vec<&[V2]> {
 /// What `Check::crossings` judges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Judged {
-    /// Only the clearances: a vertex newly outside its contact and a
-    /// section newly bent below its limit count for nothing.
+    /// Only the clearances: a section newly bent below its limit counts
+    /// for nothing.
     Clearances,
-    /// The clearances, the contacts and the sections' bends.
+    /// The clearances and the sections' bends.
     Everything,
 }
 
@@ -174,16 +167,12 @@ pub enum Judged {
 pub struct Check {
     shared: Arc<Shared>,
     layout: Layout,
-    contact_of: Vec<Vec<Option<usize>>>,
     seen: Arc<Seen>,
     static_before: Vec<Vec<bool>>,
     crossed_before: Vec<Crossed>,
     stride: usize,
     member_of: Vec<usize>,
     vertex_of: Vec<usize>,
-    // Only a vertex that newly leaves its contact moves back, so that
-    // moving back always ends.
-    left_before: Vec<Vec<bool>>,
     self_checks: Vec<Option<SelfCheck>>,
     free_before: FreeDistances,
     stopped_before: FreeDistances,
@@ -196,13 +185,11 @@ pub struct Check {
 
 impl Check {
     /// The checks of a burst of the problem `shared` from `starts` and the
-    /// vias at `positions`, laid out as `layout`, which starts at `start`,
-    /// with each vertex's contact by `contact_of`; `seen` is what the
-    /// members see at `starts`.
+    /// vias at `positions`, laid out as `layout`, which starts at `start`;
+    /// `seen` is what the members see at `starts`.
     pub fn new(
         shared: Arc<Shared>,
         layout: Layout,
-        contact_of: Vec<Vec<Option<usize>>>,
         seen: Arc<Seen>,
         starts: &[Vec<V2>],
         positions: &[V2],
@@ -222,11 +209,6 @@ impl Check {
             .map(|edges| Crossed::of(edges, stride))
             .collect();
         let (member_of, vertex_of) = shared.shown_vertices(starts);
-        let left_before = starts
-            .iter()
-            .enumerate()
-            .map(|(i, s)| shared.left(i, s, &contact_of[i]))
-            .collect();
         let self_checks = shared
             .setup
             .energy
@@ -242,14 +224,12 @@ impl Check {
         Self {
             shared,
             layout,
-            contact_of,
             seen,
             static_before,
             crossed_before,
             stride,
             member_of,
             vertex_of,
-            left_before,
             self_checks,
             free_before,
             stopped_before,
@@ -332,15 +312,6 @@ impl Check {
                 via_counts[k] += usize::from(ends[end.of(points.len())]);
             }
             let mut rejected = crossing.iter().filter(|&&c| c).count();
-            if !clearances {
-                let left = shared.left(i, points, &self.contact_of[i]);
-                for ((e, &l), &before) in ends.iter_mut().zip(&left).zip(&self.left_before[i]) {
-                    if l && !before {
-                        *e = true;
-                        rejected += 1;
-                    }
-                }
-            }
             if !clearances && let Some(check) = &self.self_checks[i] {
                 let (own, more) = check.check(points);
                 for (e, o) in ends.iter_mut().zip(own) {
@@ -404,10 +375,9 @@ impl Check {
     /// None where `x` enters no clearance anew nor deeper (`crossings`, its
     /// clearances only), as the burst's line search takes only such points
     /// (`burst::ClearanceEntered`); else the coordinates to move back for what
-    /// enters. A vertex leaving its contact or a section bent below its
-    /// limit is no clearance: the line search takes it, the energy's stop
-    /// and hinge push it back, and the revert after the burst moves back
-    /// what they did not.
+    /// enters. A section bent below its limit is no clearance: the line
+    /// search takes it, the energy's hinge pushes it back, and the revert
+    /// after the burst moves back what it did not.
     pub fn clearance_entered(&self, x: &[f64]) -> Option<Vec<bool>> {
         let (round, back) = self.crossings(x, Judged::Clearances);
         let clear = round.members.iter().chain(&round.vias).all(|&c| c == 0);

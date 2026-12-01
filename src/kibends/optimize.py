@@ -10,8 +10,8 @@ problem again when it holds sections and logs what the run reports.
 Each burst runs through `bursts.run_burst`, its evaluations in Rust.
 
 What does not depend on a problem lives beside it: `members` (the members
-as the energy takes them), `polylines` (statistics), `contacts` (the terms
-that keep a vertex on its contact) and `results` (what a run returns).
+as the energy takes them), `polylines` (statistics) and `results` (what a
+run returns).
 
 Unless the settings ask for equal weights, the problem weighs each member
 and moving via by width (`OptimizerSettings.weight_by_width`,
@@ -49,7 +49,6 @@ from kibends.energy import (
     BoolArray,
     EnergyParams,
     FloatArray,
-    IntArray,
     ObstacleField,
     obstacle_reach,
 )
@@ -738,15 +737,14 @@ class _Via:
 
 
 def junctions(chains: Sequence[ChainInput]) -> list[list[End]]:
-    """The chain ends that are neither fixed nor keep a contact, grouped by
-    the point, layer and net they share, but those that meet no other and
+    """The chain ends that are not fixed, grouped by the point, layer and
+    net they share, but those that meet no other and
     may move on their own (`ChainInput.free_ends`); raises ValueError for
     any other end that meets no other."""
     groups: dict[tuple[str, str, float, float], list[End]] = {}
     for i, chain in enumerate(chains):
-        sliding = {v for v, _ in chain.contacts}
-        for end, at in ((0, 0), (-1, len(chain.fixed) - 1)):
-            if not chain.fixed[end] and at not in sliding:
+        for end in (0, -1):
+            if not chain.fixed[end]:
                 x, y = chain.centreline.points[end]
                 key = (chain.layer, chain.centreline.net, float(x), float(y))
                 groups.setdefault(key, []).append((i, end))
@@ -905,7 +903,6 @@ class _Problem:
             self.core,
             [body.centreline.points for body in self.bodies],
             [body.fixed for body in self.bodies],
-            [[v for v, _ in body.contacts] for body in self.bodies],
             [body.held for body in self.bodies],
             positions_array([np.array(v.given.via.position) for v in vias]),
             [
@@ -971,10 +968,6 @@ class _Problem:
     @property
     def masks(self) -> list[BoolArray]:
         return self.state.masks
-
-    @property
-    def contact_of(self) -> list[IntArray]:
-        return self.state.contact_of
 
     @property
     def positions(self) -> list[FloatArray]:
@@ -1149,7 +1142,6 @@ class _Problem:
             layout.via_index,
             layout.count,
             self.energy_masks(self.masks),
-            self.contact_of,
             seen,
             lookups,
         )
@@ -1165,17 +1157,16 @@ class _Problem:
     def result(self, k: int, *, best: bool) -> ChainResult:
         """Chain k's best state, with `best`, its ends moved with their
         vias' `via_shift`, else its input."""
-        polyline, mask, contact_of, rejected = self.state.member(k, best)
+        polyline, mask, rejected = self.state.member(k, best)
         if best:
             polyline = polyline.copy()
             for v, end in self.carried[k]:
                 polyline[end] += self.via_shift(v)
         return ChainResult(
             polyline=polyline,
-            fixed=mask | (contact_of >= 0),
+            fixed=mask,
             rejected_edges=rejected,
             before=self.before[k],
-            contact_of=contact_of,
         )
 
     def pair_result(self, k: int, *, best: bool) -> PairResult:
@@ -1184,7 +1175,7 @@ class _Problem:
         assert isinstance(block, PairBlock)
         given = block.given
         moved = best and not block.held
-        points, mask, _, rejected = self.state.member(k, best)
+        points, mask, rejected = self.state.member(k, best)
         a, b = block.offset(points) if best else (given.a.points, given.b.points)
         return PairResult(
             block=block,

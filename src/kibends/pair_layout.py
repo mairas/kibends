@@ -390,7 +390,6 @@ def lay_out(
             given,
             centreline=replace(given.centreline, points=points),
             fixed=fixed,
-            contacts=(),
         )
 
     sections: list[PairInput] = []

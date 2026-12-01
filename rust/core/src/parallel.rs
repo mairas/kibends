@@ -67,7 +67,6 @@ mod tests {
             shown: vec![trace],
             field,
             width: 0.2,
-            contacts: vec![],
             section: None,
             weighs_as: None,
             weight: 1.0,
@@ -136,9 +135,6 @@ mod tests {
                 .map(|p| (0..p.len()).map(|k| k == 0 || k + 1 == p.len()).collect())
                 .collect();
             let masks: Vec<&[bool]> = ends.iter().map(Vec::as_slice).collect();
-            let free: Vec<Vec<Option<usize>>> =
-                polylines.iter().map(|p| vec![None; p.len()]).collect();
-            let contact_of: Vec<&[Option<usize>]> = free.iter().map(Vec::as_slice).collect();
             let seen = problem.seen(&refs);
             let mut lookups = problem.lookups(&seen);
             let mut found = Vec::new();
@@ -148,7 +144,6 @@ mod tests {
                         &refs,
                         &positions,
                         &masks,
-                        &contact_of,
                         &seen,
                         listed.then_some(&mut lookups),
                     )

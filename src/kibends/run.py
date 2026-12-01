@@ -82,7 +82,6 @@ from kibends.chain import (
     split_locked,
 )
 from kibends.commit import ViaMove, commit_chains, snapped_path, snapped_points
-from kibends.contacts import no_contacts
 from kibends.coords import UserFrame
 from kibends.energy import (
     EnergyParams,
@@ -1217,10 +1216,7 @@ def _simplify(
     ]
     results = [
         *run.chains,
-        *(
-            ChainResult(r.centreline, r.fixed, 0, r.before, no_contacts(r.centreline))
-            for r in run.pairs
-        ),
+        *(ChainResult(r.centreline, r.fixed, 0, r.before) for r in run.pairs),
     ]
     simplified = simplify_chains(
         _with_vias(

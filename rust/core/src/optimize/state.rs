@@ -156,7 +156,6 @@ use super::{
     BurstReport, Bursts, DEEPER_ROUND_OFF, End, Expired, INSIDE_TOLERANCE, MAX_ABNORMAL_BURSTS,
     NOTHING_MOVED, NotFinite, Notice, Settings, asked, stalled,
 };
-use crate::contacts::contacts_left;
 use crate::field::Field;
 use crate::field::chain::ChainField;
 use crate::geometry::V2;
@@ -231,8 +230,6 @@ pub struct MemberSetup {
     pub original: Vec<V2>,
     /// Its pinned vertices.
     pub anchors: Vec<bool>,
-    /// Per contact it keeps, the vertex that keeps it.
-    pub contacts: Vec<usize>,
     /// Whether it is pinned throughout and never laid out again.
     pub held: bool,
 }
@@ -270,8 +267,6 @@ pub struct Shared {
     pub loose: Vec<Vec<End>>,
     /// Per member, the vias that carry its ends, and which.
     pub carried_by: Vec<Vec<(usize, End)>>,
-    /// Per member, each vertex's contact as given, None for none.
-    pub given_contact_of: Vec<Vec<Option<usize>>>,
     /// Per via, the chain ends it carries.
     pub carried: Vec<Vec<(usize, End, V2)>>,
 }
@@ -281,8 +276,6 @@ pub struct Shared {
 pub struct Shape {
     pub points: Vec<Vec<V2>>,
     pub masks: Vec<Vec<bool>>,
-    /// Per member, each vertex's contact among its member's, None for none.
-    pub contact_of: Vec<Vec<Option<usize>>>,
     pub positions: Vec<V2>,
 }
 
@@ -291,7 +284,6 @@ impl Shape {
     fn take_member(&mut self, i: usize, other: &Shape) {
         self.points[i] = other.points[i].clone();
         self.masks[i] = other.masks[i].clone();
-        self.contact_of[i] = other.contact_of[i].clone();
     }
 }
 
@@ -398,17 +390,6 @@ impl Shared {
         )
     }
 
-    /// Member i's vertices at `points` that lie outside the contact they
-    /// keep by `contact_of`.
-    pub fn left(&self, i: usize, points: &[V2], contact_of: &[Option<usize>]) -> Vec<bool> {
-        let contacts = &self.setup.energy.members.members[i].contacts;
-        if contacts.is_empty() {
-            return vec![false; points.len()];
-        }
-        let within: Vec<&dyn Field> = contacts.iter().map(Arc::as_ref).collect();
-        contacts_left(points, contact_of, &within, INSIDE_TOLERANCE)
-    }
-
     /// `masks` with the ends the moving vias carry loose.
     pub fn energy_masks(&self, masks: &[Vec<bool>]) -> Vec<Vec<bool>> {
         let mut loose = masks.to_vec();
@@ -456,22 +437,20 @@ impl Shared {
         self.setup.energy.members.members[i].layout_limits()
     }
 
-    /// Member `i` at `points`, its pinned vertices `mask` and contacts
-    /// `contact_of`, laid out by `polylines::subdivide` at `spacing`, its
-    /// spans between the pinned vertices, its loose ends and the vertices
-    /// that keep a contact, each with at least `minimum_free` free vertices
-    /// above the final spacing, and a section within its layout limits; and
-    /// the new mask and contacts.
+    /// Member `i` at `points` and its pinned vertices `mask`, laid out by
+    /// `polylines::subdivide` at `spacing`, its spans between the pinned
+    /// vertices and its loose ends each with at least `minimum_free` free
+    /// vertices above the final spacing, and a section within its layout
+    /// limits; and the new mask.
     fn lay_out(
         &self,
         i: usize,
         points: &[V2],
         mask: &[bool],
-        contact_of: &[Option<usize>],
         spacing: f64,
         minimum_free: usize,
-    ) -> (Vec<V2>, Vec<bool>, Vec<Option<usize>>) {
-        let anchors = anchors(mask, contact_of, &self.loose[i]);
+    ) -> (Vec<V2>, Vec<bool>) {
+        let anchors = anchors(mask, &self.loose[i]);
         let (points, source) = subdivide(
             points,
             &anchors,
@@ -481,11 +460,7 @@ impl Shared {
             self.layout_limits(i),
         );
         let fixed = source.iter().map(|s| s.is_some_and(|k| mask[k])).collect();
-        let moved = source
-            .iter()
-            .map(|s| s.and_then(|k| contact_of[k]))
-            .collect();
-        (points, fixed, moved)
+        (points, fixed)
     }
 
     /// The inputs with the chains laid out at `spacing`: each member's
@@ -496,33 +471,22 @@ impl Shared {
         let count = self.count();
         let mut points = Vec::with_capacity(count);
         let mut masks = Vec::with_capacity(count);
-        let mut contact_of = Vec::with_capacity(count);
-        for (i, (m, given)) in self
-            .setup
-            .members
-            .iter()
-            .zip(&self.given_contact_of)
-            .enumerate()
-        {
+        for (i, m) in self.setup.members.iter().enumerate() {
             let here = self.member_spacing(i, spacing);
-            let (p, mask, c) =
-                self.lay_out(i, &m.original, &m.anchors, given, here, MIN_COARSE_FREE);
+            let (p, mask) = self.lay_out(i, &m.original, &m.anchors, here, MIN_COARSE_FREE);
             // Subdividing would put free vertices between a held member's
             // pins.
             if m.held || mask.iter().all(|&f| f) {
                 points.push(m.original.clone());
                 masks.push(m.anchors.clone());
-                contact_of.push(given.clone());
             } else {
                 points.push(p);
                 masks.push(mask);
-                contact_of.push(c);
             }
         }
         Shape {
             points,
             masks,
-            contact_of,
             positions: self.setup.vias.iter().map(|v| v.start).collect(),
         }
     }
@@ -562,11 +526,6 @@ impl Shared {
                 &refs(&shape.points),
                 &shape.positions,
                 &masks.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-                &shape
-                    .contact_of
-                    .iter()
-                    .map(Vec::as_slice)
-                    .collect::<Vec<_>>(),
                 seen,
                 None,
             )
@@ -965,14 +924,10 @@ pub const SIMPLIFY_FRACTION: f64 = 0.5;
 /// shortens loses vertices rather than crumpling them.
 pub const MERGE_EDGE: f64 = 0.02;
 
-/// A member's pinned vertices, its `loose` ends and the vertices that keep
-/// a contact (`contact_of`): what laying it out keeps where it is.
-fn anchors(mask: &[bool], contact_of: &[Option<usize>], loose: &[End]) -> Vec<bool> {
-    let mut anchors: Vec<bool> = mask
-        .iter()
-        .zip(contact_of)
-        .map(|(&m, c)| m || c.is_some())
-        .collect();
+/// A member's pinned vertices and its `loose` ends: what laying it out
+/// keeps where it is.
+fn anchors(mask: &[bool], loose: &[End]) -> Vec<bool> {
+    let mut anchors = mask.to_vec();
     for end in loose {
         let at = end.of(anchors.len());
         anchors[at] = true;
@@ -1024,29 +979,12 @@ impl State {
                 carried_by[i].push((k, end));
             }
         }
-        let given_contact_of: Vec<Vec<Option<usize>>> = setup
-            .members
-            .iter()
-            .map(|m| {
-                let mut contact_of = vec![None; m.original.len()];
-                for (k, &v) in m.contacts.iter().enumerate() {
-                    contact_of[v] = Some(k);
-                }
-                for (c, &a) in contact_of.iter_mut().zip(&m.anchors) {
-                    if a {
-                        *c = None;
-                    }
-                }
-                contact_of
-            })
-            .collect();
         let carried = setup.vias.iter().map(|v| v.carried.clone()).collect();
         let spacing = setup.settings.spacing;
         let shared = Arc::new(Shared {
             setup,
             loose,
             carried_by,
-            given_contact_of,
             carried,
         });
         // The guard is measured on the inputs at the final spacing.
@@ -1143,8 +1081,8 @@ impl State {
 
     /// `shape` with each free member that is not held simplified within
     /// SIMPLIFY_FRACTION of the settled change, keeping its pinned
-    /// vertices, loose ends and the vertices that keep a contact, as the
-    /// run's last simplification merges them (`simplify`), and merged
+    /// vertices and loose ends, as the run's last simplification merges
+    /// them (`simplify`), and merged
     /// across its edges shorter than MERGE_EDGE, a section's than its fold
     /// length (`members::Section::layout_limits`), so that the vertices the
     /// bursts bunched or left on a straight go. Each merged edge keeps
@@ -1156,7 +1094,7 @@ impl State {
         let fixed: Vec<Vec<bool>> = (0..count)
             .map(|i| {
                 if self.free.contains(&i) && !self.held[i] {
-                    anchors(&shape.masks[i], &shape.contact_of[i], &shared.loose[i])
+                    anchors(&shape.masks[i], &shared.loose[i])
                 } else {
                     vec![true; shape.points[i].len()]
                 }
@@ -1196,7 +1134,6 @@ impl State {
         for (i, kept) in kept.iter().enumerate() {
             simplified.points[i] = kept.iter().map(|&k| shape.points[i][k]).collect();
             simplified.masks[i] = kept.iter().map(|&k| shape.masks[i][k]).collect();
-            simplified.contact_of[i] = kept.iter().map(|&k| shape.contact_of[i][k]).collect();
         }
         simplified
     }
@@ -1210,17 +1147,9 @@ impl State {
         let mut brought = shape.clone();
         for &i in &self.free {
             let here = shared.member_spacing(i, spacing);
-            let (p, m, c) = shared.lay_out(
-                i,
-                &shape.points[i],
-                &shape.masks[i],
-                &shape.contact_of[i],
-                here,
-                0,
-            );
+            let (p, m) = shared.lay_out(i, &shape.points[i], &shape.masks[i], here, 0);
             brought.points[i] = p;
             brought.masks[i] = m;
-            brought.contact_of[i] = c;
         }
         brought
     }
@@ -1589,7 +1518,6 @@ impl State {
             return Ok(None);
         }
         self.now.masks = laid_out.masks;
-        self.now.contact_of = laid_out.contact_of;
         let starts = laid_out.points;
         // A burst's change counts from where it started, so that laying
         // the shapes out does not count as moving them.
@@ -1687,10 +1615,10 @@ impl State {
         // The first burst at a level a coarser one that descended handed
         // over to starts from that level's best state, subdivided, so an
         // abnormal burst that moves nothing there settles at once, before
-        // LEVEL_WINDOW bursts: L-BFGS found no descent from it, as at a
-        // pad's corner, where the contact stop has a kink and every burst
-        // from the end resting there fails its first line search, so
-        // waiting would only reach giving up.
+        // LEVEL_WINDOW bursts: L-BFGS found no descent from it, as where a
+        // stop's hinge has a kink and every burst from a point resting
+        // there fails its first line search, so waiting would only reach
+        // giving up.
         let settings = shared.settings();
         let handed_over = std::mem::take(&mut self.handed_over);
         let unchanged = !cut_short && change < settings.settled_change;
@@ -1770,7 +1698,6 @@ impl State {
             seen: seen.clone(),
             layout: layout.clone(),
             masks: shared.energy_masks(masks),
-            contact_of: self.now.contact_of.clone(),
         };
         if asked(&mut expired)? {
             return Ok(None);
@@ -1778,7 +1705,6 @@ impl State {
         let check = Check::new(
             self.shared.clone(),
             layout.clone(),
-            self.now.contact_of.clone(),
             seen,
             &starts,
             &self.now.positions,
@@ -1983,7 +1909,6 @@ mod tests {
                     shown: vec![trace],
                     field: field.clone(),
                     width: 0.2,
-                    contacts: vec![],
                     section: None,
                     weighs_as: None,
                     weight: 1.0,
@@ -1999,7 +1924,6 @@ mod tests {
                     V2::new(length, 0.0),
                 ],
                 anchors: vec![true, false, true],
-                contacts: vec![],
                 held: false,
             })
             .collect();
@@ -2425,7 +2349,6 @@ mod tests {
             shown: vec![trace],
             field: Arc::new(FreeSpace),
             width: 0.2,
-            contacts: vec![],
             section: None,
             weighs_as: None,
             weight,
@@ -2433,7 +2356,6 @@ mod tests {
         let setup = MemberSetup {
             original: vec![V2::new(0.0, 0.0), V2::new(5.0, 0.0), V2::new(10.0, 0.0)],
             anchors: vec![true, false, true],
-            contacts: vec![],
             held: false,
         };
         state(
@@ -3362,7 +3284,6 @@ mod tests {
             shown: vec![trace(net)],
             field: Arc::new(FreeSpace),
             width: 0.2,
-            contacts: vec![],
             section: None,
             weighs_as: None,
             weight: 1.0,
@@ -3374,7 +3295,6 @@ mod tests {
             shown: vec![trace("A"), trace("B")],
             field: Arc::new(FreeSpace),
             width: 0.6,
-            contacts: vec![],
             section: Some(Section {
                 offset: PairOffset {
                     gap: 0.2,
@@ -3401,7 +3321,6 @@ mod tests {
                 .map(|k| held || k == 0 || k == original.len() - 1)
                 .collect(),
             original,
-            contacts: vec![],
             held,
         };
         let vias: Vec<(V2, Arc<dyn Field>)> = via
@@ -3585,7 +3504,6 @@ mod tests {
             shown: vec![trace],
             field: Arc::new(FreeSpace),
             width: 0.2,
-            contacts: vec![],
             section: None,
             weighs_as: None,
             weight: 1.0,
@@ -3595,7 +3513,6 @@ mod tests {
                 .map(|k| k == 0 || k == original.len() - 1)
                 .collect(),
             original,
-            contacts: vec![],
             held: false,
         };
         (member, setup)
@@ -3659,7 +3576,6 @@ mod tests {
         let given = Shape {
             points: vec![drawn.clone(), drawn.clone()],
             masks: vec![vec![true, false, false, true]; 2],
-            contact_of: vec![vec![None; 4]; 2],
             positions: vec![],
         };
 
@@ -3686,7 +3602,6 @@ mod tests {
         let given = Shape {
             points: vec![drawn.to_vec()],
             masks: vec![fixed.to_vec()],
-            contact_of: vec![vec![None; drawn.len()]],
             positions: vec![],
         };
         let guarded = p.simplified(&given).points.remove(0);
@@ -3847,7 +3762,7 @@ mod tests {
 
     /// The members laying out keeps as they are or in part, each alone on
     /// its layer, straight but for a section: 0, a chain with a pinned
-    /// vertex 6 and a contact at vertex 14; 1 and 2, chains joined at a
+    /// vertex 6; 1 and 2, chains joined at a
     /// loose end; 3, a chain whose last end a via carries; 4, a chain
     /// pinned throughout; 5, a chain to hold; 6, a section drawn with
     /// uneven edges.
@@ -3857,14 +3772,8 @@ mod tests {
         };
         let mut members = Vec::new();
         let mut setups = Vec::new();
-        let (mut m, mut s) = line(0, 0.0, 0.0, 10.0);
-        m.contacts = vec![Arc::new(Disc {
-            cx: 7.0,
-            cy: 0.0,
-            radius: 0.3,
-        })];
+        let (m, mut s) = line(0, 0.0, 0.0, 10.0);
         s.anchors[6] = true;
-        s.contacts = vec![14];
         members.push(m);
         setups.push(s);
         for (k, (from, to)) in [(0.0, 5.0), (5.0, 10.0)].into_iter().enumerate() {
@@ -3917,7 +3826,7 @@ mod tests {
     }
 
     #[test]
-    fn laying_out_keeps_pins_contacts_shared_ends_and_what_is_held() {
+    fn laying_out_keeps_pins_shared_ends_and_what_is_held() {
         let mut p = kept_by_simplifying();
         p.held[5] = true;
         let given = p.now.clone();
@@ -3931,9 +3840,8 @@ mod tests {
             ]
         };
         let at = |i: usize, k: &[usize]| k.iter().map(|&k| given.points[i][k]).collect::<Vec<_>>();
-        assert_eq!(got.points[0], at(0, &[0, 6, 14, 20]));
-        assert_eq!(got.masks[0], vec![true, true, false, true]);
-        assert_eq!(got.contact_of[0], vec![None, None, Some(0), None]);
+        assert_eq!(got.points[0], at(0, &[0, 6, 20]));
+        assert_eq!(got.masks[0], vec![true, true, true]);
         for i in 1..=3 {
             assert_eq!(got.points[i], ends(i), "member {i}");
         }

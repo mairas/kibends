@@ -18,7 +18,6 @@ from scenarios import (
 from shapely.geometry import LineString
 
 from kibends.bursts import INSIDE_TOLERANCE, OptimizerSettings
-from kibends.contacts import no_contacts
 from kibends.neighbours import ChainInput
 from kibends.obstacles import ChainCentreline, track_inflation
 from kibends.optimize import optimize, optimize_chains
@@ -198,7 +197,7 @@ def unmoved(*lines: tuple[FloatArray, BoolArray]) -> RunResult:
     it was."""
     return RunResult(
         tuple(
-            ChainResult(points, fixed, 0, measure(points, SPACING), no_contacts(points))
+            ChainResult(points, fixed, 0, measure(points, SPACING))
             for points, fixed in lines
         ),
         Termination.CONVERGED,
@@ -288,7 +287,7 @@ def test_a_section_s_merged_corners_keep_clear_of_copper_outside_its_bend() -> N
     fixed = np.zeros(len(line), dtype=bool)
     fixed[[0, -1]] = True
     run = RunResult(
-        (ChainResult(line, fixed, 0, measure(line, SPACING), no_contacts(line)),),
+        (ChainResult(line, fixed, 0, measure(line, SPACING)),),
         Termination.CONVERGED,
         1,
     )
