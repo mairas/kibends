@@ -5,7 +5,9 @@
 //! A `Keeper` is what keeps clear of the board's items: the copper disc
 //! around each point of a track's centreline, or a via's ring and hole at
 //! its centre. Copper keeps the larger of both items' netclass clearances
-//! beyond both reaches; a via's hole also keeps the hole clearance from
+//! beyond both reaches, but copper of the two nets of a diff pair whose
+//! netclass sets a narrower diff-pair gap keeps the gap (`PairGap`), as
+//! KiCad's DRC does; a via's hole also keeps the hole clearance from
 //! copper, and hole-to-hole from other holes. Copper of one net does not
 //! interact (decision `kibends-same-net-no-interaction`): a same-net
 //! plated hole is part of the connection, so only hole-to-hole applies to
@@ -24,7 +26,10 @@
 //! platform. Changing it moves moving-via cases into other local minima,
 //! so re-run the baseline test after changing it.
 
+use std::collections::HashMap;
+
 use crate::geometry::V2;
+use crate::pairs::complementary_net;
 
 /// The span of a via's drill, as copper layer ordinals, low to high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +109,35 @@ pub const HOLE_CLEARANCE: f64 = 0.25;
 /// it.
 pub const HOLE_TO_HOLE: f64 = 0.25;
 
+/// The clearance a keeper keeps from copper of `nets` instead of the
+/// larger netclass clearance: the diff-pair gap of a pair whose netclass
+/// sets one narrower than its clearance. KiCad's DRC keeps that gap
+/// between the two nets of a pair (its implicit netclass rule on
+/// `AB.isCoupledDiffPair()`), for tracks, vias and pads alike.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairGap {
+    /// The other net of a track's or a via's pair; both nets for a
+    /// pair's centreline.
+    pub nets: Vec<String>,
+    pub gap: f64,
+}
+
+impl PairGap {
+    /// The gap `net` keeps from the other net of its pair, as `gaps`
+    /// gives it by net; None where it keeps the netclass clearance.
+    pub fn of(net: &str, gaps: &HashMap<String, f64>) -> Option<Self> {
+        let gap = *gaps.get(net)?;
+        Some(Self {
+            nets: vec![complementary_net(net)?],
+            gap,
+        })
+    }
+
+    fn holds(&self, net: &str) -> bool {
+        self.nets.iter().any(|n| n == net)
+    }
+}
+
 /// What keeps clear of the board's items: the copper disc around each
 /// point of a track's centreline, or a via's ring and hole at its centre.
 ///
@@ -123,6 +157,8 @@ pub struct Keeper {
     pub hole_to_hole: f64,
     /// For a via, the zones it stays inside on the layers at hand.
     pub zones: Vec<Zone>,
+    /// The gap it keeps from the other net of its diff pair, if narrower.
+    pub pair: Option<PairGap>,
 }
 
 impl Keeper {
@@ -137,6 +173,7 @@ impl Keeper {
             hole_radius: None,
             hole_to_hole: HOLE_TO_HOLE,
             zones: Vec::new(),
+            pair: None,
         }
     }
 
@@ -156,7 +193,13 @@ impl Keeper {
             hole_radius: Some(via.drill / 2.0),
             hole_to_hole,
             zones,
+            pair: None,
         }
+    }
+
+    /// The keeper keeping `pair` from the other net of its diff pair.
+    pub fn with_pair(self, pair: Option<PairGap>) -> Self {
+        Self { pair, ..self }
     }
 
     /// The keeper inside `zones` instead.
@@ -169,12 +212,18 @@ impl Keeper {
 
     /// For copper of `net` reaching `extent` mm beyond its geometry, with
     /// `clearance` its own clearance; None for copper of its own net.
+    /// Copper of the other net of its pair keeps the pair's gap instead
+    /// (`PairGap`); its zones keep their own rule.
     pub fn copper(&self, net: &str, extent: f64, clearance: f64) -> Option<f64> {
         if self.net.as_deref() == Some(net) {
             return None;
         }
+        let between = match &self.pair {
+            Some(pair) if pair.holds(net) => pair.gap,
+            _ => py_max(self.clearance, clearance),
+        };
         let inflation = py_max(
-            extent + py_max(self.clearance, clearance) + self.radius,
+            extent + between + self.radius,
             zone_inflation(&self.zones, extent, &[self.clearance, clearance]),
         );
         Some(match self.hole_radius {
@@ -265,7 +314,8 @@ pub struct HoleRules {
 /// The distance `via`'s centre keeps from `other`'s, mm, as a moving via's
 /// field counts a via on the board; None if no rule applies, as for two
 /// vias whose spans do not overlap. `clearance` and `other_clearance` are
-/// their nets' netclass clearances.
+/// their nets' netclass clearances, and `pair` the gap `via` keeps from the
+/// other net of its diff pair, the same both ways.
 ///
 /// Rings and holes of another net keep the copper and hole clearances,
 /// holes of any net keep hole-to-hole, and rings of another net the
@@ -281,6 +331,7 @@ pub fn via_via_inflation(
     holes: HoleRules,
     zones: &[Zone],
     other_zones: &[Zone],
+    pair: Option<PairGap>,
 ) -> Option<f64> {
     if !via.shares_layer(other) {
         return None;
@@ -291,7 +342,8 @@ pub fn via_via_inflation(
         holes.hole_clearance,
         holes.hole_to_hole,
         zones_reaching(zones, other),
-    );
+    )
+    .with_pair(pair);
     via_inflation(
         &keeper,
         other,
@@ -312,19 +364,22 @@ pub struct Track<'a> {
 /// larger of the copper clearance from the via's ring and the hole
 /// clearance from its hole, and the clearance and margin of `zones`, the
 /// zones the via stays inside on the chain's layer; None for a chain of
-/// its net, which is no obstacle to it. `clearance` is the via's net's.
+/// its net, which is no obstacle to it. `clearance` is the via's net's,
+/// and `pair` the gap it keeps from the other net of its diff pair.
 pub fn via_chain_inflation(
     via: &Via,
     clearance: f64,
     chain: Track<'_>,
     hole_clearance: f64,
     zones: &[Zone],
+    pair: Option<PairGap>,
 ) -> Option<f64> {
     if chain.net == via.net {
         return None;
     }
     // Chains have no holes, so the keeper's hole-to-hole is never asked.
-    let keeper = Keeper::via(via, clearance, hole_clearance, HOLE_TO_HOLE, zones.to_vec());
+    let keeper =
+        Keeper::via(via, clearance, hole_clearance, HOLE_TO_HOLE, zones.to_vec()).with_pair(pair);
     keeper.copper(chain.net, chain.width / 2.0, chain.clearance)
 }
 
@@ -395,8 +450,8 @@ mod tests {
             width: 0.2,
             clearance: 0.2,
         };
-        let plain = via_chain_inflation(&v, 0.2, track, HOLE_CLEARANCE, &[]).unwrap();
-        let zoned = via_chain_inflation(&v, 0.2, track, HOLE_CLEARANCE, &[zone]).unwrap();
+        let plain = via_chain_inflation(&v, 0.2, track, HOLE_CLEARANCE, &[], None).unwrap();
+        let zoned = via_chain_inflation(&v, 0.2, track, HOLE_CLEARANCE, &[zone], None).unwrap();
         assert_eq!(plain, 0.1 + 0.2 + 0.3);
         assert_eq!(zoned, 0.1 + 0.5 + 0.1);
     }
@@ -405,17 +460,77 @@ mod tests {
     fn vias_apart_only_where_their_spans_overlap_and_alike_both_ways() {
         let a = via("A", 0, 1);
         let b = via("B", 2, 3);
-        assert_eq!(via_via_inflation(&a, 0.2, &b, 0.2, HOLES, &[], &[]), None);
+        assert_eq!(
+            via_via_inflation(&a, 0.2, &b, 0.2, HOLES, &[], &[], None),
+            None
+        );
         let zone = Zone {
             clearance: 0.6,
             margin: 0.1,
             layers: vec![1],
         };
         let c = via("C", 1, 2);
-        let ab = via_via_inflation(&a, 0.2, &c, 0.3, HOLES, std::slice::from_ref(&zone), &[]);
-        let ba = via_via_inflation(&c, 0.3, &a, 0.2, HOLES, &[], &[zone]);
+        let ab = via_via_inflation(
+            &a,
+            0.2,
+            &c,
+            0.3,
+            HOLES,
+            std::slice::from_ref(&zone),
+            &[],
+            None,
+        );
+        let ba = via_via_inflation(&c, 0.3, &a, 0.2, HOLES, &[], &[zone], None);
         assert_eq!(ab, ba);
         assert_eq!(ab, Some(0.3 + 0.6 + 0.1));
+    }
+
+    fn gaps() -> HashMap<String, f64> {
+        HashMap::from([("D+".to_owned(), 0.15), ("D-".to_owned(), 0.15)])
+    }
+
+    #[test]
+    fn a_pair_keeps_its_gap_from_its_other_net_alone() {
+        let keeper = Keeper::track(Some("D+"), 0.2, 0.2, HOLE_CLEARANCE)
+            .with_pair(PairGap::of("D+", &gaps()));
+        assert_eq!(keeper.copper("D-", 0.1, 0.2), Some(0.1 + 0.15 + 0.1));
+        assert_eq!(keeper.copper("SIG", 0.1, 0.2), Some(0.1 + 0.2 + 0.1));
+        assert_eq!(keeper.copper("D+", 0.1, 0.2), None);
+    }
+
+    #[test]
+    fn only_a_net_of_a_pair_with_a_gap_has_one() {
+        assert_eq!(PairGap::of("SIG", &gaps()), None);
+        assert_eq!(PairGap::of("E+", &gaps()), None);
+        let found = PairGap::of("D-", &gaps()).unwrap();
+        assert_eq!((found.nets, found.gap), (vec!["D+".to_owned()], 0.15));
+    }
+
+    #[test]
+    fn vias_of_a_pair_keep_its_gap_alike_both_ways() {
+        let (a, b) = (via("D+", 0, 2), via("D-", 0, 2));
+        let ab = via_via_inflation(
+            &a,
+            0.2,
+            &b,
+            0.2,
+            HOLES,
+            &[],
+            &[],
+            PairGap::of("D+", &gaps()),
+        );
+        let ba = via_via_inflation(
+            &b,
+            0.2,
+            &a,
+            0.2,
+            HOLES,
+            &[],
+            &[],
+            PairGap::of("D-", &gaps()),
+        );
+        assert_eq!(ab, ba);
+        assert_eq!(ab, Some(0.3 + 0.15 + 0.3));
     }
 
     #[test]

@@ -51,6 +51,11 @@ the committed tracks. KiCad's DRC reports either. The pair's vias, and the
 unselected copper of either net, still keep clearance from the other
 net's tracks.
 
+Where the pair's netclass sets a diff-pair gap narrower than its
+clearance, that gap is the clearance between the pair's two nets, for
+tracks, pads and vias alike, as in KiCad's DRC. A pad with its own
+clearance override keeps the override instead.
+
 ## Stubs and tuning patterns
 
 A selected stub, such as a test pad's or an ESD diode's, splits the track

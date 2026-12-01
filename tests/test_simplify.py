@@ -117,7 +117,7 @@ def gap(a: FloatArray, b: FloatArray) -> float:
 
 
 def optimized(scenario: ChainsScenario, settings: OptimizerSettings) -> RunResult:
-    return optimize_chains(scenario.chains, scenario.params, settings)
+    return optimize_chains(scenario.chains, scenario.params, settings, pair_gaps={})
 
 
 def simplify_run(
@@ -160,7 +160,7 @@ class TestSeveralChains:
             DISC,
         )
 
-        run = optimize_chains([alone], PARAMS, COARSE)
+        run = optimize_chains([alone], PARAMS, COARSE, pair_gaps={})
         (optimised,) = run.chains
 
         (result,) = simplify_chains([alone], run, WIDE_TOLERANCE)

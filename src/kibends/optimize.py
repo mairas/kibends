@@ -133,7 +133,8 @@ def optimize(
     alone = ChainInput(
         ChainCentreline("chain", "", 0.0, 0.0, polyline), "", fixed, field
     )
-    run = optimize_chains([alone], params, settings)
+    # A chain of no net has no diff pair.
+    run = optimize_chains([alone], params, settings, pair_gaps={})
     (chain,) = run.chains
     after = (
         chain.before
@@ -191,6 +192,7 @@ def optimize_chains(
     *,
     hole_clearance: float = HOLE_CLEARANCE,
     hole_to_hole: float = HOLE_TO_HOLE,
+    pair_gaps: Mapping[str, float],
     pairs: Sequence[PairInput] = (),
     clock: Callable[[], float] = time.monotonic,
     started: float | None = None,
@@ -208,7 +210,8 @@ def optimize_chains(
     (`junctions`), coupled sections of pairs (`pairs`) and moving `vias`,
     and returns each chain's, section's and via's best state; a junction's
     ends come back at one point, loose. A via keeps `hole_clearance` and
-    `hole_to_hole` where holes are involved. `static_vias` are the board's
+    `hole_to_hole` where holes are involved, and keeps `pair_gaps`, by net,
+    from the other net of its diff pair. `static_vias` are the board's
     vias that are none of `vias`; the problem keeps those its moving vias
     share a layer with. `static_pads` are the plated through-hole pads the
     pairwise term takes, which every moving via shares a layer with.
@@ -304,7 +307,9 @@ def optimize_chains(
     junctions(chains)
     blocks = [pair_block(pair, settings.spacing) for pair in pairs]
     everything = [*chains, *(block.chain for block in blocks)]
-    moving_vias = MovingVias(everything, vias, hole_clearance, hole_to_hole)
+    moving_vias = MovingVias(
+        everything, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps
+    )
 
     def stopped_in_setup() -> None:
         if stop is not None and stop():
@@ -689,6 +694,7 @@ def _problem_of(
         static_pads,
         hole_clearance=vias.hole_clearance,
         hole_to_hole=vias.hole_to_hole,
+        pair_gaps=vias.pair_gaps,
     )
 
 
@@ -807,10 +813,12 @@ class _Problem:
         *,
         hole_clearance: float,
         hole_to_hole: float,
+        pair_gaps: Mapping[str, float],
     ) -> None:
         self.vias = list(vias)
         self.hole_clearance = hole_clearance
         self.hole_to_hole = hole_to_hole
+        self.pair_gaps = pair_gaps
         self.static_vias = [
             s
             for s in static_vias
@@ -989,7 +997,12 @@ class _Problem:
             self.state.start_inside(START_TOLERANCE),
             self.members,
             [v.given for v in self.vias],
-            Rules(self.hole_clearance, self.hole_to_hole, chords),
+            Rules(
+                self.hole_clearance,
+                self.hole_to_hole,
+                pair_gaps=self.pair_gaps,
+                chords=chords,
+            ),
         )
 
     def go_on_from(self, earlier: _Problem) -> tuple[int, int]:

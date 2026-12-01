@@ -85,7 +85,9 @@ def via_clearances(
     optimizer measures it, to what a baseline record fixes: its static
     copper, the other moving vias and the chains that stand still; None
     where none of them is near."""
-    moving = MovingVias(scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE)
+    moving = MovingVias(
+        scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps={}
+    )
     found: list[float | None] = []
     for v, (given, at) in enumerate(zip(scenario.vias, positions, strict=True)):
         static = float(given.copper.signed_distance(np.array([at]))[0][0])
@@ -108,7 +110,9 @@ def moving_track_clearances(scenario: ViasScenario, result: RunResult) -> list[f
     """Each moving via's smallest clearance in `result`, as the optimizer
     measures it, to the chains of other nets that move; none for a via
     near no such chain."""
-    moving = MovingVias(scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE)
+    moving = MovingVias(
+        scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps={}
+    )
     found: list[float] = []
     for v, via in enumerate(result.vias):
         near = [

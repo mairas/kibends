@@ -194,7 +194,8 @@ impl MovingVias {
     /// clearances and first and last points, (n, 2) each; and the vias,
     /// each with its netclass clearance, its zones, and the ends it
     /// carries, each a chain index and whether it is the chain's last
-    /// point.
+    /// point; and by net, the gap it keeps from the other net of its
+    /// diff pair.
     #[new]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -210,6 +211,7 @@ impl MovingVias {
         ends: Vec<Vec<(usize, bool)>>,
         hole_clearance: f64,
         hole_to_hole: f64,
+        pair_gaps: HashMap<String, f64>,
     ) -> PyResult<Self> {
         let widths = floats_of(&widths);
         let clearances = floats_of(&clearances);
@@ -257,6 +259,7 @@ impl MovingVias {
                     hole_clearance,
                     hole_to_hole,
                 },
+                pair_gaps,
             ),
         })
     }

@@ -566,12 +566,13 @@ class TestZoneClearance:
             [via],
             lambda _: DEFAULT_CLEARANCE,
             zones={VIA_ID: [PLANE]},
+            pair_gaps={},
         )
 
         assert field is not None
         distance, _ = field.signed_distance(points((0, 2)))
         ring = via_chain_inflation(
-            via, chain, lambda _: DEFAULT_CLEARANCE, zones=[PLANE]
+            via, chain, lambda _: DEFAULT_CLEARANCE, zones=[PLANE], pair_gaps={}
         )
         assert ring is not None
         assert ring == pytest.approx(0.15 + ZONE_CLEARANCE + PLANE.margin)
@@ -589,6 +590,7 @@ class TestZoneClearance:
             [via],
             lambda _: DEFAULT_CLEARANCE,
             zones={VIA_ID: [PLANE]},
+            pair_gaps={},
         )
 
         assert field is not None
@@ -762,7 +764,13 @@ class TestViaAsObstacleToChains:
 
         fixed = build_obstacles(snap, NET, CHAIN_WIDTH)
         moving = moving_via_obstacles(
-            "F.Cu", NET, CHAIN_WIDTH, snap.clearance(NET), snap.vias, snap.clearance
+            "F.Cu",
+            NET,
+            CHAIN_WIDTH,
+            snap.clearance(NET),
+            snap.vias,
+            snap.clearance,
+            pair_gaps={},
         )
 
         assert moving is not None
@@ -775,7 +783,13 @@ class TestViaAsObstacleToChains:
         via = board_via(FakeBoard(vias=[GND_VIA]), "gnd")
 
         field = moving_via_obstacles(
-            "F.Cu", NET, CHAIN_WIDTH, DEFAULT_CLEARANCE, [via], lambda _: 0.3
+            "F.Cu",
+            NET,
+            CHAIN_WIDTH,
+            DEFAULT_CLEARANCE,
+            [via],
+            lambda _: 0.3,
+            pair_gaps={},
         )
 
         assert field is not None
@@ -787,7 +801,13 @@ class TestViaAsObstacleToChains:
         via = replace(board_via(FakeBoard(vias=[GND_VIA]), "gnd"), position=(0.0, 0.0))
 
         field = moving_via_obstacles(
-            "F.Cu", NET, CHAIN_WIDTH, DEFAULT_CLEARANCE, [via], lambda _: 0.2
+            "F.Cu",
+            NET,
+            CHAIN_WIDTH,
+            DEFAULT_CLEARANCE,
+            [via],
+            lambda _: 0.2,
+            pair_gaps={},
         )
 
         assert field is not None
@@ -799,7 +819,13 @@ class TestViaAsObstacleToChains:
         via = board_via(FakeBoard(vias=[moving_via()]), VIA_ID)
 
         field = moving_via_obstacles(
-            "F.Cu", NET, CHAIN_WIDTH, DEFAULT_CLEARANCE, [via], lambda _: 0.2
+            "F.Cu",
+            NET,
+            CHAIN_WIDTH,
+            DEFAULT_CLEARANCE,
+            [via],
+            lambda _: 0.2,
+            pair_gaps={},
         )
 
         assert field is None
@@ -816,7 +842,13 @@ class TestViaAsObstacleToChains:
         via = board_via(FakeBoard(vias=[blind]), "blind")
 
         field = moving_via_obstacles(
-            "B.Cu", NET, CHAIN_WIDTH, DEFAULT_CLEARANCE, [via], lambda _: 0.2
+            "B.Cu",
+            NET,
+            CHAIN_WIDTH,
+            DEFAULT_CLEARANCE,
+            [via],
+            lambda _: 0.2,
+            pair_gaps={},
         )
 
         assert field is None
@@ -876,7 +908,10 @@ class TestChainsAsObstaclesToAVia:
         distance, _ = field.signed_distance(points((0, 0)))
 
         assert np.isinf(distance[0])
-        assert via_chain_inflation(via, mine, lambda _: DEFAULT_CLEARANCE) is None
+        assert (
+            via_chain_inflation(via, mine, lambda _: DEFAULT_CLEARANCE, pair_gaps={})
+            is None
+        )
 
 
 def blind_via(
@@ -961,7 +996,7 @@ class TestMovingViasAsObstaclesToAVia:
         other = blind_via("other", net, (3, 0), span)
 
         inflation = via_via_inflation(
-            blind, other, lambda _: DEFAULT_CLEARANCE, hole_to_hole=1.0
+            blind, other, lambda _: DEFAULT_CLEARANCE, hole_to_hole=1.0, pair_gaps={}
         )
 
         if not shared:
@@ -985,9 +1020,11 @@ class TestMovingViasAsObstaclesToAVia:
             return DEFAULT_CLEARANCE
 
         inflation = (
-            via_via_inflation(through, blind, clearance, zones=(zone,))
+            via_via_inflation(through, blind, clearance, zones=(zone,), pair_gaps={})
             if own
-            else via_via_inflation(blind, through, clearance, other_zones=(zone,))
+            else via_via_inflation(
+                blind, through, clearance, other_zones=(zone,), pair_gaps={}
+            )
         )
 
         assert inflation == pytest.approx(RADIUS + DEFAULT_CLEARANCE + RADIUS)

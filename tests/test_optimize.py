@@ -373,7 +373,7 @@ def test_the_guard_takes_no_more_violations_than_the_start(
         ChainCentreline("chain", "", 0.0, 0.0, polyline), "", fixed, GUARDED_DISC
     )
     placed = optimize_module._problem_of(  # pyright: ignore[reportPrivateUsage]
-        [alone], [], MovingVias([alone], [], 0.0, 0.0), PARAMS, COARSE
+        [alone], [], MovingVias([alone], [], 0.0, 0.0, pair_gaps={}), PARAMS, COARSE
     )
     problem = placed
     moved = problem.points[0].copy()
@@ -608,7 +608,7 @@ def on_two_layers(*vertices: tuple[float, float]) -> list[ChainInput]:
 def test_a_run_logs_each_level_it_enters_once_at_info(log: list[str]) -> None:
     settings = replace(COARSE, coarse_spacings=COARSE_LEVELS)
 
-    result = optimize_chains(on_two_layers(*BOWED), PARAMS, settings)
+    result = optimize_chains(on_two_layers(*BOWED), PARAMS, settings, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     assert stage_lines(log) == [
@@ -619,7 +619,9 @@ def test_a_run_logs_each_level_it_enters_once_at_info(log: list[str]) -> None:
 
 
 def test_a_run_at_one_spacing_logs_no_stage(log: list[str]) -> None:
-    optimize_chains(on_two_layers(*BOWED), PARAMS, replace(COARSE, coarse_spacings=()))
+    optimize_chains(
+        on_two_layers(*BOWED), PARAMS, replace(COARSE, coarse_spacings=()), pair_gaps={}
+    )
 
     assert stage_lines(log) == []
 
@@ -650,7 +652,7 @@ def test_a_capped_run_says_whether_it_stopped_before_the_final_spacing(
         log.clear()
         settings = replace(COARSE, coarse_spacings=COARSE_LEVELS, max_iterations=cap)
 
-        result = optimize_chains(on_two_layers(*BOWED), PARAMS, settings)
+        result = optimize_chains(on_two_layers(*BOWED), PARAMS, settings, pair_gaps={})
 
         if result.termination is not Termination.ITERATION_CAP:
             break
@@ -669,7 +671,7 @@ def test_a_stopped_run_starts_no_further_burst_and_says_where_it_stopped(
     def stopped_after(bursts: int) -> RunResult:
         clock.bursts = 0
         return optimize_chains(
-            chains, PARAMS, settings, stop=lambda: clock.bursts >= bursts
+            chains, PARAMS, settings, stop=lambda: clock.bursts >= bursts, pair_gaps={}
         )
 
     said: set[bool] = set()
@@ -692,7 +694,13 @@ def test_progress_at_one_spacing_is_at_its_only_level() -> None:
     records: list[Progress] = []
     settings = replace(COARSE, coarse_spacings=())
 
-    optimize_chains(on_two_layers(*BOWED), PARAMS, settings, on_progress=records.append)
+    optimize_chains(
+        on_two_layers(*BOWED),
+        PARAMS,
+        settings,
+        on_progress=records.append,
+        pair_gaps={},
+    )
 
     assert records
     assert {(r.level, r.levels) for r in records} == {(0, 1)}
@@ -707,7 +715,13 @@ def test_progress_starts_at_iteration_0_with_the_starting_length_and_energy(
     records: list[Progress] = []
     settings = replace(COARSE, coarse_spacings=COARSE_LEVELS)
 
-    optimize_chains(on_two_layers(*BOWED), PARAMS, settings, on_progress=records.append)
+    optimize_chains(
+        on_two_layers(*BOWED),
+        PARAMS,
+        settings,
+        on_progress=records.append,
+        pair_gaps={},
+    )
 
     start = next(LOGGED_LENGTH.search(line) for line in log if "set up in" in line)
     assert start is not None
@@ -724,7 +738,9 @@ def test_progress_starts_at_iteration_0_with_the_starting_length_and_energy(
 def test_progress_carries_every_problems_length_summed(log: list[str]) -> None:
     records: list[Progress] = []
 
-    optimize_chains(on_two_layers(*BOWED), PARAMS, COARSE, on_progress=records.append)
+    optimize_chains(
+        on_two_layers(*BOWED), PARAMS, COARSE, on_progress=records.append, pair_gaps={}
+    )
 
     logged = [LOGGED_LENGTH.search(line) for line in log if " Iteration " in line]
     assert [f"{r.length:.3f}" for r in records[1:]] == [m[1] for m in logged if m]
@@ -745,7 +761,9 @@ def test_a_problem_stopped_before_its_first_step_is_before_the_final_spacing(
     settings = replace(COARSE, coarse_spacings=COARSE_LEVELS[:1])
     clock = BurstClock(monkeypatch)
 
-    result = optimize_chains(chains, PARAMS, settings, stop=lambda: clock.bursts >= 1)
+    result = optimize_chains(
+        chains, PARAMS, settings, stop=lambda: clock.bursts >= 1, pair_gaps={}
+    )
 
     assert result.termination is Termination.STOPPED
     assert clock.bursts == 1
@@ -783,7 +801,9 @@ def test_a_time_limit_ends_each_coarse_level_and_the_run_only_at_the_final_one(
     )
     clock = BurstClock(monkeypatch)
 
-    result = optimize_chains(chain_on_front, PARAMS, settings, clock=clock)
+    result = optimize_chains(
+        chain_on_front, PARAMS, settings, clock=clock, pair_gaps={}
+    )
 
     assert result.termination is Termination.TIME_LIMIT
     assert not result.before_final_spacing
@@ -816,6 +836,7 @@ def test_progress_follows_the_levels_the_time_limit_hands_over(
         settings,
         clock=BurstClock(monkeypatch),
         on_progress=records.append,
+        pair_gaps={},
     )
 
     # The start, then one burst at each level, each ended by the limit.
@@ -830,7 +851,11 @@ def test_a_level_entered_as_the_time_limit_runs_out_still_runs_a_burst(
     settings = replace(COARSE, coarse_spacings=COARSE_LEVELS, time_limit=ONE_BURST)
 
     result = optimize_chains(
-        on_two_layers(*BOWED)[:1], PARAMS, settings, clock=BurstClock(monkeypatch)
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        settings,
+        clock=BurstClock(monkeypatch),
+        pair_gaps={},
     )
 
     assert not result.before_final_spacing
@@ -863,7 +888,13 @@ def test_a_stop_once_the_problem_is_built_ends_before_any_burst(
     monkeypatch.setattr(optimize_module, "run_burst", bursting)
 
     with pytest.raises(StoppedInSetupError):
-        optimize_chains(on_two_layers(*BOWED), PARAMS, COARSE, stop=lambda: bool(built))
+        optimize_chains(
+            on_two_layers(*BOWED),
+            PARAMS,
+            COARSE,
+            stop=lambda: bool(built),
+            pair_gaps={},
+        )
 
     assert len(built) == 1
 
@@ -908,7 +939,7 @@ def test_a_stop_during_a_burst_owed_past_the_limit_cuts_it(
     monkeypatch.setattr(optimize_module, "run_burst", recording)
 
     result = optimize_chains(
-        on_two_layers(*BOWED), PARAMS, settings, clock=clock, stop=stop
+        on_two_layers(*BOWED), PARAMS, settings, clock=clock, stop=stop, pair_gaps={}
     )
 
     assert result.termination is Termination.STOPPED
@@ -930,14 +961,16 @@ def test_a_level_settled_into_as_the_time_limit_runs_out_runs_before_the_next(
 ) -> None:
     chain_on_front = on_two_layers(*SLIGHT_BOW)[:1]
     settings = replace(COARSE, coarse_spacings=COARSE_LEVELS)
-    optimize_chains(chain_on_front, PARAMS, settings)
+    optimize_chains(chain_on_front, PARAMS, settings, pair_gaps={})
     coarsest = levels_of(log, "F.Cu").count(COARSE_LEVELS[0])
     assert coarsest > 1
     log.clear()
     # The limit runs out in the burst that settles the coarsest level.
     limited = replace(settings, time_limit=coarsest - ONE_BURST)
 
-    optimize_chains(chain_on_front, PARAMS, limited, clock=BurstClock(monkeypatch))
+    optimize_chains(
+        chain_on_front, PARAMS, limited, clock=BurstClock(monkeypatch), pair_gaps={}
+    )
 
     levels = levels_of(log, "F.Cu")
     assert levels[: coarsest + 1] == [*[COARSE_LEVELS[0]] * coarsest, COARSE_LEVELS[1]]
@@ -956,7 +989,11 @@ def test_a_time_limit_in_the_iteration_that_reaches_the_cap_hands_nothing_over(
     )
 
     result = optimize_chains(
-        on_two_layers(*BOWED)[:1], PARAMS, settings, clock=BurstClock(monkeypatch)
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        settings,
+        clock=BurstClock(monkeypatch),
+        pair_gaps={},
     )
 
     assert result.termination is Termination.ITERATION_CAP
@@ -977,6 +1014,7 @@ def test_a_stop_at_a_coarse_level_ends_the_run_there_within_the_time_limit(
         settings,
         clock=clock,
         stop=lambda: clock.bursts >= 1,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.STOPPED
@@ -1002,6 +1040,7 @@ def test_a_stop_after_the_time_limit_ended_a_level_ends_the_run(
         settings,
         clock=clock,
         stop=lambda: clock.bursts >= stopped_at,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.STOPPED
@@ -1020,7 +1059,9 @@ def test_a_time_limit_at_one_spacing_ends_the_run(
     settings = replace(COARSE, coarse_spacings=(), time_limit=two_bursts)
     clock = BurstClock(monkeypatch)
 
-    result = optimize_chains(on_two_layers(*BOWED)[:1], PARAMS, settings, clock=clock)
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1], PARAMS, settings, clock=clock, pair_gaps={}
+    )
 
     assert result.termination is Termination.TIME_LIMIT
     assert clock.bursts == 2

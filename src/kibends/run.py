@@ -367,6 +367,9 @@ class _Read:
     """The selected arcs, whose segments are among `selected`, as read."""
     scope: Scope
     clearances: Clearances
+    pair_gaps: Mapping[str, float]
+    """By net, the gap it keeps from the other net of its diff pair
+    (`BoardSnapshot.pair_gaps`)."""
 
 
 @dataclass(frozen=True)
@@ -658,6 +661,7 @@ def _read(
         selection.arcs,
         read_scope,
         clearances,
+        whole.pair_gaps,
     )
 
 
@@ -805,6 +809,7 @@ def _optimize(
             vias=_laid_out_vias(layout, built.via_inputs),
             hole_clearance=read.clearances.hole,
             hole_to_hole=read.clearances.hole_to_hole,
+            pair_gaps=read.pair_gaps,
             pairs=layout.sections,
             clock=monotonic,
             started=started,
@@ -860,7 +865,7 @@ def _simplify_and_report(
     via_reports = _via_reports(read.movable, run)
     tracks = _section_tracks(layout.sections, run.pairs)
     chains, final_tracks = _simplify(
-        optimized, tracks, via_reports, options, read.clearances
+        optimized, tracks, via_reports, options, read.clearances, read.pair_gaps
     )
     unsimplified = layout.whole_polylines(
         [c.polyline for c in run.chains], [(t.a, t.b) for t in tracks]
@@ -1194,6 +1199,7 @@ def _simplify(
     via_reports: Sequence[ViaReport],
     options: SmoothOptions,
     clearances: Clearances,
+    pair_gaps: Mapping[str, float],
 ) -> tuple[list[FloatArray], list[tuple[FloatArray, FloatArray]]]:
     """The optimizer's chains and each section's centreline simplified
     together, each against the others and the moved vias where they end
@@ -1221,6 +1227,7 @@ def _simplify(
             _laid_out_vias(layout, optimized.built.via_inputs),
             via_reports,
             clearances,
+            pair_gaps,
         ),
         replace(run, chains=tuple(results)),
         tolerance=options.chord_tolerance,
@@ -1246,12 +1253,19 @@ def _with_vias(
     via_inputs: Sequence[ViaInput],
     vias: Sequence[ViaReport],
     clearances: Clearances,
+    pair_gaps: Mapping[str, float],
 ) -> list[ChainInput]:
     """`inputs` with the movable vias where they end up added to the fields
     of the chains near them, as the optimizer adds them."""
     if not via_inputs:
         return list(inputs)
-    moving = MovingVias(inputs, via_inputs, clearances.hole, clearances.hole_to_hole)
+    moving = MovingVias(
+        inputs,
+        via_inputs,
+        clearances.hole,
+        clearances.hole_to_hole,
+        pair_gaps=pair_gaps,
+    )
     positions = [np.array(r.end, dtype=float) for r in vias]
     out: list[ChainInput] = []
     for i, given in enumerate(inputs):
@@ -1418,6 +1432,7 @@ def _draw(
                         optimized.built.via_inputs,
                         outcome.via_reports,
                         read.clearances,
+                        read.pair_gaps,
                     ),
                     outcome.unsimplified,
                     outcome.simplified,

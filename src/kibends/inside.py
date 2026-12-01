@@ -17,7 +17,9 @@ a member's field holds none of its net's copper.
 
 That measure keeps more than the rules in places, so each place is judged
 again by the rules a user can see, as kibends reads them: the netclass
-clearances, the hole and edge clearances and hole-to-hole (`violations`).
+clearances, or a pair's diff-pair gap between its two nets
+(`snapshot.BoardSnapshot.pair_gaps`), the hole and edge clearances and
+hole-to-hole (`violations`).
 A member's place inside its static copper is judged against every
 obstacle it is inside, the board edge and each item not of its net, each
 by its own depth, and the worst is named. Copper inside only what the
@@ -241,11 +243,13 @@ def arc_chords(arcs: Iterable[Arc]) -> ArcChords:
 @dataclass(frozen=True)
 class Rules:
     """What a start is judged by beside the fields and the netclass
-    clearances: the hole clearance and hole-to-hole the run reads, and the
-    selected arcs' chords."""
+    clearances: the hole clearance and hole-to-hole the run reads, by net
+    the gap it keeps from the other net of its diff pair, and the selected
+    arcs' chords."""
 
     hole_clearance: float
     hole_to_hole: float
+    pair_gaps: Mapping[str, float]
     chords: ArcChords = NO_CHORDS
 
 
@@ -461,7 +465,11 @@ def _via_and_member(
     worst: tuple[float, float, ChainCentreline] | None = None
     for track in _tracks(member):
         keep = via_chain_inflation(
-            via.via, track, clearance_of, hole_clearance=rules.hole_clearance
+            via.via,
+            track,
+            clearance_of,
+            hole_clearance=rules.hole_clearance,
+            pair_gaps=rules.pair_gaps,
         )
         if keep is None:
             continue
@@ -496,6 +504,7 @@ def _two_vias(
         clearance_of,
         hole_clearance=rules.hole_clearance,
         hole_to_hole=rules.hole_to_hole,
+        pair_gaps=rules.pair_gaps,
     )
     if keep is None:
         return None
@@ -536,6 +545,7 @@ def _via_and_stops(
             clearance_of,
             hole_clearance=rules.hole_clearance,
             hole_to_hole=rules.hole_to_hole,
+            pair_gaps=rules.pair_gaps,
         )
         if keep is None:
             continue

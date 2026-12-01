@@ -501,6 +501,8 @@ impl ViaPairs {
     /// `clearance`, as its static field would count it: with its zones on
     /// the layers `other` spans. Paired vias share a layer, where vias of
     /// other nets keep their copper clearance; None if they share none.
+    /// A via pairs only with a ground via or as one, never with the other
+    /// net of its diff pair, so no pair gap applies.
     pub fn kept(&self, k: usize, other: &Via, clearance: f64) -> Option<f64> {
         let given = &self.vias[k];
         via_via_inflation(
@@ -511,6 +513,7 @@ impl ViaPairs {
             self.holes,
             &given.zones,
             &[],
+            None,
         )
     }
 
@@ -552,6 +555,7 @@ impl ViaPairs {
             self.holes,
             &given.zones,
             &[],
+            None,
         )
         .unwrap_or(f64::NAN)
     }

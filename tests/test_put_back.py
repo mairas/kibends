@@ -28,7 +28,7 @@ def problem(
     chains: Sequence[ChainInput], vias: Sequence[ViaInput] = ()
 ) -> optimize_module._Problem:
     """The one problem of `chains` and `vias`."""
-    moving = MovingVias(chains, vias, HOLE_CLEARANCE, HOLE_TO_HOLE)
+    moving = MovingVias(chains, vias, HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps={})
     placed = optimize_module._problem_of(chains, [], moving, scenarios.PARAMS, COARSE)
     return placed
 

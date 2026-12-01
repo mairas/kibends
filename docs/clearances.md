@@ -7,6 +7,9 @@ KiCad's DRC, which you should run after every run.
 
 - The netclass clearances, including pad and footprint clearance
   overrides.
+- Between the two nets of a differential pair, the netclass's diff-pair
+  gap where it is narrower than the clearance, as KiCad's DRC does (see
+  [Differential pairs](differential-pairs.md#clearance-between-the-two-tracks)).
 - The minimum copper to edge clearance, minimum hole clearance and minimum
   hole to hole from the project's Board Setup.
 - Rule areas that keep out tracks or vias. Moving vias stay out of them

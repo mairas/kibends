@@ -47,7 +47,11 @@ def test_the_listed_energy_is_the_searched_one(
     blocks = [pair_block(pair, DEFAULT_SETTINGS.spacing) for pair in pairs]
     everything = [*chains, *(block.chain for block in blocks)]
     vias = MovingVias(
-        everything, list(getattr(scenario, "vias", ())), HOLE_CLEARANCE, HOLE_TO_HOLE
+        everything,
+        list(getattr(scenario, "vias", ())),
+        HOLE_CLEARANCE,
+        HOLE_TO_HOLE,
+        pair_gaps={},
     )
     placed = optimize_module._problem_of(  # pyright: ignore[reportPrivateUsage]
         chains, blocks, vias, params, DEFAULT_SETTINGS

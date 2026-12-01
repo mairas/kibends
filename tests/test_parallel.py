@@ -101,6 +101,7 @@ def run(s: Scenario) -> RunResult:
         SHORT,
         vias=s.vias if isinstance(s, ViasScenario) else (),
         pairs=s.pairs if isinstance(s, PairsScenario) else (),
+        pair_gaps={},
     )
 
 
