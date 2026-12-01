@@ -7213,23 +7213,19 @@ class TestPads:
         assert {joined.coords[0], joined.coords[-1]} == {pad, (3, 3)}
         assert joined.length < math.dist(pad, (edge, 0)) + math.dist((edge, 0), (3, 3))
 
-    def test_a_route_passing_over_a_pad_reaches_its_anchor_by_a_stub(
-        self, connect: Connector
+    @pytest.mark.parametrize("kind", ["pad", "via"])
+    def test_a_route_passing_over_an_anchor_straightens_onto_it(
+        self, connect: Connector, kind: str
     ) -> None:
-        # The corner lies in the pad, off its anchor; the route keeps a
-        # track to the anchor and stays one piece of copper.
+        # The corner lies in the pad or the via, off its anchor; the route
+        # reaches the anchor by a stub, whose end there holds neither track,
+        # so the route straightens as far as staying on the anchor allows.
         anchor = (5.0, 0.9)
         route = [
             kipy_track("a", "SIG", (0, 0), (5, 1), width=WIDTH),
             kipy_track("b", "SIG", (5, 1), (10, 0), width=WIDTH),
         ]
-        board = connect.to(
-            CommitBoard(
-                selection=list(route),
-                tracks=list(route),
-                pads=[kipy_pad("p", "SIG", *anchor)],
-            )
-        )
+        board = connect.to(anchored_board(route, kind, anchor))
 
         run()
 
@@ -7239,6 +7235,8 @@ class TestPads:
         copper = unary_union([segment(t) for t in created])
         assert isinstance(copper.buffer(NM_ROUNDING), shapely.Polygon)
         assert all(copper.distance(Point(p)) <= NM_ROUNDING for p in ((0, 0), (10, 0)))
+        shortest = math.dist((0, 0), anchor) + math.dist(anchor, (10, 0))
+        assert sum(segment(t).length for t in created) <= shortest + REPORTED
 
     def test_a_track_ending_in_its_pad_in_line_with_the_anchor_commits_nothing(
         self, connect: Connector

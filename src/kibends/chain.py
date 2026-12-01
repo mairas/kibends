@@ -58,7 +58,10 @@ into chains that end there, pinned. Neither its copper nor the chain ends
 it carries (`Cuts.carried`) pin, so that they do not tether the chains it
 carries. A pad or a via that stays pins a vertex on its anchor, and holds
 no chain whose selected copper, stubs included, reaches its anchor
-otherwise: they are connected to it through that copper. A chain end off
+otherwise: they are connected to it through that copper. A chain end on
+an anchor whose copper reaches the pad's or the via's, a stub's end
+included, is part of that copper: it holds no chain of the selected copper
+it ends, and pins any other where it touches (`_CopperIndex`). A chain end off
 the anchor inside a via's ring or a pad whose anchor its own selected
 copper reaches, and whose copper nothing else but pads and vias reaches,
 is loose, like a junction's end (`_inside_reached_copper`,
@@ -154,7 +157,9 @@ class AnchoredCopper:
     of the footprint or the via carries only the track ends there. A chain
     whose selected copper reaches the anchor through other selected tracks,
     a stub included (`split_chains`), is connected to it through them, so
-    it does not hold the chain. Any other chain it touches it pins where it
+    it does not hold the chain, nor does a chain end of that selected
+    copper on the anchor, which is part of the item where its copper
+    reaches the item's. Any other chain it touches it pins where it
     touches, as other copper does. `anchor` is converted from integer
     nanometres as the chain's vertices are, so float equality is nanometre
     equality."""
@@ -723,8 +728,10 @@ def split_chains(
     be given, since they reflow after the edit and never pin. A via joining
     chains on two layers pins both, and a net's chain on one layer pins
     another where its end's copper reaches the other's, unless a via of
-    `cuts` carries that end or the end is loose inside a via's ring or a
-    pad (`_inside_reached_copper`). Where they overlap or
+    `cuts` carries that end, the end is loose inside a via's ring or a
+    pad (`_inside_reached_copper`), or the end lies on the anchor of a
+    target whose copper it reaches and the other's selected copper joins
+    it to that anchor (`_CopperIndex`). Where they overlap or
     cross away from their ends, nothing pins either: copper of one net does
     not interact, and the run may move them apart. `cuts(layer, net)` gives
     the vias that may move or that move (`Cuts`): the pieces are also split
@@ -848,15 +855,23 @@ def split_chains(
                 width / NM_PER_MM / 2,
             )
         }
+        piece_part = [part_of.get(min(piece), NO_PIECE) for _, piece, _ in pieces]
         ends = [
-            (k, SameNetTrack(Point(_mm(p)), width / NM_PER_MM))
+            (
+                k,
+                SameNetTrack(Point(_mm(p)), width / NM_PER_MM),
+                piece_part[k]
+                if p in targets and targets[p].joined(half_widths[p])
+                else None,
+            )
             for k, (width, adjacency, _) in enumerate(pieces)
             for p, at in adjacency.items()
             if len(at) == 1 and not cut.carried(_mm(p)) and p not in loose_inside
         ]
         copper = _CopperIndex(
-            [*fixed, *(t for _, t in ends)],
-            [*(NO_PIECE for _ in fixed), *(k for k, _ in ends)],
+            [*fixed, *(t for _, t, _ in ends)],
+            [*(NO_PIECE for _ in fixed), *(k for k, _, _ in ends)],
+            [*(None for _ in fixed), *(part for _, _, part in ends)],
         )
         net_chains = [
             _held(chain) if all(s.held for s in _edges_of(adjacency)) else chain
@@ -876,6 +891,7 @@ def split_chains(
                     moved_from=moved_from,
                     left_out=left_out,
                     part=piece_parts[k],
+                    part_id=piece_part[k],
                     loose_inside=loose_inside,
                     half_widths=half_widths,
                 )
@@ -987,27 +1003,38 @@ class _CopperIndex:
 
     `pieces[i]` names the selected piece that `items[i]` belongs to, or is
     `NO_PIECE`, so that a piece's search can skip its own tracks.
+    `anchored[i]` names the part of the selected copper that `items[i]`, a
+    chain end on an anchor whose copper it joins, is part of the anchored
+    copper for, or is None: like the pad or the via there
+    (`_anchored_holds`), it holds no piece of that part.
     """
 
-    def __init__(self, items: Sequence[SameNetCopper], pieces: Sequence[int]) -> None:
+    def __init__(
+        self,
+        items: Sequence[SameNetCopper],
+        pieces: Sequence[int],
+        anchored: Sequence[int | None],
+    ) -> None:
         self._items = items
         self._pieces = pieces
+        self._anchored = anchored
         self._tree = shapely.STRtree([_outline(i) for i in items])
         self._track_reach = max(
             (i.width / 2 for i in items if isinstance(i, SameNetTrack)), default=0.0
         )
 
     def near(
-        self, line: BaseGeometry, half_width: float, piece: int
+        self, line: BaseGeometry, half_width: float, piece: int, part: int
     ) -> list[tuple[SameNetCopper, bool]]:
-        """Every item but `piece`'s own that can touch `line`, in the order
-        given, each with whether it is a selected track."""
+        """Every item but `piece`'s own and those anchored for `part` that
+        can touch `line`, in the order given, each with whether it is a
+        selected track."""
         reach = half_width + self._track_reach + CANDIDATE_MARGIN_MM
         indices = self._tree.query(line, predicate="dwithin", distance=reach)
         return [
             (self._items[i], self._pieces[i] != NO_PIECE)
             for i in sorted(map(int, indices))
-            if self._pieces[i] != piece
+            if self._pieces[i] != piece and self._anchored[i] != part
         ]
 
 
@@ -1026,6 +1053,7 @@ def _chain(
     moved_from: Mapping[Point2, Sequence[Point2]],
     left_out: Callable[[str], None],
     part: Collection[NmPoint],
+    part_id: int,
     loose_inside: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
 ) -> Chain | None:
@@ -1034,7 +1062,9 @@ def _chain(
     end. `part` is every point of the selected copper of its net and layer
     connected to it, stubs included, which a pad or a via there holds
     through it (`AnchoredCopper`) where the selected copper on its anchor,
-    of the half widths `half_widths`, nm, by point, reaches it. An end
+    of the half widths `half_widths`, nm, by point, reaches it; nor does a
+    chain end of the part on that anchor (`_CopperIndex`), the part
+    `part_id` names. An end
     among `loose_inside` is loose, as a junction's is
     (`_inside_reached_copper`)."""
     ids = ", ".join(segment_ids)
@@ -1059,7 +1089,7 @@ def _chain(
         [LineString(walked), *(_reached_from(p, o) for p, o in loose.items())]
     )
     near, anchors = _anchored_holds(
-        copper.near(reached, half_width, piece), walked, part, half_widths
+        copper.near(reached, half_width, piece, part_id), walked, part, half_widths
     )
     points, pinned = _pin_touches(walked, near, half_width, loose, closed=closed)
     pinned = [pin or p in anchors for p, pin in zip(points, pinned, strict=True)]
