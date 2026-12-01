@@ -1,9 +1,12 @@
 """Decide which selected vias may move with the chains they join.
 
-Each chain end belongs to at most one selected via: the nearest of its net
-that reaches its layer and whose copper the end's overlaps, the smaller id
-among equally near ones (`end_owner`, `owned_ends`). Locked vias and those
-of a diff pair own ends too. A via that moves carries the ends it owns;
+Each chain end belongs to at most one selected via: one of its net that
+reaches its layer and on whose centre the end lies, the smaller id among
+vias stacked there (`end_owner`, `owned_ends`). Selected copper that
+overlaps a via's ring off its centre reaches the centre through a stub
+(`chain.split_chains`), so every connection between a selected track and a
+via is an end on its centre. Locked vias and those of a diff pair own ends
+too. A via that moves carries the ends it owns;
 one that stays pins them, and they pin other chains as copper standing
 still does (`chain_cuts`); no other via carries them.
 
@@ -15,14 +18,19 @@ spans is joined to it, it keeps every layer a selected track touches it
 on, and either it owns an end or a zone of its net reaches it. Joined
 copper is a selected via, or a track of a chain, that the graph of the
 chains and the selected vias connects to it, an edge joining each chain to
-the owner of each of its ends (`_Joins`): each edge is a connection the
-run keeps whatever moves, since a via that moves carries the ends it owns
-and one that stays pins them. Unselected and locked tracks, pads, copper
-shapes and unselected vias are never joined. It keeps a layer when it owns
-an end of a chain on it or a zone of its net reaches it there; else it
-could slide off a track that passes it and be left joining one layer.
+the owner of each of its ends and to each chain of its layer and net that
+shares an end with it (`_Joins`): each edge is a connection the run keeps
+whatever moves, since a via that moves carries the ends it owns and one
+that stays pins them, and ends that meet stay one point. Unselected and
+locked tracks, pads, copper shapes and unselected vias are never joined.
+It keeps a layer when it owns an end of a chain on it or a zone of its
+net reaches it there; else it
+could slide off a track that touches it and be left joining one layer.
+Only a track that gets no stub, a selected group's, can touch it so.
 Vias of one net set close together, which touch each other and the tracks
-ending at their neighbours, move so, each on its own. One end is enough:
+ending at their neighbours, move so, each on its own; a track ending at
+one whose copper reaches a neighbour's ring reaches its centre through a
+stub. One end is enough:
 a pad's fan-out via moves along its track toward the pad. One with no end
 is a stitching via, which carries no chain and moves only where other
 copper crowds it.
@@ -32,9 +40,8 @@ it (`owned_ends`, `snapshot.Via.reaches`). A chain that runs through a
 via that may move, with a vertex on its centre, is cut there into two
 chains that end at it (`chain_cuts`), which it then owns; a selected
 track whose centreline passes its centre has a vertex there
-(`chain.split_chains`). One that passes it with no vertex there is a
-track touching it, which holds it unless it is joined to it and the via
-keeps its layer. A via that moves stays inside the zones of its net whose
+(`chain.split_chains`), and one whose copper passes it off its centre a
+stub to the centre. A via that moves stays inside the zones of its net whose
 region reaches its ring, taken together on each layer where one does
 (`zone_unions`): its centre stays inside the region of one of them by that
 zone's margin (`ViaZone.margin`), or inside the union of their regions by
@@ -48,8 +55,8 @@ starting inside the clearances it keeps; it refuses only a start inside
 the netclass, hole and edge rules (`inside`). Every other selected via
 stays fixed,
 with a debug line naming the reason, and holds the chains it touches like
-an unselected via: a chain vertex on its centre stays there, and a chain
-with none there keeps a vertex inside it.
+an unselected via: a chain vertex on its centre stays there
+(`chain.ViaCopper`).
 
 Every via is a ground via, on one of the run's ground nets, or a regular
 one, on any other net (`ViaInput.ground`, `StaticVia`). One rule,
@@ -121,8 +128,7 @@ class ViaInput:
 
     via: Via
     ends: tuple[ChainEnd, ...]
-    """The chain ends that move with it, each keeping its offset from the
-    via's centre."""
+    """The chain ends that move with it, each on its centre."""
     field: ObstacleField
     """Obstacles for the via over every layer it spans, as
     `obstacles.split_via_obstacles` gives them: without the selected chains and the
@@ -323,7 +329,9 @@ def carried_copper(
 ) -> dict[str, tuple[Disc, ...]]:
     """By the id of each of `vias`, the copper of the chain ends it owns
     among them (`owned_ends`), which it would carry, for
-    `BoardSnapshot.read` to find what touches it."""
+    `BoardSnapshot.read` to find what touches it: each a disc of the
+    chain's half width on its centre, which a wide track's end makes larger
+    than its ring."""
     return {
         via_id: tuple(
             Disc(chain.points[-1 if end.last else 0], chain.width / 2)

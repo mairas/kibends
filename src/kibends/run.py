@@ -8,7 +8,8 @@ leave out from the project file (`rules.read_clearances`), reads the
 selection, or the whole board as `SmoothOptions.scope` asks (`ScopeOption`;
 what it read is called the selection below), and the board once, extracts
 the chains, their tracks split at the centres of the board's vias on
-their centrelines (`chain.split_chains`) and cut at every selected via
+their centrelines and joined by stubs to those whose rings they overlap
+off the centre (`chain.split_chains`), and cut at every selected via
 that may move, and, if any of them stays fixed, extracts them
 again with the chains through that via whole and its copper pinning. A
 diff pair's vias never move (`vias.may_move`), so no moving via carries a
@@ -26,9 +27,12 @@ run would leave bent too tightly is held as drawn, and the optimizer goes on
 in the same run (`optimize.optimize_chains`). A chain whose result equals
 its selected tracks, and that shares no split track with a changed chain, is
 left out of the commit; nothing is committed when every chain is unchanged
-and no via moved. A selected arc thus stays an arc only in a chain left
-exactly as drawn; simplification merges its pieces and the optimizer
-shortens it, so it is nearly always replaced.
+and no via moved. A stub is new copper that hangs off a selected track and
+shares its id, so it is committed with that track's chains. A chain the
+optimizer shrank under the junction tolerance from a loose end merges into
+its pinned end (`commit.collapsed_merged`). A selected arc thus stays an
+arc only in a chain left exactly as drawn; simplification merges its
+pieces and the optimizer shortens it, so it is nearly always replaced.
 
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
@@ -954,9 +958,10 @@ def _extract_chains(
 ) -> list[Chain]:
     """The chains of the selection split into `kept` and `locked`, held by
     the same-net copper of their layers but the vias `moving`: pinned where
-    it touches them, or, for pads and vias, kept by a vertex inside. Its
-    tracks are split at the centres of the `board_vias` on their
-    centrelines (`chain.split_chains`). The vias `moving` cut the chains
+    it touches them, kept by a vertex inside a pad, or, for a via, pinned
+    on its centre. Its tracks are split at the centres of the `board_vias`
+    on their centrelines, and get stubs to those whose rings their copper
+    overlaps off the centre (`chain.split_chains`). The vias `moving` cut the chains
     through their centres instead, and carry the ends they own among the
     `selected` ones. Each piece that forms no chain is said to `left_out`."""
     ids = {v.id for v in moving}

@@ -32,35 +32,59 @@ Selected pads and other items are ignored.
   pattern, stay as drawn, as do those of groups inside it. The tracks that
   touch the group end there.
 - The two ends of each chain stay where they are, unless they end at a via
-  that moves, or slide inside a pad or via (below).
+  that moves, slide inside a pad, or lie inside a via the chain reaches
+  the centre of (below).
 - Every point where other copper of the chain's net touches it stays where
   it is: an unselected track, a copper shape, or the end of another
   selected chain.
 
 ## Pads and vias a chain touches
 
-A chain keeps touching every pad and via of its net that it touched, but
-it need not touch it in the same place:
+A chain keeps touching every pad it touched, but it need not touch it in
+the same place:
 
-- An end inside a pad or a via that does not move may slide anywhere
-  inside it, a few micrometres within its outline.
+- An end inside a pad may slide anywhere inside it, a few micrometres
+  within its outline.
 - A chain that runs across a pad partway along keeps one corner inside the
   pad, free to slide there in the same way. The rest of the chain is free,
   including what ran inside the pad before.
-- A point exactly on a pad's anchor or a via's centre stays there. KiCad
-  drags only the track ends there along when you later move the footprint
-  or via, so moving them would leave the tracks behind.
+- A point exactly on a pad's anchor stays there. KiCad drags only the
+  track ends there along when you later move the footprint, so moving
+  them would leave the tracks behind.
+
+Vias are joined at their centre instead, where KiCad's drag of the via
+carries the track ends:
+
+- A point exactly on a via's centre stays there, or moves with the via.
 - A track whose centreline runs exactly through a via's centre gets such a
   point there. KiCad leaves a via that you drag onto a track on the
   track's centreline without splitting the track; kibends splits it there
-  into two tracks that end at the via. The track is replaced by the two
-  only when the run changes its chain.
+  into two tracks that end at the via.
+- Selected tracks whose copper overlaps a via's ring away from its centre
+  get a stub: a new straight track from the point of their centreline
+  nearest the centre to the centre, as wide as the copper there allows, so
+  that no copper changes. Where the tracks pass the via, they are split
+  there, and the three meet as a T that moves freely. This holds for every
+  via the tracks touch, selected or not, moving or staying. A stub can be
+  as thin as the overlap it replaces; KiCad's DRC reports one under the
+  board's minimum width.
+- An end inside a via's ring whose route already reaches the via's centre,
+  and that no other copper touches, is free: the via joins everything that
+  end touched. A dead end there shrinks into the via, and its track is
+  deleted.
+- A stub whose T the run draws into the via's centre merges away, and the
+  tracks that met it there end on the centre.
+
+A split track, a stub and the track it hangs off are replaced only when
+the run changes one of their chains. A run that changes nothing commits
+nothing, stubs included. Tracks of a selected group get no stub.
 
 KiCad connects a track to a pad or via wherever their copper overlaps, so
-these rules keep every connection. A via that moves may leave a chain none
-of whose ends it carries, and a chain end that a moving via carries may leave
-another via it touched, but only where the selection joins the two through
-other chains and vias, which keep the connection (see [Vias](#vias)).
+these rules keep every connection. After a run that changes a chain,
+every connection of its tracks to a via is a track end on the via's
+centre. Copper that a
+chain slides over during the run, but did not touch before it, is not
+joined to it: the next run finds that overlap and joins it.
 
 ## Junctions and T-ends
 
@@ -99,7 +123,7 @@ its tracks are deleted, or to a line when it is held at two.
 ## Vias
 
 An unselected via stays where it is and holds the chain ends on its
-layers.
+centre.
 
 Select a via together with its tracks to let it move with them. A selected
 via moves when all of these hold:
@@ -117,13 +141,14 @@ via moves when all of these hold:
   the connection it has now;
 - it carries a chain end, or a zone of its net reaches it.
 
-A chain end that overlaps several selected vias of its net belongs to the
-nearest of them: that via carries it when it moves and holds it when it
-stays. The selection joins two selected vias when selected chains lead
-from one to the other through selected vias, each chain with one end
-belonging to the via before it and the other to the via after it. It
-joins a selected track to a via when one of the chains the track is part
-of has an end belonging to that via or to a via joined to it. These
+A chain end on a selected via's centre belongs to that via, which carries
+it when it moves and holds it when it stays; of vias stacked on one
+centre, the one with the smaller id. The selection joins two selected
+vias when selected chains lead from one to the other through selected
+vias and junctions, each chain with one end belonging to the via before
+it, or meeting the chain before it, and the other to the via after it.
+It joins a selected track to a via when one of the chains the track is
+part of is joined to it so. These
 connections hold whichever of the vias move, so moving a via loses
 nothing joined to it. Unselected and locked tracks, pads, copper shapes
 and unselected vias are never joined.
@@ -137,16 +162,18 @@ does not check via-in-pad.
 Where two selected tracks meet at the centre of a moving via, the chain is
 cut there into two chains that end at the via, and both move with it. So
 is a selected track whose centreline runs through the via's centre, as
-after you drag the via onto it (see above). A selected track that passes
-over a via without a corner at its centre holds the via where it is
-unless the selection joins the two, and a chain on the track's layer ends
-at the via or a zone of its net reaches the via on that layer. Otherwise
-the via could slide off the track and be left connecting a single layer.
+after you drag the via onto it, and a stub from a track that passes the
+via (see above). A selected track that touches a via with no chain end on
+its centre on the track's layer, which only a group's track can, holds the
+via where it is unless a zone of its net reaches the via on that layer.
+Otherwise the via could slide off the track and be left connecting a
+single layer.
 
 Vias of one net set close together, such as a few vias where a wide track
 changes layers, may touch each other and the tracks ending at their
-neighbours. When selected tracks run from via to via, the selection joins
-them, and each moves on its own. They may draw closer together, down to
+neighbours. A selected track whose copper reaches a neighbour's ring gets a
+stub to its centre, as above. When selected tracks run from via to via,
+the selection joins them, and each moves on its own. They may draw closer together, down to
 the hole-to-hole clearance.
 
 Through, blind, buried and micro vias move alike, each on the layers it
@@ -167,8 +194,8 @@ A selected via that does not move stays because:
   unselected via, or a selected track or via that the selection does not
   join to it;
 - a selected track touches it on a layer where no selected chain ends at
-  it and no zone of its net reaches it, such as a track passing over it
-  without a corner at its centre;
+  it and no zone of its net reaches it, such as a group's track passing
+  over it;
 - it sits at the edge of a zone of its net, so moving it might lose the
   connection it has now;
 - no selected track ends at it and no zone of its net reaches it.

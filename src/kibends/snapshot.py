@@ -217,7 +217,7 @@ the board's "maximum allowed deviation", at its default. The API does not
 expose the board's setting."""
 
 CONTACT_MARGIN = KICAD_MAX_ERROR + 1 / NM_PER_MM
-"""How far, in mm, a vertex that keeps a pad or via (`Contact`) stays inside
+"""How far, in mm, a vertex that keeps a pad (`Contact`) stays inside
 its outline: the pad shape KiCad hands out approximates its rounded edges
 within KICAD_MAX_ERROR, and the commit rounds the vertex to the nanometre."""
 

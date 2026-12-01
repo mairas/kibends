@@ -6,7 +6,7 @@
 //! (`Field::segments_clear`). Merging runs from the polyline's first
 //! vertex: each chord grows while every vertex it merges lies within its
 //! own tolerance of it and the chord stays clear, and stops at a fixed
-//! vertex (`kept_vertices`). A vertex that keeps a pad or via is fixed, so
+//! vertex (`kept_vertices`). A vertex that keeps a pad is fixed, so
 //! merging keeps it where the optimizer left it, inside its region.
 //!
 //! `simplify_chains` simplifies a run's members in turn, each against its

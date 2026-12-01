@@ -2,10 +2,11 @@
 
 A chain is one connected piece of one layer, net and width
 (`split_chains`). Same-net copper holds it where it touches: unselected
-tracks and copper shapes pin it, and a pad or a via that stays is a region
-it keeps a vertex inside (`Contact`), an end sliding within it where it may
-(`_slides`), unless a vertex of the chain lies on its anchor, which pins
-that vertex there. Where three or more selected tracks of one net end, or
+tracks and copper shapes pin it, and a pad is a region it keeps a vertex
+inside (`Contact`), an end sliding within it where it may (`_slides`),
+unless a vertex of the chain lies on its anchor, which pins that vertex
+there. A via that stays pins only a vertex on its centre (`ViaCopper`).
+Where three or more selected tracks of one net end, or
 tracks of more than one width (`_width_change`), the selection splits into
 chains that end there, loose unless copper pins them; an end that reaches
 into another selected track may join it there (`_join_mid_track_ends`,
@@ -13,7 +14,7 @@ into another selected track may join it there (`_join_mid_track_ends`,
 
 A closed loop is cut where its net touches it, into a chain whose two ends
 share the cut: at the junction it hangs off, else at a point other copper
-pins, else at the vertex that keeps a pad or via it passes, else at its
+pins, else at the vertex that keeps a pad it passes, else at its
 first vertex, either of which is then pinned (`_cut_loop`). Zero-length
 tracks that touch no selected track of their width form no chain; the run
 leaves them on the board as unselected copper. A track shorter than
@@ -31,21 +32,31 @@ end stubs on the track or check the ratsnest.
 A route through a via is one chain per layer. A selected track whose
 centreline passes the centre of a via of its net, as KiCad leaves a via
 dragged onto it, is split there into tracks that end on the centre
-(`_via_cuts`), so that its chain has a vertex there. Those centres and
-the points where stubs join a track are both found on the tracks as
-drawn, and each track is split once at all of them; a stub that would
-join a track within `JUNCTION_TOLERANCE_NM` of a via's centre on it joins
-on the centre. A selected via that may move cuts the chains with a vertex
-on its centre into chains that end there, pinned. Neither its copper nor
-the chain ends it carries (`Cuts.carried`)
-pin, so that they do not tether the chains it carries; an end within its
-reach that a via standing still owns pins as other copper does. `vias`
-decides which ends each via owns and which vias move, and `run` extracts
-the chains again with the fixed ones whole and their copper pinning. A
-chain that passes a via with no vertex on its centre is not cut there. It
-holds the via fixed unless other chains and selected vias join it to the
-via and the via keeps a connection on its layer (`vias`); a via that
-moves then neither holds nor carries it.
+(`_via_cuts`), so that its chain has a vertex there. Selected copper that
+overlaps a via's ring off its centre reaches the centre through a stub
+(`_stubs`): a straight track from the point of the copper nearest the
+centre, as wide as the copper there allows (`stub_width`), so that the
+copper does not change. A stub foot inside a track splits it, and becomes
+a junction. Via centres, stub feet and the points where stubs of the
+selection join a track are all found on the tracks as drawn, and each
+track is split once at all of them; a point within
+`JUNCTION_TOLERANCE_NM` of an earlier one on the same track is that one.
+Every connection between a selected track and a via so becomes a chain end
+on the via's centre, which KiCad's drag of the via carries.
+
+A selected via that may move cuts the chains with a vertex on its centre
+into chains that end there, pinned. Neither its copper nor the chain ends
+it carries (`Cuts.carried`) pin, so that they do not tether the chains it
+carries. A via that stays pins a vertex on its centre, and holds no chain
+whose selected copper, stubs included, reaches its centre otherwise: they
+are connected to it through that copper. A chain end off the centre inside
+the ring of a via whose centre its own selected copper reaches, and whose
+copper nothing else but the via reaches, is loose, like a junction's end
+(`_in_a_reached_ring`, `Chain.loose_in_ring`): it pins no other chain,
+and is pinned only by other copper, so that a dead end there shrinks into
+the via. `vias` decides which ends each via owns, those on its centre, and
+which vias move, and `run` extracts the chains again with the fixed ones
+whole.
 
 Units: segment endpoints and widths are integer nanometres, as KiCad stores
 them, so that endpoint matching and deduplication are exact. Same-net copper
@@ -541,19 +552,22 @@ def split_chains(
     the end moves there (`_join_mid_track_ends`). Each track is also split
     at the centre of each of `vias` of its net that reaches its layer and
     that its centreline passes within `via_tolerance`, mm, so that its
-    chain has a vertex there (`_via_cuts`). Both kinds of cut are measured
-    on the tracks as drawn and applied together, each track split once at
-    all of its cuts; a stub that would join a track within
-    `JUNCTION_TOLERANCE_NM` of a via's centre on it joins on the centre,
-    the one cut there. `same_net_copper(layer,
-    net)` returns the copper of `net` on `layer` that pins its chains: pad,
-    via and copper shape outlines (polygons) and unselected tracks, a track
-    touching a chain where its copper reaches the chain's copper, and pads
-    and vias given as `Contact`s holding it by one sliding vertex instead
-    (`_slides`); zones must not be given, since they reflow after the edit
-    and never pin. A via joining chains on two layers pins both, and a
-    net's chain on one layer pins another where its end's copper reaches the
-    other's, unless a via of `cuts` carries that end. Where they overlap or
+    chain has a vertex there (`_via_cuts`), and each connected piece of
+    the tracks that are not held gets a stub to the centre of each of
+    `vias` whose ring its copper overlaps off the centre (`_stubs`). The
+    via centres, the stub feet and the join points are measured on the
+    tracks as drawn and applied together, each track split once at all of
+    its cuts; a point within `JUNCTION_TOLERANCE_NM` of an earlier cut on
+    its track is that cut. `same_net_copper(layer, net)` returns the copper
+    of `net` on `layer` that pins its chains: copper shape outlines
+    (polygons) and unselected tracks, a track touching a chain where its
+    copper reaches the chain's copper, pads as `Contact`s holding it by one
+    sliding vertex instead (`_slides`), and vias that stay as `ViaCopper`;
+    zones must not be given, since they reflow after the edit and never
+    pin. A via joining chains on two layers pins both, and a net's chain on
+    one layer pins another where its end's copper reaches the other's,
+    unless a via of `cuts` carries that end or the end is loose inside a
+    via's ring (`_in_a_reached_ring`). Where they overlap or
     cross away from their ends, nothing pins either: copper of one net does
     not interact, and the run may move them apart. `cuts(layer, net)` gives
     the vias that may move or that move (`Cuts`): the pieces are also split

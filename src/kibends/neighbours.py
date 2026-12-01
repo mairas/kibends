@@ -30,7 +30,7 @@ class ChainInput:
     field: ObstacleField
     """Obstacles for its net and width, without any selected chain."""
     contacts: tuple[tuple[int, DistanceField], ...] = ()
-    """The vertices that keep a pad or via, by index, each with the outside
+    """The vertices that keep a pad, by index, each with the outside
     of the region it may lie in, held as the board edge is: positive inside.
     Such a vertex is free, but a stop keeps it inside and a burst never
     leaves it outside. A fixed vertex keeps its contact by staying."""
