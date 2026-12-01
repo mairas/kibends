@@ -92,6 +92,7 @@ from kibends.chain import (
     SameNetCopper,
     SameNetTrack,
     Segment,
+    ViaCopper,
 )
 from kibends.coords import UserFrame
 
@@ -216,7 +217,7 @@ the board's "maximum allowed deviation", at its default. The API does not
 expose the board's setting."""
 
 CONTACT_MARGIN = KICAD_MAX_ERROR + 1 / NM_PER_MM
-"""How far, in mm, a vertex that keeps a pad or via (`Contact`) stays inside
+"""How far, in mm, a vertex that keeps a pad (`Contact`) stays inside
 its outline: the pad shape KiCad hands out approximates its rounded edges
 within KICAD_MAX_ERROR, and the commit rounds the vertex to the nanometre."""
 
@@ -407,12 +408,14 @@ class LayerSnapshot:
         return self.clearances.get(net, self.default_clearance)
 
     def same_net_copper(self, net: str) -> list[SameNetCopper]:
-        """Pad and via outlines, as contacts, copper shape outlines and the
-        tracks of `net` on the layer, a zero-length one as its point.
+        """Pad outlines, as contacts, via copper, copper shape outlines and
+        the tracks of `net` on the layer, a zero-length one as its point.
 
-        This is what `chain.split_chains` pins the chains to, or, for the pads and
-        vias, keeps one vertex of the chain inside, unless a vertex lies on
-        the pad's position or the via's centre, which pins it there.
+        This is what `chain.split_chains` pins the chains to, or, for the
+        pads, keeps one vertex of the chain inside, unless a vertex lies on
+        the pad's position, which pins it there. A via pins a vertex on its
+        centre, and holds no chain its selected copper reaches the centre
+        through otherwise (`chain.ViaCopper`).
         """
         return [
             *(
@@ -421,11 +424,7 @@ class LayerSnapshot:
                 if p.net == net and p.shape is not None
             ),
             *(
-                Contact(
-                    Point(v.position).buffer(v.diameter / 2),
-                    CONTACT_MARGIN,
-                    v.position,
-                )
+                ViaCopper(Point(v.position).buffer(v.diameter / 2), v.position)
                 for v in self.vias
                 if v.net == net
             ),

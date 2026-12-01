@@ -51,7 +51,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 from kibends import snapshot as snapshot_module
-from kibends.chain import NM_PER_MM, Contact, SameNetTrack, Segment
+from kibends.chain import NM_PER_MM, Contact, SameNetTrack, Segment, ViaCopper
 from kibends.coords import UserFrame
 from kibends.snapshot import (
     CONTACT_MARGIN,
@@ -627,10 +627,10 @@ class TestSameNetCopper:
 
         pad, via, stub, shape = copper
         assert isinstance(pad, Contact) and pad.shape.contains(Point(0, 0))
-        assert isinstance(via, Contact)
+        assert isinstance(via, ViaCopper)
         assert via.shape.area == pytest.approx(math.pi * 0.3**2, rel=1e-2)
-        assert pad.margin == via.margin == CONTACT_MARGIN
-        assert (pad.anchor, via.anchor) == ((0, 0), (2, 0))
+        assert pad.margin == CONTACT_MARGIN
+        assert (pad.anchor, via.centre) == ((0, 0), (2, 0))
         assert isinstance(stub, SameNetTrack)
         assert stub.centreline.equals(LineString([(2, 0), (2, 3)]))
         assert stub.width == pytest.approx(0.3)

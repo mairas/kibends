@@ -1,7 +1,7 @@
 """The terms that keep a chain on its contacts (`neighbours.ChainInput.contacts`).
 
 The terms are Rust's (`kibends_core::contacts`): a vertex that keeps a
-pad or a via that stays is held inside its region by a stop that limits
+pad is held inside its region by a stop that limits
 without repelling (`contact_stops`), and after a burst the optimizer
 (`optimize`) moves back a vertex that newly ends outside (`contacts_left`).
 `no_contacts` is the per-vertex record (`results.ChainResult.contact_of`)

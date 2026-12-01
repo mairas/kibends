@@ -60,7 +60,7 @@
 //! already, as some that start inside something can be, moves the whole
 //! burst back.
 //!
-//! A vertex that keeps a pad or a via that stays is free: it has a stop,
+//! A vertex that keeps a pad is free: it has a stop,
 //! the clearance hinge at its distance to the region's edge
 //! (`contacts::contact_stops`), which limits without repelling, and the
 //! check moves it back if it newly ends outside (`contacts::contacts_left`).

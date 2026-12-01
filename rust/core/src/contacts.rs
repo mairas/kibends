@@ -1,6 +1,6 @@
 //! The terms that keep a chain on its contacts.
 //!
-//! A vertex that keeps a pad or a via that stays is free, held inside the
+//! A vertex that keeps a pad is free, held inside the
 //! region where it keeps contact by a stop, the clearance hinge at its
 //! distance to the region's edge, which limits without repelling
 //! (`contact_stops`). After a burst, the optimizer moves back a vertex that

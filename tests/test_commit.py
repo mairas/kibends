@@ -606,3 +606,39 @@ class TestSelection:
             run_commit(board, chain, selected)
 
         assert board.selection == before
+
+
+def chain_of(points: list[tuple[float, float]], pinned: tuple[bool, ...]) -> Chain:
+    return Chain(tuple(points), pinned, 0.25, "F.Cu", "SIG", ("t",))
+
+
+class TestCollapsedMerged:
+    """A chain the run left under the junction tolerance, pinned at one end,
+    merges its loose end into the pinned one."""
+
+    def test_a_stub_drawn_nearly_into_its_via_merges_onto_the_centre(self) -> None:
+        # The stub's junction ended 1 nm from the via's centre; the rail
+        # piece that met it there now ends on the centre.
+        stub = chain_of([(4.0, 4.0), (4.2, 4.0)], (True, False))
+        rail = chain_of([(4.0, 4.000001), (8.0, 4.0)], (False, True))
+        polylines = [np.array([[4.0, 4.0], [4.0, 4.000001]]), np.array(rail.points)]
+
+        merged = commit.collapsed_merged([(stub, polylines[0]), (rail, polylines[1])])
+
+        assert [p.tolist() for _, p in merged] == [
+            [[4.0, 4.0]],
+            [[4.0, 4.0], [8.0, 4.0]],
+        ]
+
+    @pytest.mark.parametrize(
+        "pinned", [(True, True), (False, False)], ids=["both-pinned", "both-loose"]
+    )
+    def test_a_short_chain_without_one_loose_end_stays(
+        self, pinned: tuple[bool, bool]
+    ) -> None:
+        short = chain_of([(4.0, 4.0), (4.0, 4.000001)], pinned)
+        polyline = np.array(short.points)
+
+        ((_, kept),) = commit.collapsed_merged([(short, polyline)])
+
+        assert kept.tolist() == polyline.tolist()

@@ -1227,6 +1227,18 @@ def test_endpoints_must_be_fixed() -> None:
         optimize_chains([loose], scenarios.PARAMS, COARSE)
 
 
+def test_an_end_free_on_its_own_shrinks_onto_the_fixed_one() -> None:
+    # A chain end inside a via's ring may be loose with no other chain
+    # there (`chain.Chain.loose_in_ring`).
+    chain = selected("A", "A", FreeSpace(), (0.0, 0.0), (5.0, 1.0), (10.0, 0.0))
+    free = replace(chain, fixed=np.array([False, False, True]), free_ends=((0.0, 0.0),))
+
+    result = optimize_chains([free], scenarios.PARAMS, COARSE)
+
+    (shrunk,) = result.chains
+    assert np.allclose(shrunk.polyline, (10.0, 0.0))
+
+
 def test_a_problem_whose_bursts_all_fail_gives_up_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
