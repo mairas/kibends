@@ -2459,3 +2459,23 @@ class TestAnchoredEnds:
         inner = pinned_points(crossing)[1:-1]
         assert inner
         assert all(x == pytest.approx(0.45) and abs(y) < 0.5 for x, y in inner)
+
+    def test_an_end_on_an_anchor_off_the_pad_pins_its_own_route(self) -> None:
+        # The pad is anchored 0.7 mm off its copper, so a's end on the anchor
+        # is no part of it; that end's copper reaches the corner of c, a
+        # branch of the same junction, which it pins there.
+        segments = [
+            seg("a", (0, 1), (2, 1)),
+            seg("b", (0, 1), (-3, 1)),
+            seg("c", (0, 1), (0, 3)),
+            seg("d", (0, 3), (2, 1.2)),
+            seg("e", (2, 1.2), (4, 1.2)),
+        ]
+
+        chains = on_pad(segments, (box(1.8, -0.3, 2.2, 0.3), (2.0, 1.0)))
+
+        (branch,) = [ch for ch in chains if (4, 1.2) in ch.points]
+        ends = (branch.points[0], branch.points[-1])
+        inner = [p for p in pinned_points(branch) if p not in ends]
+        assert inner
+        assert all(math.dist(p, (2, 1)) < WIDTH_MM for p in inner)
