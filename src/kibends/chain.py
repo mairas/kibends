@@ -855,12 +855,12 @@ def split_chains(
                 width / NM_PER_MM / 2,
             )
         }
-        piece_part = [part_of.get(min(piece), NO_PIECE) for _, piece, _ in pieces]
+        part_ids = [part_of.get(min(piece)) for _, piece, _ in pieces]
         ends = [
             (
                 k,
                 SameNetTrack(Point(_mm(p)), width / NM_PER_MM),
-                piece_part[k]
+                part_ids[k]
                 if p in targets and targets[p].joined(half_widths[p])
                 else None,
             )
@@ -891,7 +891,7 @@ def split_chains(
                     moved_from=moved_from,
                     left_out=left_out,
                     part=piece_parts[k],
-                    part_id=piece_part[k],
+                    part_id=part_ids[k],
                     loose_inside=loose_inside,
                     half_widths=half_widths,
                 )
@@ -1003,10 +1003,10 @@ class _CopperIndex:
 
     `pieces[i]` names the selected piece that `items[i]` belongs to, or is
     `NO_PIECE`, so that a piece's search can skip its own tracks.
-    `anchored[i]` names the part of the selected copper that `items[i]`, a
-    chain end on an anchor whose copper it joins, is part of the anchored
-    copper for, or is None: like the pad or the via there
-    (`_anchored_holds`), it holds no piece of that part.
+    `anchored[i]` is the part of the selected copper whose chain end on
+    an anchor `items[i]` is, where that end's copper reaches the pad's or
+    the via's, else None: like the pad or the via (`_anchored_holds`), such
+    an end holds no piece of its own part.
     """
 
     def __init__(
@@ -1024,7 +1024,7 @@ class _CopperIndex:
         )
 
     def near(
-        self, line: BaseGeometry, half_width: float, piece: int, part: int
+        self, line: BaseGeometry, half_width: float, piece: int, part: int | None
     ) -> list[tuple[SameNetCopper, bool]]:
         """Every item but `piece`'s own and those anchored for `part` that
         can touch `line`, in the order given, each with whether it is a
@@ -1034,7 +1034,8 @@ class _CopperIndex:
         return [
             (self._items[i], self._pieces[i] != NO_PIECE)
             for i in sorted(map(int, indices))
-            if self._pieces[i] != piece and self._anchored[i] != part
+            if self._pieces[i] != piece
+            and (self._anchored[i] is None or self._anchored[i] != part)
         ]
 
 
@@ -1053,7 +1054,7 @@ def _chain(
     moved_from: Mapping[Point2, Sequence[Point2]],
     left_out: Callable[[str], None],
     part: Collection[NmPoint],
-    part_id: int,
+    part_id: int | None,
     loose_inside: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
 ) -> Chain | None:
@@ -1062,10 +1063,10 @@ def _chain(
     end. `part` is every point of the selected copper of its net and layer
     connected to it, stubs included, which a pad or a via there holds
     through it (`AnchoredCopper`) where the selected copper on its anchor,
-    of the half widths `half_widths`, nm, by point, reaches it; nor does a
-    chain end of the part on that anchor (`_CopperIndex`), the part
-    `part_id` names. An end
-    among `loose_inside` is loose, as a junction's is
+    of the half widths `half_widths`, nm, by point, reaches it. `part_id`
+    indexes the part, None for none: a chain end of the part on such an
+    anchor holds the piece no more than the pad or the via does
+    (`_CopperIndex`). An end among `loose_inside` is loose, as a junction's is
     (`_inside_reached_copper`)."""
     ids = ", ".join(segment_ids)
     if not any(adjacency.values()):
