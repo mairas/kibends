@@ -123,8 +123,9 @@ pub struct Member {
     pub width: f64,
     pub section: Option<Section>,
     /// The width it weighs as where that is not its track width: a stub's
-    /// to a via's centre, which is as wide as the copper there allows, is
-    /// the width of the track it hangs off (`Member::weight_width`).
+    /// to a via's centre or a pad's anchor, which is as wide as the copper
+    /// there allows, is the width of the track it hangs off
+    /// (`Member::weight_width`).
     pub weighs_as: Option<f64>,
     /// What its whole energy and its stiffness are multiplied by: 1, or
     /// weighed by width its weight width over the problem's narrowest

@@ -34,9 +34,9 @@ coupling.
   as drawn, and so does one whose corner the copper around it keeps from
   rounding, such as a pad inside a sharp corner.
 - **Points other copper fixes.** Same-net copper that touches a coupled
-  section between its ends, such as a pad the pair runs through or a stub
-  off one track, fixes the pair there. The rest of the section is still
-  smoothed.
+  section between its ends, such as an unselected track or a pad whose
+  anchor one track runs through, fixes the pair there. The rest of the
+  section is still smoothed.
 
 Bending a pair shortens its inner track, so the skew between the two
 tracks changes. kibends does not correct it; KiCad's length tuner does.
@@ -59,8 +59,12 @@ clearance override keeps the override instead.
 ## Stubs and tuning patterns
 
 A selected stub, such as a test pad's or an ESD diode's, splits the track
-it branches off. The other track is cut opposite the stub, and each part
-pairs with the part beside it. The stub's junction and the points opposite
+it branches off. So does a pad of one track's net that the track runs
+over away from the pad's anchor, such as an ESD diode's pad under the
+pair: it gets a stub from the track to its anchor (see
+[What gets smoothed](selection.md#pads-and-vias-a-chain-touches)). The
+other track is cut opposite the stub, and each part pairs with the part
+beside it. The stub's junction and the points opposite
 it stay where they are. Near a corner, the short stretch between the
 corner and the stub stays as drawn.
 

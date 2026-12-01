@@ -18,11 +18,11 @@
 //! Every member's terms and every moving via's are multiplied by its
 //! weight, 1 unless the problem is weighed by width (`Problem::
 //! weigh_by_width`): a member's by its weight width over the problem's
-//! narrowest, its track width or, for a stub to a via's centre, the width
-//! of the track it hangs off (`members::Member::weight_width`), and a via's
-//! own terms and
-//! their pull on what answers them by the largest weight of the members
-//! whose ends it carries. The pairwise term takes, for two moving vias,
+//! narrowest, its track width or, for a stub to a via's centre or a pad's
+//! anchor, the width of the track it hangs off
+//! (`members::Member::weight_width`), and a via's own terms and their pull
+//! on what answers them by the largest weight of the members whose ends it
+//! carries. The pairwise term takes, for two moving vias,
 //! the mean of their weights, and for a moving via and a via or pad
 //! standing still, the moving via's.
 //!
