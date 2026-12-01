@@ -3138,6 +3138,31 @@ def layer_swap_board(unselected: Sequence[kbt.Track] = ()) -> CommitBoard:
     )
 
 
+PASSED_SWAP = tuple((4.0 + k * (SWAP_DRILL + HOLE_TO_HOLE), 4.0) for k in range(3))
+"""Three 1 mm PWR vias at the run's hole-to-hole pitch where
+`passed_swap_board`'s 1.5 mm track changes layers."""
+
+
+def passed_swap_board() -> CommitBoard:
+    """PWR from (0, 0) on F.Cu through the selected vias at `PASSED_SWAP`,
+    ending on the third, and on B.Cu from the first through the second to
+    (10, 0), its copper over the third's ring with no vertex on its centre,
+    every track selected."""
+    vias = [
+        kipy_via(f"v{k}", "PWR", *at, diameter=1.0, drill=SWAP_DRILL)
+        for k, at in enumerate(PASSED_SWAP)
+    ]
+    route = [
+        kipy_track(f"{prefix}{k}", "PWR", a, b, width=1.5, layer=layer)
+        for prefix, layer, points in (
+            ("f", BL.BL_F_Cu, [(0.0, 0.0), *PASSED_SWAP]),
+            ("b", BL.BL_B_Cu, [*PASSED_SWAP[:2], (10.0, 0.0)]),
+        )
+        for k, (a, b) in enumerate(itertools.pairwise(points))
+    ]
+    return CommitBoard(selection=[*route, *vias], tracks=[*route], vias=vias)
+
+
 def ends_at(
     board: CommitBoard, centres: Iterable[tuple[int, int]]
 ) -> dict[tuple[int, int], tuple[int, int]]:
@@ -3316,6 +3341,35 @@ class TestMovingVias:
             math.dist(a, b) / NM_PER_MM >= SWAP_APART
             for a, b in itertools.combinations([held, *centres], 2)
         )
+
+    def test_a_via_the_rail_of_a_layer_swap_passes_moves_carrying_its_end(
+        self,
+        connect: Connector,
+        log: list[str],
+        reports: list[pipeline.RunReport],
+    ) -> None:
+        # The run starts at hole-to-hole pitch, so it is not refused. The
+        # B.Cu rail passes over v2's ring, which carries only the F.Cu end;
+        # the F.Cu chain to v2 joins it to the rail through v1.
+        board = connect.to(passed_swap_board())
+
+        run()
+
+        assert "stays fixed" not in "".join(log)
+        (report,) = reports
+        moved = {v.id: v for v in report.vias}
+        assert moved.keys() == {"v0", "v1", "v2"}
+        third = moved["v2"]
+        assert math.dist(third.start, third.end) > 0.1
+        assert board.calls == COMMIT_CALLS
+        at = (nm(third.end[0]), nm(third.end[1]))
+        assert ends_at(board, [at]) == {at: (1, 0)}
+        centres = [(v.position.x, v.position.y) for v in created_vias(board)]
+        assert at in centres
+        pitches = [
+            math.dist(a, b) / NM_PER_MM for a, b in itertools.combinations(centres, 2)
+        ]
+        assert min(pitches) >= SWAP_APART
 
     def test_a_via_at_a_width_change_carries_both_ends(
         self, connect: Connector
