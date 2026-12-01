@@ -466,9 +466,11 @@ def _stubs(
     a track added.
 
     The segments that are not held form groups: pieces connected end to
-    end, together with the pieces whose ends join their tracks (`joins`,
-    `_join_candidates`). A group gets one stub to each anchor whose copper
-    its copper overlaps, unless it has a vertex on the anchor already or
+    end, together with the pieces whose ends move to join their tracks
+    (`joins`, `_join_point`); an end that stays where it is, since fixed
+    copper reaches it, connects its piece to no other group. A group gets
+    one stub to each anchor whose copper its copper overlaps, unless it has
+    a vertex on the anchor already or
     its tracks pass it on their centreline (`cuts`). The stub leaves the
     group where its copper overlapping the target's is nearest the anchor
     (`_foot`), by the smaller point, then the wider track, then the smaller
@@ -760,7 +762,13 @@ def split_chains(
         targets = _targets(vias_of.get(net, []), layer, fixed)
         at_anchors = _anchor_cuts(given, targets, reach=via_reach)
         joins = _join_candidates(given)
-        stubs, cut_at = _stubs(given, targets, cuts=at_anchors, joins=joins)
+        widths = _end_widths(given)
+        moving = {
+            p: best
+            for p, best in joins.items()
+            if _join_point(p, best, fixed, widths[p], at_anchors) is not None
+        }
+        stubs, cut_at = _stubs(given, targets, cuts=at_anchors, joins=moving)
         of_net, moved = _join_mid_track_ends(given, fixed, joins, cut_at)
         of_net += [
             replace(
@@ -1311,29 +1319,52 @@ def _join_mid_track_ends(
     point is found on the tracks as drawn, and each track is split once,
     at all of its points.
     """
-    widths: dict[NmPoint, int] = defaultdict(int)
-    for s in segments:
-        for q in (s.start, s.end):
-            widths[q] = max(widths[q], s.width)
+    widths = _end_widths(segments)
     moved: dict[NmPoint, NmPoint] = {}
     cuts: TrackSplits = defaultdict(
         set, {track: set(points) for track, points in cut_at.items()}
     )
     for p, best in joins.items():
-        track = _key(best.track)
-        at = next(
-            (c for c in sorted(cut_at.get(track, ())) if not _apart(c, best.at)),
-            best.at,
-        )
-        if at == p or not _reaches(fixed, _mm(p), widths[p] / NM_PER_MM / 2):
+        at = _join_point(p, best, fixed, widths[p], cut_at)
+        if at is not None:
             moved[p] = at
-            cuts[track].add(at)
+            cuts[_key(best.track)].add(at)
     joined: list[Segment] = []
     for s in segments:
         inside = sorted(cuts.get(_key(s), ()), key=lambda q: _along(s, q))
         path = [moved.get(s.start, s.start), *inside, moved.get(s.end, s.end)]
         joined += [replace(s, start=a, end=b) for a, b in pairwise(path)]
     return joined, moved
+
+
+def _end_widths(segments: Iterable[Segment]) -> dict[NmPoint, int]:
+    """By end of `segments`, the widest of them ending there, nm."""
+    widths: dict[NmPoint, int] = defaultdict(int)
+    for s in segments:
+        for q in (s.start, s.end):
+            widths[q] = max(widths[q], s.width)
+    return widths
+
+
+def _join_point(
+    p: NmPoint,
+    best: _Reach,
+    fixed: Iterable[SameNetCopper],
+    width: int,
+    cut_at: Mapping[frozenset[NmPoint], Collection[NmPoint]],
+) -> NmPoint | None:
+    """Where the end `p`, of tracks at most `width` wide, nm, moves to join
+    `best`'s track (`_join_mid_track_ends`), or None where it stays: the
+    point of the centreline nearest it, or a point of `cut_at` on the track
+    within `JUNCTION_TOLERANCE_NM` of that, unless `p` is off that point and
+    `fixed` copper reaches `p`'s copper, which the move would take away."""
+    at = next(
+        (c for c in sorted(cut_at.get(_key(best.track), ())) if not _apart(c, best.at)),
+        best.at,
+    )
+    if at == p or not _reaches(fixed, _mm(p), width / NM_PER_MM / 2):
+        return at
+    return None
 
 
 def _reaches(copper: Iterable[SameNetCopper], p: Point2, half_width: float) -> bool:

@@ -7238,6 +7238,32 @@ class TestPads:
         shortest = math.dist((0, 0), anchor) + math.dist(anchor, (10, 0))
         assert sum(segment(t).length for t in created) <= shortest + REPORTED
 
+    @pytest.mark.parametrize("kind", ["pad", "via"])
+    def test_a_track_ending_on_an_anchor_leaves_a_route_over_it_free(
+        self, connect: Connector, kind: str
+    ) -> None:
+        # c ends on the anchor and its copper there overlaps the route's;
+        # the route still straightens onto the anchor.
+        anchor = (5.0, 0.9)
+        route = [
+            kipy_track("a", "SIG", (0, 0), (5, 1), width=WIDTH),
+            kipy_track("b", "SIG", (5, 1), (10, 0), width=WIDTH),
+            kipy_track("c", "SIG", anchor, (5, -3), width=WIDTH),
+        ]
+        board = connect.to(anchored_board(route, kind, anchor))
+
+        run()
+
+        assert board.calls == COMMIT_CALLS
+        created = created_on(board, BL.BL_F_Cu)
+        assert (nm(anchor[0]), nm(anchor[1])) in ends(created)
+        shortest = (
+            math.dist((0, 0), anchor)
+            + math.dist(anchor, (10, 0))
+            + math.dist(anchor, (5, -3))
+        )
+        assert sum(segment(t).length for t in created) <= shortest + REPORTED
+
     def test_a_track_ending_in_its_pad_in_line_with_the_anchor_commits_nothing(
         self, connect: Connector
     ) -> None:

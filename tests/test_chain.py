@@ -2460,6 +2460,26 @@ class TestAnchoredEnds:
         assert inner
         assert all(x == pytest.approx(0.45) and abs(y) < 0.5 for x, y in inner)
 
+    @pytest.mark.parametrize("width", [250_000, 100_000])
+    @pytest.mark.parametrize("kind", ["pad", "via"])
+    def test_a_track_ending_on_the_anchor_does_not_lock_a_route_over_it(
+        self, kind: str, width: int
+    ) -> None:
+        # c ends on the anchor, and its copper there overlaps the route's;
+        # the route reaches the anchor by its own stub, so neither c's end
+        # nor the pad or the via holds it.
+        segments = [
+            *corner_route(),
+            seg("c", CORNER_ANCHOR, (5, -3), width=width),
+        ]
+        if kind == "pad":
+            chains = on_pad(segments, (box(4.8, 0.7, 5.2, 1.1), CORNER_ANCHOR))
+        else:
+            chains = beside_via(segments, ("v", *CORNER_ANCHOR, 0.6))
+
+        pins = {p for c in chains for p in pinned_points(c)}
+        assert pins == {(0, 0), (10, 0), (5, -3), CORNER_ANCHOR}
+
     def test_an_end_on_an_anchor_off_the_pad_pins_its_own_route(self) -> None:
         # The pad is anchored 0.7 mm off its copper, so a's end on the anchor
         # is no part of it; that end's copper reaches the corner of c, a
