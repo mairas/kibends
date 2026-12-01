@@ -825,6 +825,7 @@ class TestValidation:
             replace(
                 c.fields,
                 time_limit="5",
+                weight_by_width=False,
                 repulsion="0.7",
                 falloff_range="x",
                 attraction="0",
@@ -836,7 +837,9 @@ class TestValidation:
 
         c.restore_defaults()
 
-        assert c.fields == PanelFields(ground_nets="AGND", time_limit="5")
+        assert c.fields == PanelFields(
+            ground_nets="AGND", time_limit="5", weight_by_width=False
+        )
         assert c.run_enabled
 
 

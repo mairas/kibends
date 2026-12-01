@@ -403,9 +403,19 @@ impl ViaPairs {
         &self.paired
     }
 
-    /// The term's value with the problem's vias at `positions`, and its
-    /// gradient at each via's centre.
+    /// `weighted_energy` with every via weighing 1.
+    #[cfg(test)]
     pub fn energy(&self, positions: &[V2]) -> (f64, Vec<V2>) {
+        self.weighted_energy(positions, &vec![1.0; positions.len()])
+    }
+
+    /// The term's value with the problem's vias at `positions`, and its
+    /// gradient at each via's centre, each moving via weighed by `weights`
+    /// on top of its diameter: a pair of moving vias by the mean of their
+    /// two weights, and a moving via with a via or pad standing still by
+    /// its own, as these have no weight of their own. Weights of 1 leave
+    /// the term unweighted, to the bit.
+    pub fn weighted_energy(&self, positions: &[V2], weights: &[f64]) -> (f64, Vec<V2>) {
         let n = positions.len();
         let mut as_first = vec![V2::default(); n];
         let mut as_second = vec![V2::default(); n];
@@ -417,7 +427,8 @@ impl ViaPairs {
             if delta.dot(delta) > squared_reach {
                 continue;
             }
-            let weight = self.vias[p.first].via.diameter;
+            let mean = 0.5 * (weights[p.first] + weights[p.second]);
+            let weight = mean * self.vias[p.first].via.diameter;
             let (value, push) = self.term(delta, p.apart, p.kind, weight);
             values.push(value);
             as_first[p.first] = as_first[p.first] + push;
@@ -435,7 +446,7 @@ impl ViaPairs {
                             .unwrap_or(f64::NAN)
                     };
                     let delta = at - other.via.position;
-                    let weight = self.vias[k].via.diameter;
+                    let weight = weights[k] * self.vias[k].via.diameter;
                     let (value, push) = self.term(delta, apart, kind, weight);
                     values.push(value);
                     from_static[k] = from_static[k] + push;
@@ -446,7 +457,7 @@ impl ViaPairs {
             for (k, &at) in positions.iter().enumerate() {
                 let row = &self.pad_kinds[k];
                 for (s, kind) in near(&self.pad_tree, row, at, self.pad_reach[k]) {
-                    let (value, push) = self.pad_term(k, at, &self.pads[s], kind);
+                    let (value, push) = self.pad_term(k, at, &self.pads[s], kind, weights[k]);
                     values.push(value);
                     from_static[k] = from_static[k] + push;
                 }
@@ -476,12 +487,12 @@ impl ViaPairs {
         weighted(weight, value, slope, delta, r)
     }
 
-    /// Moving via k's weighted term with `pad` at `at`, as its `kind`
-    /// says, and its gradient there. Both act at the barrel distance, the
+    /// Moving via k's term with `pad` at `at`, as its `kind` says, weighted
+    /// by its diameter times `weight`, and its gradient there. Both act at the barrel distance, the
     /// centre distance less the pad's drill radius: the attraction alone,
     /// or the repulsion alone beyond the via's ring and the larger
     /// netclass clearance, as `spread` gives two vias.
-    fn pad_term(&self, k: usize, at: V2, pad: &PairPad, kind: PadKind) -> (f64, V2) {
+    fn pad_term(&self, k: usize, at: V2, pad: &PairPad, kind: PadKind, weight: f64) -> (f64, V2) {
         let given = &self.vias[k];
         let delta = at - pad.position;
         let r = delta.norm();
@@ -494,7 +505,7 @@ impl ViaPairs {
             }
             PadKind::Attract => self.attraction.at(barrel, self.pad_limits[k]),
         };
-        weighted(given.via.diameter, value, slope, delta, r)
+        weighted(weight * given.via.diameter, value, slope, delta, r)
     }
 
     /// The distance moving via k's centre keeps from `other`, of netclass
@@ -956,5 +967,80 @@ mod tests {
         let (value, gradient) = bits(vec![pad("SIG", false, 30.0, 1.0)]);
         assert_eq!(value, bare_value);
         assert_eq!(gradient, bare_gradient);
+    }
+
+    /// `energy` times `factor`, a power of two, so that the scaling is
+    /// exact.
+    fn times(energy: (f64, Vec<V2>), factor: f64) -> (f64, Vec<V2>) {
+        let (value, gradient) = energy;
+        (
+            factor * value,
+            gradient
+                .iter()
+                .map(|g| V2::new(factor * g.x, factor * g.y))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_pair_of_moving_vias_weighs_the_mean_of_their_weights() {
+        let vias = vec![via("g", "GND", true, 0.0), via("s", "SIG", false, 0.9)];
+        let apart = [HashMap::from([(1, 0.8)]), HashMap::from([(0, 0.8)])];
+        let pairs = ViaPairs::new(vias, &apart, Vec::new(), Vec::new(), &attracting(), HOLES);
+        let at = [V2::new(0.0, 0.0), V2::new(1.2, 0.3)];
+        assert_ne!(pairs.energy(&at).0, 0.0);
+        assert_eq!(
+            pairs.weighted_energy(&at, &[1.0, 3.0]),
+            times(pairs.energy(&at), 2.0)
+        );
+    }
+
+    #[test]
+    fn a_moving_via_weighs_its_own_weight_against_what_stands_still() {
+        let statics = vec![via("s", "SIG", false, 1.5)];
+        let pads = vec![pad("SIG2", false, -2.0, 1.0)];
+        let pairs = ViaPairs::new(
+            vec![via("g", "GND", true, 0.0)],
+            &[HashMap::new()],
+            statics,
+            pads,
+            &attracting(),
+            HOLES,
+        );
+        let at = [V2::new(0.1, 0.2)];
+        let (value, _) = pairs.energy(&at);
+        assert_ne!(value, 0.0);
+        assert_eq!(
+            pairs.weighted_energy(&at, &[4.0]),
+            times(pairs.energy(&at), 4.0)
+        );
+    }
+
+    #[test]
+    fn the_weighted_gradient_matches_finite_differences() {
+        let (pairs, at) = mixed();
+        let weights = [1.0, 7.5, 3.0];
+        let (value, gradient) = pairs.weighted_energy(&at, &weights);
+        let step = 1e-7;
+        for k in 0..at.len() {
+            for axis in 0..2 {
+                let mut moved = at;
+                if axis == 0 {
+                    moved[k].x += step;
+                } else {
+                    moved[k].y += step;
+                }
+                let difference = (pairs.weighted_energy(&moved, &weights).0 - value) / step;
+                let want = if axis == 0 {
+                    gradient[k].x
+                } else {
+                    gradient[k].y
+                };
+                assert!(
+                    (difference - want).abs() < 1e-4 * want.abs().max(1.0),
+                    "{k} {axis}: {difference} {want}"
+                );
+            }
+        }
     }
 }

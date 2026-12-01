@@ -1343,6 +1343,17 @@ class TestSplitAtVias:
         assert sorted(c.segment_ids for c in chains) == [("s",), ("t",), ("t",)]
         assert all((2, 0) in (c.points[0], c.points[-1]) for c in chains)
 
+    def test_a_stub_weighs_as_the_track_it_hangs_off(self) -> None:
+        # The rail's copper reaches the via's ring off its centre: the stub
+        # to the centre is narrower than the rail, but carries its current.
+        rail = seg("t", (0, 0), (4, 0), width=1_500_000)
+
+        chains = through([rail], via_at(nm(2, 0.6)))
+
+        (stub,) = [c for c in chains if c.width < 1.5]
+        assert stub.weighs_as == 1.5
+        assert all(c.weighs_as is None for c in chains if c is not stub)
+
     def test_a_stub_joining_away_from_the_via_splits_the_rail_there_too(
         self,
     ) -> None:

@@ -16,6 +16,17 @@
 //! (`members::pull_answers`). The pairs of ground vias are the pairwise
 //! term's (`vias::pairs::ViaPairs`).
 //!
+//! Every member's terms and every moving via's are multiplied by its
+//! weight, 1 unless the problem is weighed by width (`Problem::
+//! weigh_by_width`): a member's by its weight width over the problem's
+//! narrowest, its track width or, for a stub to a via's centre, the width
+//! of the track it hangs off (`members::Member::weight_width`), its
+//! contact stops with the rest, and a via's own terms and
+//! their pull on what answers them by the largest weight of the members
+//! whose ends it carries. The pairwise term takes, for two moving vias,
+//! the mean of their weights, and for a moving via and a via or pad
+//! standing still, the moving via's.
+//!
 //! A burst's objective (`Objective`) takes the problem's variables, lays
 //! them out into the members' polylines and the vias' centres (`Layout`),
 //! and keeps what it searched between evaluations (`Lookups`). Each
@@ -32,7 +43,7 @@ use crate::field::smooth::combine_fields;
 use crate::geometry::V2;
 use crate::members::{Energy, Members, pull_answers};
 use crate::neighbours::{NeighbourList, StaticList};
-use crate::numeric::{exact_sum, maximum};
+use crate::numeric::{exact_sum, maximum, minimum};
 use crate::seen::Seen;
 use crate::stats;
 use crate::vias::pairs::ViaPairs;
@@ -45,6 +56,10 @@ pub struct ProblemVia {
     pub diameter: f64,
     pub field: Arc<dyn Field>,
     pub stops: Option<Arc<dyn Field>>,
+    /// What its own terms are multiplied by on top of its diameter: 1, or
+    /// weighed by width the largest weight of the members whose ends it
+    /// carries (`Problem::weigh_by_width`).
+    pub weight: f64,
 }
 
 /// What one objective's evaluations search through: the members' pairs
@@ -91,6 +106,42 @@ fn refs(polylines: &[Vec<V2>]) -> Vec<&[V2]> {
 }
 
 impl Problem {
+    /// Weigh each member by its weight width (`members::Member::
+    /// weight_width`) over the narrowest member's, and each moving via by
+    /// the largest weight of the members whose ends `carried` lists for it,
+    /// 1 for one that carries none. A problem of one width keeps every
+    /// weight 1, and so its energy to the bit; so does one whose narrowest
+    /// width is not positive, which has no ratio to take.
+    pub fn weigh_by_width(&mut self, carried: &[Vec<usize>]) {
+        let narrowest = self
+            .members
+            .members
+            .iter()
+            .map(|m| m.weight_width())
+            .fold(f64::INFINITY, minimum);
+        if narrowest.is_nan() || narrowest <= 0.0 {
+            return;
+        }
+        for member in &mut self.members.members {
+            member.weight = member.weight_width() / narrowest;
+        }
+        for (via, ends) in self.vias.iter_mut().zip(carried) {
+            via.weight = ends
+                .iter()
+                .map(|&i| self.members.members[i].weight)
+                .fold(1.0, maximum);
+        }
+    }
+
+    /// The summed weights of the members `free` and of every moving via,
+    /// which the stall rule's energy side allows a tolerance for each unit
+    /// of (`optimize::stalled`).
+    pub fn stall_weight(&self, free: &[usize]) -> f64 {
+        let members: f64 = free.iter().map(|&i| self.members.members[i].weight).sum();
+        let vias: f64 = self.vias.iter().map(|v| v.weight).sum();
+        members + vias
+    }
+
     /// What each member sees of the others and of the vias with the members
     /// at `polylines`.
     pub fn seen(&self, polylines: &[&[V2]]) -> Seen {
@@ -176,7 +227,8 @@ impl Problem {
         let mut own_value = own.value;
         let mut own_gradients = own.via_gradients;
         if let Some(pairs) = &self.pairs {
-            let (paired, paired_gradients) = pairs.energy(positions);
+            let weights: Vec<f64> = self.vias.iter().map(|v| v.weight).collect();
+            let (paired, paired_gradients) = pairs.weighted_energy(positions, &weights);
             own_value += paired;
             for (a, b) in own_gradients.iter_mut().zip(paired_gradients) {
                 *a = *a + b;
@@ -188,8 +240,13 @@ impl Problem {
                 continue;
             }
             let within: Vec<&dyn Field> = member.contacts.iter().map(Arc::as_ref).collect();
-            let (stop, push) =
-                contact_stops(polylines[i], contact_of[i], &within, member.width, &limit);
+            let (stop, push) = contact_stops(
+                polylines[i],
+                contact_of[i],
+                &within,
+                member.weight * member.width,
+                &limit,
+            );
             value += stop;
             for (a, b) in gradients[i].iter_mut().zip(push) {
                 *a = *a + b;
@@ -300,8 +357,9 @@ impl Problem {
             let mut weighted = Vec::with_capacity(self.vias.len());
             for (via, &d) in self.vias.iter().zip(&field.distance) {
                 let (term, slope) = integrand.at(d);
-                terms.push(via.diameter * term);
-                weighted.push(via.diameter * slope);
+                let weight = via.weight * via.diameter;
+                terms.push(weight * term);
+                weighted.push(weight * slope);
             }
             // numpy left this dot product to its BLAS, whose order no
             // platform shares; rounded once, it is the same everywhere.
@@ -334,10 +392,10 @@ impl Problem {
     }
 
     /// Each moving via's stiffness under the first of its own terms, the
-    /// obstacle term over what it repels: the larger over x and y of its
-    /// `point_stiffness`. The second, the hinge over what only stops it, is
-    /// left out, as a member's contact stops are (`layout`). `statics` is
-    /// as for `via_statics`.
+    /// obstacle term over what it repels, weighed as it is: the larger over
+    /// x and y of its `point_stiffness`. The second, the hinge over what
+    /// only stops it, is left out, as a member's contact stops are
+    /// (`layout`). `statics` is as for `via_statics`.
     pub fn via_stiffness(
         &self,
         polylines: &[&[V2]],
@@ -356,7 +414,8 @@ impl Problem {
             .map(|(k, via)| {
                 let s =
                     point_stiffness(field.distance[k], field.direction[k], integrand, &curvature);
-                maximum(via.diameter * s.x, via.diameter * s.y)
+                let weight = via.weight * via.diameter;
+                maximum(weight * s.x, weight * s.y)
             })
             .collect()
     }
@@ -482,5 +541,448 @@ impl Objective {
             self.layout
                 .gradient(&energy.gradients, &energy.via_gradients),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::energy::DEFAULT_ATTRACTION_RANGE;
+    use crate::members::{Bend, Member, Section, Trace};
+    use crate::pair_blocks::{PairOffset, Pins};
+    use crate::rules::{HOLE_CLEARANCE, HOLE_TO_HOLE, HoleRules, Span, Via};
+    use crate::testing::{Disc, FreeSpace};
+    use crate::vias::pairs::{PairPad, PairVia};
+
+    const WIDE: f64 = 1.5;
+    const THIN: f64 = 0.2;
+    /// The section's outer extent, which its own `width` holds.
+    const EXTENT: f64 = 0.6;
+    const FD_STEP: f64 = 1e-6;
+    const GRADIENT_RTOL: f64 = 1e-5;
+    /// Relative round-off between weighing a sum and summing weighed terms.
+    const ROUND_OFF: f64 = 1e-12;
+
+    fn params() -> EnergyParams {
+        EnergyParams {
+            repulsion: 0.5,
+            falloff_range: 1.0,
+            clearance_weight: 10.0,
+            standoff: 0.05,
+            points_per_edge: 3,
+            attraction: 0.25,
+            attraction_range: DEFAULT_ATTRACTION_RANGE,
+        }
+    }
+
+    fn trace(net: &str, width: f64) -> Trace {
+        Trace {
+            net: net.into(),
+            width,
+            clearance: 0.2,
+        }
+    }
+
+    fn chain(
+        net: &str,
+        width: f64,
+        field: Arc<dyn Field>,
+        contacts: Vec<Arc<dyn Field>>,
+    ) -> Member {
+        Member {
+            layer: "F.Cu".into(),
+            viewer: trace(net, width),
+            ignored: vec![net.into()],
+            shown: vec![trace(net, width)],
+            field,
+            width,
+            contacts,
+            section: None,
+            weighs_as: None,
+            weight: 1.0,
+        }
+    }
+
+    /// A moving, hinged section of tracks `track` wide.
+    fn section(track: f64) -> Member {
+        let none = Pins {
+            a_at: vec![],
+            a: vec![],
+            b_at: vec![],
+            b: vec![],
+        };
+        Member {
+            layer: "F.Cu".into(),
+            viewer: trace("D_P & D_N", EXTENT),
+            ignored: vec!["D_P".into(), "D_N".into()],
+            shown: vec![trace("D_P", track), trace("D_N", track)],
+            field: Arc::new(FreeSpace),
+            width: EXTENT,
+            contacts: vec![],
+            section: Some(Section {
+                offset: PairOffset {
+                    gap: 0.2,
+                    width: track,
+                    a_on_right: true,
+                    held: false,
+                    pins: none,
+                    a: vec![],
+                    b: vec![],
+                },
+                bend: Some(Bend {
+                    limit: 0.5,
+                    spacing: 0.3,
+                }),
+                hinged: true,
+            }),
+            weighs_as: None,
+            weight: 1.0,
+        }
+    }
+
+    fn pair_via(id: &str, net: &str, ground: bool) -> PairVia {
+        PairVia {
+            via: Via {
+                id: id.into(),
+                net: net.into(),
+                position: V2::default(),
+                diameter: 0.6,
+                drill: 0.3,
+                span: Span { low: 0, high: 2 },
+            },
+            ground,
+            clearance: 0.2,
+            zones: vec![],
+        }
+    }
+
+    fn problem_via(field: Arc<dyn Field>) -> ProblemVia {
+        ProblemVia {
+            diameter: 0.6,
+            field,
+            stops: None,
+            weight: 1.0,
+        }
+    }
+
+    /// A chain of net P around a post, a thin one of net S above it with a
+    /// vertex near its contact's edge, and a section bent below its limit
+    /// above both, all on one layer; via 0 of net P, which carries the
+    /// first chain's end, and via 1, a ground via carrying nothing, which
+    /// pair with each other, via 0 also with a ground pad.
+    struct Mixed {
+        problem: Problem,
+        polylines: Vec<Vec<V2>>,
+        positions: Vec<V2>,
+        masks: Vec<Vec<bool>>,
+        contact_of: Vec<Vec<Option<usize>>>,
+        carried: Vec<Vec<usize>>,
+    }
+
+    /// `Mixed` with the first chain `wide` mm wide.
+    fn mixed(wide: f64) -> Mixed {
+        let post: Arc<dyn Field> = Arc::new(Disc {
+            cx: 2.0,
+            cy: -1.0,
+            radius: 0.5,
+        });
+        let pad: Arc<dyn Field> = Arc::new(Disc {
+            cx: 0.5,
+            cy: 1.8,
+            radius: 0.3,
+        });
+        let members = vec![
+            chain("P", wide, post.clone(), vec![]),
+            chain("S", THIN, post, vec![pad]),
+            section(THIN),
+        ];
+        let polylines = vec![
+            vec![
+                V2::new(0.0, 0.0),
+                V2::new(1.0, -0.2),
+                V2::new(2.0, -0.3),
+                V2::new(3.0, -0.2),
+                V2::new(4.0, 0.0),
+            ],
+            vec![
+                V2::new(0.0, 1.3),
+                V2::new(0.5, 1.47),
+                V2::new(1.5, 1.4),
+                V2::new(2.5, 1.35),
+                V2::new(4.0, 1.3),
+            ],
+            vec![
+                V2::new(0.0, 3.0),
+                V2::new(0.3, 3.0),
+                V2::new(0.6, 3.0),
+                V2::new(0.812, 3.212),
+                V2::new(0.812, 3.512),
+                V2::new(0.812, 3.812),
+            ],
+        ];
+        let masks = polylines
+            .iter()
+            .map(|p| (0..p.len()).map(|k| k == 0 || k + 1 == p.len()).collect())
+            .collect();
+        let mut contact_of: Vec<Vec<Option<usize>>> =
+            polylines.iter().map(|p| vec![None; p.len()]).collect();
+        contact_of[1][1] = Some(0);
+        let rings = vec![vec![(1, 0.5), (2, 0.6)], vec![(0, 1.1), (1, 0.6), (2, 0.7)]];
+        let apart = [HashMap::from([(1, 0.8)]), HashMap::from([(0, 0.8)])];
+        let pads = vec![PairPad {
+            position: V2::new(3.5, -1.5),
+            drill: 0.8,
+            net: "GND".into(),
+            ground: true,
+            clearance: 0.2,
+        }];
+        let pairs = ViaPairs::new(
+            vec![pair_via("v", "P", false), pair_via("g", "GND", true)],
+            &apart,
+            vec![],
+            pads,
+            &params(),
+            HoleRules {
+                hole_clearance: HOLE_CLEARANCE,
+                hole_to_hole: HOLE_TO_HOLE,
+            },
+        );
+        let none = vec![vec![], vec![]];
+        let problem = Problem {
+            members: Members::new(members),
+            rings: rings.clone(),
+            vias: vec![
+                problem_via(Arc::new(Disc {
+                    cx: 5.5,
+                    cy: 0.0,
+                    radius: 0.4,
+                })),
+                problem_via(Arc::new(Disc {
+                    cx: 6.0,
+                    cy: 3.0,
+                    radius: 0.3,
+                })),
+            ],
+            repel: ViaSight::new(&rings, &none, 3),
+            stop: ViaSight::new(&none, &none, 3),
+            pairs: Some(Arc::new(pairs)),
+            params: params(),
+        };
+        Mixed {
+            problem,
+            polylines,
+            positions: vec![V2::new(4.3, 0.3), V2::new(5.0, 2.0)],
+            masks,
+            contact_of,
+            carried: vec![vec![0], vec![]],
+        }
+    }
+
+    impl Mixed {
+        fn weighed(mut self) -> Self {
+            self.problem.weigh_by_width(&self.carried);
+            self
+        }
+
+        fn seen(&self) -> Seen {
+            self.problem.seen(&refs(&self.polylines))
+        }
+
+        fn total_at(&self, polylines: &[Vec<V2>], positions: &[V2], seen: &Seen) -> Energy {
+            let masks: Vec<&[bool]> = self.masks.iter().map(Vec::as_slice).collect();
+            let contact_of: Vec<&[Option<usize>]> =
+                self.contact_of.iter().map(Vec::as_slice).collect();
+            self.problem
+                .total(&refs(polylines), positions, &masks, &contact_of, seen, None)
+                .expect("finite")
+        }
+
+        fn total(&self) -> Energy {
+            self.total_at(&self.polylines, &self.positions, &self.seen())
+        }
+
+        fn stiffness(&self) -> (Vec<Vec<f64>>, Vec<f64>) {
+            self.problem
+                .stiffness(&refs(&self.polylines), &self.positions, &self.seen(), None)
+        }
+
+        fn weights(&self) -> (Vec<f64>, Vec<f64>) {
+            (
+                self.problem
+                    .members
+                    .members
+                    .iter()
+                    .map(|m| m.weight)
+                    .collect(),
+                self.problem.vias.iter().map(|v| v.weight).collect(),
+            )
+        }
+    }
+
+    #[test]
+    fn members_weigh_their_track_width_over_the_narrowest_and_vias_what_they_carry() {
+        let (members, vias) = mixed(WIDE).weighed().weights();
+        // The section weighs its tracks' width, not its outer extent.
+        assert_eq!(members, vec![WIDE / THIN, 1.0, 1.0]);
+        // Via 0 carries the wide chain's end; via 1 carries none.
+        assert_eq!(vias, vec![WIDE / THIN, 1.0]);
+    }
+
+    #[test]
+    fn a_via_carrying_several_members_weighs_the_widest() {
+        let mut given = mixed(WIDE);
+        given.carried = vec![vec![1, 0, 2], vec![1]];
+        let (_, vias) = given.weighed().weights();
+        assert_eq!(vias, vec![WIDE / THIN, 1.0]);
+    }
+
+    #[test]
+    fn a_member_that_weighs_as_another_width_weighs_that_width() {
+        let mut given = mixed(WIDE);
+        // A stub narrower than every track, hanging off the wide one.
+        let stub = &mut given.problem.members.members[1];
+        stub.width = THIN / 2.0;
+        stub.weighs_as = Some(WIDE);
+        let (members, _) = given.weighed().weights();
+        assert_eq!(members, vec![WIDE / THIN, WIDE / THIN, 1.0]);
+    }
+
+    #[test]
+    fn without_a_positive_width_every_weight_stays_one() {
+        let mut given = mixed(WIDE);
+        given.problem.members.members[1].width = 0.0;
+        let (members, vias) = given.weighed().weights();
+        assert_eq!(members, vec![1.0; 3]);
+        assert_eq!(vias, vec![1.0; 2]);
+    }
+
+    fn bits(energy: &Energy) -> Vec<u64> {
+        let mut bits = vec![energy.value.to_bits()];
+        for g in energy
+            .gradients
+            .iter()
+            .flatten()
+            .chain(&energy.via_gradients)
+        {
+            bits.extend([g.x.to_bits(), g.y.to_bits()]);
+        }
+        bits
+    }
+
+    #[test]
+    fn a_problem_of_one_width_weighs_the_same_to_the_bit() {
+        let plain = mixed(THIN);
+        let weighed = mixed(THIN).weighed();
+        let (members, vias) = weighed.weights();
+        assert_eq!(members, vec![1.0; 3]);
+        assert_eq!(vias, vec![1.0; 2]);
+        assert_eq!(bits(&weighed.total()), bits(&plain.total()));
+        assert_eq!(weighed.stiffness(), plain.stiffness());
+    }
+
+    #[test]
+    fn weighed_by_width_the_total_s_gradient_matches_central_differences() {
+        let given = mixed(WIDE).weighed();
+        let seen = given.seen();
+        let energy = given.total_at(&given.polylines, &given.positions, &seen);
+        // The central difference along `by` of moving vertex v of member i,
+        // or with i None, via v.
+        let central = |i: Option<usize>, v: usize, by: V2| {
+            let at = |sign: f64| {
+                let mut polylines = given.polylines.clone();
+                let mut positions = given.positions.clone();
+                let point = match i {
+                    Some(i) => &mut polylines[i][v],
+                    None => &mut positions[v],
+                };
+                *point = *point + V2::new(sign * by.x, sign * by.y);
+                given.total_at(&polylines, &positions, &seen).value
+            };
+            (at(1.0) - at(-1.0)) / (2.0 * FD_STEP)
+        };
+        let numeric = |i: Option<usize>, v: usize| {
+            V2::new(
+                central(i, v, V2::new(FD_STEP, 0.0)),
+                central(i, v, V2::new(0.0, FD_STEP)),
+            )
+        };
+        let mut pairs = Vec::new();
+        for (i, mask) in given.masks.iter().enumerate() {
+            for (v, &fixed) in mask.iter().enumerate() {
+                if !fixed {
+                    pairs.push((energy.gradients[i][v], numeric(Some(i), v)));
+                }
+            }
+        }
+        for (k, &g) in energy.via_gradients.iter().enumerate() {
+            pairs.push((g, numeric(None, k)));
+        }
+        let error: f64 = pairs
+            .iter()
+            .map(|(a, n)| (a.x - n.x).powi(2) + (a.y - n.y).powi(2))
+            .sum();
+        let size: f64 = pairs.iter().map(|(_, n)| n.x.powi(2) + n.y.powi(2)).sum();
+        assert!(size > 0.0);
+        assert!(
+            error.sqrt() < GRADIENT_RTOL * size.sqrt(),
+            "gradient off by {} of {}",
+            error.sqrt(),
+            size.sqrt()
+        );
+    }
+
+    #[test]
+    fn one_weight_for_every_member_and_via_multiplies_every_term() {
+        let plain = mixed(WIDE);
+        let mut tripled = mixed(WIDE);
+        for member in &mut tripled.problem.members.members {
+            member.weight = 3.0;
+        }
+        for via in &mut tripled.problem.vias {
+            via.weight = 3.0;
+        }
+        let (want, got) = (plain.total(), tripled.total());
+        assert!((got.value - 3.0 * want.value).abs() <= ROUND_OFF * got.value.abs());
+        let all = |e: &Energy| -> Vec<V2> {
+            e.gradients
+                .iter()
+                .flatten()
+                .chain(&e.via_gradients)
+                .copied()
+                .collect()
+        };
+        let size: f64 = all(&got).iter().map(|g| g.norm()).fold(0.0, maximum);
+        for (g, w) in all(&got).iter().zip(all(&want)) {
+            assert!((*g - V2::new(3.0 * w.x, 3.0 * w.y)).norm() <= ROUND_OFF * size);
+        }
+    }
+
+    #[test]
+    fn a_weighed_member_s_stiffness_is_its_weight_times_its_own() {
+        let plain = mixed(WIDE);
+        let weighed = mixed(WIDE).weighed();
+        let (members, vias) = weighed.weights();
+        let (plain_members, plain_vias) = plain.stiffness();
+        let (weighed_members, weighed_vias) = weighed.stiffness();
+        for ((w, own), got) in members.iter().zip(&plain_members).zip(&weighed_members) {
+            let expected: Vec<f64> = own.iter().map(|s| w * s).collect();
+            assert_eq!(got, &expected);
+        }
+        assert!(plain_members[0].iter().any(|&s| s > 0.0));
+        for ((w, own), got) in vias.iter().zip(&plain_vias).zip(&weighed_vias) {
+            assert!((got - w * own).abs() <= ROUND_OFF * got.abs());
+        }
+        assert!(plain_vias[0] > 0.0);
+    }
+
+    #[test]
+    fn the_stall_weight_sums_the_free_members_and_every_via() {
+        let weighed = mixed(WIDE).weighed().problem;
+        let wide = WIDE / THIN;
+        assert_eq!(weighed.stall_weight(&[0, 1]), (wide + 1.0) + (wide + 1.0));
+        assert_eq!(weighed.stall_weight(&[1, 2]), 2.0 + (wide + 1.0));
+        assert_eq!(mixed(WIDE).problem.stall_weight(&[0, 1, 2]), 5.0);
     }
 }

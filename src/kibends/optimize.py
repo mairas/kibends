@@ -13,6 +13,12 @@ What does not depend on a problem lives beside it: `members` (the members
 as the energy takes them), `polylines` (statistics), `contacts` (the terms
 that keep a vertex on its contact) and `results` (what a run returns).
 
+Unless the settings ask for equal weights, the problem weighs each member
+and moving via by width (`OptimizerSettings.weight_by_width`,
+`kibends_core::optimize::problem::Problem::weigh_by_width`): each via by
+the members whose ends it carries, which `_Problem` hands the Rust problem.
+Every free point where widths meet then moves toward the wide side.
+
 Nothing in the energy keeps a chain's ends apart, so a moving via may shrink
 a chain it carries to nothing, as a fan-out whose via reaches its pad's
 anchor. The result then moves the via by at most MIN_TRACK_LENGTH, so that
@@ -160,18 +166,17 @@ def stalled(
     members: int,
     vias: int = 0,
 ) -> bool:
-    """Whether a problem of `members` moving members and `vias` moving vias
-    has stalled: over `stall_window` bursts its lowest energy fell by no
-    more than `stall_tolerance` for each member and via, and its tracks'
-    summed `lengths` by no more than one tolerance
+    """Whether a problem of `members` moving members and `vias` moving vias,
+    each of weight 1, has stalled: over `stall_window` bursts its lowest
+    energy fell by no more than `stall_tolerance` for each member and via,
+    and its tracks' summed `lengths` by no more than one tolerance
     (`kibends_core::optimize::stalled`)."""
     return _core.stalled(
         list(lowest_energies),
         list(lengths),
         settings.stall_window,
         settings.stall_tolerance,
-        members,
-        vias,
+        float(members + vias),
     )
 
 
@@ -888,6 +893,8 @@ class _Problem:
             self.via_stop,
             None if self.pairs is None else self.pairs.core,
             params,
+            [[i for i, _, _ in via.carried] for via in vias],
+            settings.weight_by_width,
         )
         """The problem's energy and what its members see of each other
         (`kibends_core::optimize::problem`)."""

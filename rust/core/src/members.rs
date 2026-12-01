@@ -20,6 +20,13 @@
 //! vertex's stiffness under its obstacle term, by which a burst scales its
 //! variables.
 //!
+//! Each member's energy, its stiffness and its obstacle term's pull on the
+//! others' edges are multiplied by its `Member::weight`: 1 unless the run
+//! weighs its members by width (`optimize::problem::Problem::
+//! weigh_by_width`), so that where a wide track and a thin one compete for
+//! room, a millimetre of detour costs the wide one more and the thin one
+//! gives way.
+//!
 //! Copper of one net does not interact: a chain sees nothing of the
 //! chains, tracks and vias of its net, nor of the tracks of the other net
 //! of its diff pair, and a section nothing of its two nets' chains, which
@@ -118,9 +125,28 @@ pub struct Member {
     /// the board edge is: positive inside.
     pub contacts: Vec<Arc<dyn Field>>,
     pub section: Option<Section>,
+    /// The width it weighs as where that is not its track width: a stub's
+    /// to a via's centre, which is as wide as the copper there allows, is
+    /// the width of the track it hangs off (`Member::weight_width`).
+    pub weighs_as: Option<f64>,
+    /// What its whole energy and its stiffness are multiplied by: 1, or
+    /// weighed by width its weight width over the problem's narrowest
+    /// (`optimize::problem::Problem::weigh_by_width`).
+    pub weight: f64,
 }
 
 impl Member {
+    /// The width of its copper as a track: a chain's own, a section's
+    /// tracks', not the pair's outer extent.
+    pub fn track_width(&self) -> f64 {
+        self.section.as_ref().map_or(self.width, |s| s.offset.width)
+    }
+
+    /// The width it weighs as by width: `weighs_as`, else its track width.
+    pub fn weight_width(&self) -> f64 {
+        self.weighs_as.unwrap_or_else(|| self.track_width())
+    }
+
     /// A section's bend-radius limit (`Section::bend_limit`); None for a
     /// chain.
     pub fn bend_limit(&self) -> Option<f64> {
@@ -402,8 +428,9 @@ impl Members {
         }
     }
 
-    /// The summed energy of the members on any layers, each in its static
-    /// field plus what it sees of the others on its own layer at
+    /// The summed energy of the members on any layers, each times its
+    /// weight, in its static field plus what it sees of the others on its
+    /// own layer at
     /// `polylines` as `seen` shows them, with vias at `positions` among
     /// them, a section with its bend-radius hinge; its gradient at every
     /// vertex of every chain and centreline, with the vertices of `masks`
@@ -469,11 +496,14 @@ impl Members {
                     add_to(&mut gradient, &bend_gradient);
                     bend
                 });
+                // Weighed as a whole, its obstacle term's pull on the
+                // others' edges and vias with it, through the slope.
+                let w = member.weight;
                 Terms {
-                    own: shape + obstacle,
-                    bend,
-                    gradient,
-                    slope,
+                    own: w * (shape + obstacle),
+                    bend: bend.map(|b| w * b),
+                    gradient: gradient.into_iter().map(|g| scaled(w, g)).collect(),
+                    slope: slope.into_iter().map(|s| w * s).collect(),
                 }
             })
             .collect();
@@ -570,7 +600,8 @@ impl Members {
     }
 
     /// Per member, each vertex's stiffness under its obstacle term at
-    /// `polylines` (`energy::quadrature::edge_curvature`), with what it
+    /// `polylines` (`energy::quadrature::edge_curvature`), times its
+    /// weight, with what it
     /// sees of its static field and the others as `energy` finds it,
     /// `listed` and `statics` as there. Only the member's own quadrature
     /// points count: where its edges are what another member's term sees,
@@ -590,8 +621,9 @@ impl Members {
         let curvature = Curvature::obstacle(params);
         polylines
             .par_iter()
+            .zip(&self.members)
             .enumerate()
-            .map(|(i, points)| {
+            .map(|(i, (points, member))| {
                 let mine = fields.bounds[i]..fields.bounds[i + 1];
                 edge_curvature(
                     points,
@@ -601,6 +633,9 @@ impl Members {
                     &curvature,
                     params.points_per_edge,
                 )
+                .into_iter()
+                .map(|s| member.weight * s)
+                .collect()
             })
             .collect()
     }
@@ -675,6 +710,8 @@ mod tests {
             width: 0.2,
             contacts: vec![],
             section: None,
+            weighs_as: None,
+            weight: 1.0,
         }
     }
 

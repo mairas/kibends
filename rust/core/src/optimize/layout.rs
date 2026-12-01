@@ -15,9 +15,10 @@
 //! diagonal second derivative of the energy, the larger over x and y, from
 //! the length term (`length_stiffness`), each member's obstacle term at its
 //! own quadrature points (`members::Members::stiffness`) and each moving
-//! via's obstacle term (`problem::Problem::via_stiffness`), without the
-//! distance field's own curvature (`energy::edge_curvature`). It leaves out
-//! the pull of a member's obstacle term on another member's edges, the
+//! via's obstacle term (`problem::Problem::via_stiffness`), each times the
+//! weight the energy gives it (`problem::Problem::weigh_by_width`), without
+//! the distance field's own curvature (`energy::edge_curvature`). It leaves
+//! out the pull of a member's obstacle term on another member's edges, the
 //! pairwise via term, and the limits: the contact stops, a section's
 //! bend-radius hinge and what only stops a via (its zones' outside, its
 //! own net's stops and the moving vias of its net). Within its standoff a
@@ -118,13 +119,14 @@ pub fn start_of(layout: &Layout, positions: &[V2]) -> Vec<f64> {
 }
 
 /// Each of `layout`'s variables' stiffness under the length term at its
-/// start: Σ 1/l over the edges at the vertices it moves.
-pub fn length_stiffness(layout: &Layout) -> Vec<f64> {
+/// start: Σ w/l over the edges at the vertices it moves, w the weight of
+/// the member the edge is of, from `weights`.
+pub fn length_stiffness(layout: &Layout, weights: &[f64]) -> Vec<f64> {
     let mut stiffness = vec![0.0; layout.count];
-    for (points, index) in layout.starts.iter().zip(&layout.index) {
+    for ((points, index), &weight) in layout.starts.iter().zip(&layout.index).zip(weights) {
         let inverse: Vec<f64> = points
             .windows(2)
-            .map(|w| 1.0 / maximum((w[1] - w[0]).norm(), MIN_EDGE_LENGTH))
+            .map(|w| weight * (1.0 / maximum((w[1] - w[0]).norm(), MIN_EDGE_LENGTH)))
             .collect();
         for side in 0..2 {
             for (k, &inv) in inverse.iter().enumerate() {
@@ -220,11 +222,29 @@ mod tests {
         ]];
         let layout = layout(starts, &[vec![true, false, true]], &[], &[]);
         let reference = REFERENCE_EDGES / 0.1;
-        assert_eq!(length_stiffness(&layout), vec![reference]);
+        assert_eq!(length_stiffness(&layout, &[1.0]), vec![reference]);
         // Stiffer scales down, and nothing scales above 1.
         assert_eq!(
             scale(&[0.0, reference, 4.0 * reference], 0.1),
             vec![1.0, 1.0, 1.0, 1.0, 0.5, 0.5]
+        );
+    }
+
+    #[test]
+    fn the_length_stiffness_of_a_shared_end_takes_each_member_s_weight() {
+        let starts = vec![
+            vec![V2::new(0.0, 0.0), V2::new(0.1, 0.0)],
+            vec![V2::new(0.1, 0.0), V2::new(0.3, 0.0)],
+        ];
+        let groups = vec![vec![(0, End::Last), (1, End::First)]];
+        let masks = [vec![true, false], vec![false, true]];
+        let layout = layout(starts, &masks, &groups, &[]);
+        assert_eq!(layout.count, 1);
+        // Weights 4 and 2 over edges of 0.1 and 0.2 mm.
+        let stiffness = length_stiffness(&layout, &[4.0, 2.0])[0];
+        assert!((stiffness - (4.0 / 0.1 + 2.0 / 0.2)).abs() < 1e-12);
+        assert!(
+            (length_stiffness(&layout, &[1.0, 1.0])[0] - (1.0 / 0.1 + 1.0 / 0.2)).abs() < 1e-12
         );
     }
 

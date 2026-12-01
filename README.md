@@ -143,6 +143,14 @@ for each other. Signal vias are also drawn toward their ground return vias
 and through-hole ground pins
 ([Return vias](https://github.com/mairas/kibends/blob/main/docs/return-vias.md)).
 
+Wide tracks weigh more than thin ones: each track's length counts in
+proportion to its width, as its resistive loss does when widths are sized
+for current, so where a wide track and a thin one compete for room, the
+thin one gives way. Where widths do not follow current, such as wide
+ground returns or widths set for impedance, turn off Weight by width in
+the panel, or pass `--equal-weight`, so that every track weighs the same
+([Track width](https://github.com/mairas/kibends/blob/main/docs/panel.md#track-width)).
+
 ## Command line
 
 `kibends smooth` does the same as the panel's Run. It needs a

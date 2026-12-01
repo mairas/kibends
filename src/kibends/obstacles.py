@@ -388,6 +388,10 @@ class ChainCentreline:
     """Its net's netclass clearance in mm."""
     points: FloatArray
     """Its polyline, (n, 2) in mm."""
+    weighs_as: float | None = None
+    """The width in mm it weighs as when tracks are weighed by width, where
+    that is not `width`: a stub's, the width of the track it hangs off
+    (`chain.Chain.weighs_as`). None for `width`."""
 
 
 class ChainField:

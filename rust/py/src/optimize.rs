@@ -1022,9 +1022,9 @@ fn advance(
     Ok((word, iteration))
 }
 
-/// Whether a problem of `members` moving members and `vias` moving vias
+/// Whether a problem whose moving members and vias weigh `weight` in sum
 /// has stalled: over `window` bursts its `lowest` energy fell by no more
-/// than `tolerance` for each member and via, and its tracks' summed
+/// than `tolerance` for each unit of that weight, and its tracks' summed
 /// `lengths` by no more than one tolerance
 /// (`kibends_core::optimize::stalled`).
 #[gen_stub_pyfunction]
@@ -1034,8 +1034,7 @@ fn stalled(
     lengths: Vec<f64>,
     window: usize,
     tolerance: f64,
-    members: usize,
-    vias: usize,
+    weight: f64,
 ) -> PyResult<bool> {
     check_count("lengths", lengths.len(), lowest.len())?;
     let settings = Settings {
@@ -1050,7 +1049,7 @@ fn stalled(
             gtol: 0.0,
         },
     };
-    Ok(core::stalled(&lowest, &lengths, &settings, members, vias))
+    Ok(core::stalled(&lowest, &lengths, &settings, weight))
 }
 
 /// Registers the run loop's classes and function in `m`.

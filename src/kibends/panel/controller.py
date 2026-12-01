@@ -629,7 +629,12 @@ class Controller:
             return
         f = self._fields
         self._set(
-            replace(PanelFields(), ground_nets=f.ground_nets, time_limit=f.time_limit)
+            replace(
+                PanelFields(),
+                ground_nets=f.ground_nets,
+                time_limit=f.time_limit,
+                weight_by_width=f.weight_by_width,
+            )
         )
 
     def _set(self, fields: PanelFields) -> None:

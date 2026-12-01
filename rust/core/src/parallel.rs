@@ -69,6 +69,8 @@ mod tests {
             width: 0.2,
             contacts: vec![],
             section: None,
+            weighs_as: None,
+            weight: 1.0,
         }
     }
 
@@ -102,6 +104,7 @@ mod tests {
                     radius: 0.3,
                 }),
                 stops: None,
+                weight: 1.0,
             }],
             repel: ViaSight::new(&rings, &[vec![]], CHAINS),
             stop: ViaSight::new(&[vec![]], &[vec![]], CHAINS),

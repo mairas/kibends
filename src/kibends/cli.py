@@ -361,8 +361,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         metavar="MM",
         help="A problem also settles when, over --stall-window of its bursts, "
         "its energy, in mm of track length, improves by less than this for "
-        "each of its moving chains and vias, and its tracks' summed length by "
-        "less than this "
+        "each unit of its moving chains' and vias' summed weight, and its "
+        "tracks' summed length, each times its weight, by less than this; "
+        "each weight is its width over the narrowest selected track's, or 1 "
+        "with --equal-weight "
         f"(default: {DEFAULT_SETTINGS.stall_tolerance:g})",
     )
     smooth_parser.add_argument(
@@ -418,6 +420,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "and goes on with the best result found so far; so "
         "it takes the time at most once per spacing, besides its overrun "
         "(default: no limit)",
+    )
+    smooth_parser.add_argument(
+        "--equal-weight",
+        action="store_true",
+        help="Give every selected track the same weight. By default each "
+        "track's energy is weighed by its width, so that where a wide track "
+        "and a thin one compete for room, the thin one gives way; use this "
+        "where widths do not follow current, such as wide ground returns or "
+        "impedance-set widths",
     )
     smooth_parser.add_argument(
         "--all",
@@ -514,6 +525,7 @@ def smooth_options(args: argparse.Namespace) -> SmoothOptions:
             lbfgs_ftol=args.lbfgs_ftol,
             lbfgs_gtol=args.lbfgs_gtol,
             time_limit=args.time_limit,
+            weight_by_width=not args.equal_weight,
             scope=ScopeOption.BOARD if args.all else ScopeOption.SELECTION,
             dry_run=args.dry_run,
             plot=args.plot,

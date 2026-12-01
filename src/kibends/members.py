@@ -59,7 +59,8 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
     others as and the nets it ignores (`viewer_of`), the tracks it shows
     (`shown`), its body's field, width and contacts (`body_of`), and a
     section's offset, its bend-radius limit and spacing, which set its fold
-    length, and, `hinged`, its bend-radius hinge."""
+    length, and, `hinged`, its bend-radius hinge; the width it weighs as
+    (`ChainCentreline.weighs_as`)."""
     own, ignored = viewer_of(member)
     body = body_of(member)
     contacts = [core_field(field) for _, field in body.contacts]
@@ -84,6 +85,7 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
         limit,
         spacing,
         hinged,
+        body.centreline.weighs_as,
     )
 
 

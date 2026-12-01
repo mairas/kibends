@@ -92,7 +92,10 @@ Where three or more selected tracks of one net meet at their ends, the
 selection branches. It is split into chains that end at the junction. The
 junction moves with them unless other copper of the net holds it, and the
 branches meet at one point again in the result. Tracks of two widths that
-meet end to end, as where a route narrows, branch the same way.
+meet end to end, as where a route narrows, branch the same way. Since wide
+tracks weigh more, such a junction moves toward the wide side, and a loose
+neck-down slides to the wide route's other end
+([Track width](panel.md#track-width)).
 
 A track that ends on the middle of another, a T, branches there too: the
 other track is split at the point nearest the end, and the end moves onto

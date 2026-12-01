@@ -1014,6 +1014,7 @@ def _chain_inputs(
             chain.width,
             snapshot.clearance(chain.net),
             np.array(chain.points),
+            chain.weighs_as,
         )
         inputs.append(
             ChainInput(

@@ -239,6 +239,28 @@ class TestEditing:
 
         assert w.controller.fields == PanelFields(time_limit="5", allow_via_in_pad=True)
 
+    def test_weight_by_width_is_on_and_shown_without_advanced(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+
+        assert w.weight_by_width.isChecked()
+        assert w.weight_by_width.isVisible()
+        assert not w.advanced.isVisible()
+
+    def test_weight_by_width_off_reaches_the_runs_settings(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+
+        w.weight_by_width.click()
+        w.run_button.click()
+        settle()
+
+        assert w.controller.fields == PanelFields(weight_by_width=False)
+        assert not run.options[0].settings.weight_by_width
+
     def test_each_edit_holds_its_own_field(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:
@@ -373,12 +395,14 @@ class TestEditing:
         w.disclosure.click()
         w.edits[Field.REPULSION].setText("0.9")
         QTest.keyClicks(w.edits[Field.TIME_LIMIT], "5")
+        w.weight_by_width.click()
         w.edits[Field.REPULSION].textEdited.emit("0.9")
 
         w.restore.click()
 
         assert w.edits[Field.REPULSION].text() == "0.5"
         assert w.edits[Field.TIME_LIMIT].text() == "5"
+        assert not w.weight_by_width.isChecked()
 
     def test_fields_are_read_only_while_running(
         self, window: Callable[[Scripted], PanelWindow]
@@ -392,6 +416,7 @@ class TestEditing:
             read_only.append(
                 all(e.isReadOnly() for e in w.edits.values())
                 and w.nets.isReadOnly()
+                and not w.weight_by_width.isEnabled()
                 and not w.via_in_pad.isEnabled()
                 and not w.restore.isEnabled()
             )
