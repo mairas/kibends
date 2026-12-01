@@ -26,6 +26,10 @@ whose copper meets the pad's there, or a zone whose region there meets it
 (`_pad_connections`), as kistitch's `returnvia` counts the layers a layer
 change connects on. Vias and pads share each zone region, built once.
 
+Each net's clearance is its netclass's. Between the two nets of a diff
+pair whose netclass sets a diff-pair gap narrower than its clearance, the
+clearance is that gap instead (`pair_gaps`), as KiCad's DRC applies it.
+
 The same read records the copper layers each net's zones cover
 (`zone_layers`, rule areas left out) and the nets with zones, vias or pads
 (`copper_nets`). From these `BoardSnapshot.ground_nets` resolves the
@@ -47,6 +51,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from itertools import pairwise
+from types import MappingProxyType
 from typing import NamedTuple, cast
 
 import kipy.board
@@ -57,6 +62,7 @@ from google.protobuf.message import Message
 from kipy import common_types
 from kipy.errors import ApiError
 from kipy.geometry import PolygonWithHoles, PolyLine, Vector2
+from kipy.project_types import NetClass
 from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_types_pb2 import (
     BoardLayer,
@@ -84,6 +90,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 
+from kibends import _core
 from kibends.chain import (
     NM_PER_MM,
     Contact,
@@ -402,6 +409,9 @@ class LayerSnapshot:
     clearances: Mapping[str, float]
     """Netclass clearance per net name, in mm."""
     default_clearance: float
+    pair_gaps: Mapping[str, float] = MappingProxyType({})
+    """By net, the clearance it keeps from the other net of its diff pair
+    instead of the netclass clearance, mm (`_pair_gaps`)."""
 
     def clearance(self, net: str) -> float:
         """The net's netclass clearance; the Default one for no net."""
@@ -466,6 +476,9 @@ class BoardSnapshot:
     clearances: Mapping[str, float]
     """Netclass clearance of every net on the board, in mm."""
     default_clearance: float
+    pair_gaps: Mapping[str, float]
+    """By net, the clearance it keeps from the other net of its diff pair
+    instead of the netclass clearance, mm (`_pair_gaps`)."""
     via_contacts: Mapping[str, tuple[ViaContact, ...]]
     """By via id, for the vias asked for: the same-net copper touching each,
     or the copper it carries, on any copper layer it spans, the via itself
@@ -543,7 +556,8 @@ class BoardSnapshot:
             *(v.net for v in vias),
             *(g.net for gs in graphics.values() for g in gs),
         } - {""}
-        clearances = _read_clearances(board, sorted(nets), default_clearance)
+        classes = _read_netclasses(board, sorted(nets))
+        clearances = _clearances(classes, default_clearance)
         tracks = {
             layer: tuple(
                 _read_track(t) for t in all_tracks if canonical_name(t.layer) == layer
@@ -568,6 +582,7 @@ class BoardSnapshot:
             edge_paths=tuple(tuple(path) for path in read_edge_paths(shapes)),
             clearances=clearances,
             default_clearance=default_clearance,
+            pair_gaps=_pair_gaps(classes, clearances),
             via_contacts=_via_contacts(
                 board,
                 {
@@ -628,6 +643,7 @@ class BoardSnapshot:
             edge_paths=self.edge_paths,
             clearances=self.clearances,
             default_clearance=self.default_clearance,
+            pair_gaps=self.pair_gaps,
         )
         logger.debug(
             f"Snapshot of {layer}: {len(snap.pads)} pads, {len(snap.tracks)} tracks, "
@@ -1458,17 +1474,56 @@ def _default_clearance(board: kipy.board.Board) -> float:
     return FALLBACK_CLEARANCE
 
 
-def _read_clearances(
-    board: kipy.board.Board, nets: Sequence[str], default: float
-) -> dict[str, float]:
-    """The netclass clearance of each net, mm."""
+def _read_netclasses(
+    board: kipy.board.Board, nets: Sequence[str]
+) -> dict[str, NetClass]:
+    """The effective netclass of each net."""
     if not nets:
         return {}
-    classes = board.get_netclass_for_nets([kbt.Net(name=n) for n in nets])
+    return board.get_netclass_for_nets([kbt.Net(name=n) for n in nets])
+
+
+def _clearances(classes: Mapping[str, NetClass], default: float) -> dict[str, float]:
+    """The netclass clearance of each net, mm."""
     return {
         name: default if nc.clearance is None else nc.clearance / NM_PER_MM
         for name, nc in classes.items()
     }
+
+
+def _pair_gaps(
+    classes: Mapping[str, NetClass], clearances: Mapping[str, float]
+) -> dict[str, float]:
+    """By net of a diff pair whose other net is among `classes`, the
+    clearance between the two where the netclass of either sets a diff-pair
+    gap narrower than its clearance: that gap, the larger of two.
+
+    KiCad's DRC adds a rule for each netclass whose diff-pair gap is
+    narrower than its clearance, setting the clearance to the gap between
+    copper of the netclass and copper of the other net of its pair
+    (`AB.isCoupledDiffPair()`): tracks, arcs, vias, pads and zones alike.
+    The rule overrides the larger netclass clearance of the two, and with
+    two such rules the one KiCad orders last wins, so the larger gap is
+    kept here."""
+    gaps: dict[str, float] = {}
+    for net in classes:
+        other = _core.complementary_net(net)
+        if other is None or other not in classes:
+            continue
+        narrower = [
+            gap
+            for n in (net, other)
+            if (gap := _gap(classes[n])) is not None and gap < clearances[n]
+        ]
+        if narrower:
+            gaps[net] = max(narrower)
+    return gaps
+
+
+def _gap(netclass: NetClass) -> float | None:
+    """The netclass's diff-pair gap, mm, None where it sets none."""
+    gap = netclass.diff_pair_gap
+    return None if gap is None else gap / NM_PER_MM
 
 
 def read_edge_paths(shapes: Iterable[kbt.BoardShape]) -> list[list[Point2]]:

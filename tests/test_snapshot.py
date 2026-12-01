@@ -42,6 +42,7 @@ from conftest import (
 from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.geometry import Vector2
+from kipy.project_types import NetClass
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType, ViaType, ZoneType
 from kipy.proto.common import ApiStatusCode
@@ -605,6 +606,69 @@ class TestClearances:
         )
 
         assert snapshot(fake, frozenset({"sel"})).clearance("HV") == pytest.approx(0.5)
+
+
+PAIR_NETS = ("/USB/D+", "/USB/D-")
+DIFF_CLEARANCE = 0.2
+DIFF_GAP = 0.15
+
+
+def pair_board(
+    plus: NetClass, minus: NetClass | None = None, *, nets: tuple[str, str] = PAIR_NETS
+) -> FakeBoard:
+    """A track of each of `nets`, `plus` the netclass of the first and
+    `minus`, or `plus`, of the second."""
+    a, b = nets
+    return FakeBoard(
+        tracks=[
+            kipy_track("a", a, (0, 0), (1, 0)),
+            kipy_track("b", b, (0, 1), (1, 1)),
+        ],
+        netclasses={a: plus, b: plus if minus is None else minus},
+    )
+
+
+class TestPairGaps:
+    def test_a_gap_narrower_than_the_clearance_is_kept_between_the_pair(self) -> None:
+        nc = netclass("Diff", DIFF_CLEARANCE, DIFF_GAP)
+
+        snap = snapshot(pair_board(nc))
+
+        assert snap.pair_gaps == pytest.approx(dict.fromkeys(PAIR_NETS, DIFF_GAP))
+
+    def test_no_gap_or_one_no_narrower_keeps_the_clearance(self) -> None:
+        bare = snapshot(pair_board(netclass("Diff", DIFF_CLEARANCE)))
+        wide = snapshot(pair_board(netclass("Diff", DIFF_CLEARANCE, 0.3)))
+
+        assert bare.pair_gaps == {}
+        assert wide.pair_gaps == {}
+
+    def test_nets_that_are_no_pair_keep_the_clearance(self) -> None:
+        nc = netclass("Diff", DIFF_CLEARANCE, DIFF_GAP)
+
+        snap = snapshot(pair_board(nc, nets=("/USB/D+", "/USB/DX")))
+
+        assert snap.pair_gaps == {}
+
+    def test_one_net_s_narrower_gap_holds_for_both(self) -> None:
+        # KiCad's rule fires for either net of the pair; with two gaps the
+        # wider one is kept, since KiCad's choice depends on rule order.
+        diff = netclass("Diff", DIFF_CLEARANCE, DIFF_GAP)
+        other = netclass("Other", 0.3)
+        wider = netclass("Wider", DIFF_CLEARANCE, 0.18)
+
+        one = snapshot(pair_board(diff, other))
+        both = snapshot(pair_board(diff, wider))
+
+        assert one.pair_gaps == pytest.approx(dict.fromkeys(PAIR_NETS, DIFF_GAP))
+        assert both.pair_gaps == pytest.approx(dict.fromkeys(PAIR_NETS, 0.18))
+
+    def test_a_slice_keeps_the_pair_gaps(self) -> None:
+        nc = netclass("Diff", DIFF_CLEARANCE, DIFF_GAP)
+
+        snap = layer_snapshot(pair_board(nc), "F.Cu")
+
+        assert snap.pair_gaps == pytest.approx(dict.fromkeys(PAIR_NETS, DIFF_GAP))
 
 
 class TestSameNetCopper:
