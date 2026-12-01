@@ -7,12 +7,14 @@ it hands over; it prints nothing.
 leave out from the project file (`rules.read_clearances`), reads the
 selection, or the whole board as `SmoothOptions.scope` asks (`ScopeOption`;
 what it read is called the selection below), and the board once, extracts
-the chains, cut at every selected via that may move, and, if any of them
-stays fixed, extracts them again with the chains through that via whole and
-its copper pinning. A diff pair's vias never move (`vias.may_move`), so no
-moving via carries a paired chain. Selected tracks that form no chain, stray
-zero-length tracks, stay on the board as unselected copper, and the chains
-are extracted again with them pinning. When a selected via may move and
+the chains, their tracks split at the centres of the board's vias on
+their centrelines (`chain.split_chains`) and cut at every selected via
+that may move, and, if any of them stays fixed, extracts them
+again with the chains through that via whole and its copper pinning. A
+diff pair's vias never move (`vias.may_move`), so no moving via carries a
+paired chain. Selected tracks that form no chain, stray zero-length
+tracks, stay on the board as unselected copper, and the chains are
+extracted again with them pinning. When a selected via may move and
 attraction is on, it finds the ground nets, logs them and classes every via
 by them, and hands the pairwise term the plated through-hole pads with a
 net that take part: every pad of a ground net, and each other one its
@@ -83,7 +85,7 @@ from kibends.energy import (
     ObstacleField,
     arc_lengths,
 )
-from kibends.inside import InsideClearanceError, arc_chords
+from kibends.inside import START_TOLERANCE, InsideClearanceError, arc_chords
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
     Board,
@@ -129,6 +131,7 @@ from kibends.snapshot import (
     read_board,
     read_selection,
     read_user_frame,
+    read_vias,
 )
 from kibends.via_moves import MovingVias
 from kibends.vias import (
@@ -252,16 +255,16 @@ class ChainReport:
     """The chain as the optimizer's and simplification's log lines name it
     (`ChainCentreline.description`)."""
     tracks: int
-    """Selected tracks it replaces, counting a track split at a junction in
-    each chain that has a part of it."""
+    """Selected tracks it replaces, counting a track split at a junction or
+    at a via's centre in each chain that has a part of it."""
     before: PolylineStats
     after: PolylineStats
     """Of the simplified result, or of the selection when unchanged."""
     rejected_edges: int
     changed: bool
     """False when the result equals the selected tracks and the chain shares
-    no track with a changed chain, since a track split at a junction is
-    replaced whole: then it is neither checked nor committed."""
+    no track with a changed chain, since a split track is replaced whole:
+    then it is neither checked nor committed."""
 
 
 @dataclass(frozen=True)
@@ -529,10 +532,10 @@ def _read(
     paired: bool = True,
 ) -> _Read:
     """Read the selection, or the whole board as `scope` asks, and the
-    copper it needs, split it into chains and judge which of its vias move,
-    giving positions in `frame`. When such a via may move and vias are
-    `paired`, find the ground nets, `ground_nets` if given, and name
-    them."""
+    copper it needs, split it into chains, its tracks split at the vias on
+    their centrelines, and judge which of its vias move, giving positions in
+    `frame`. When such a via may move and vias are `paired`, find the ground
+    nets, `ground_nets` if given, and name them."""
     match scope:
         case ScopeOption.SELECTION:
             selection = read_selection(board)
@@ -546,6 +549,10 @@ def _read(
     replaced = {s.id for s in selected if not s.locked}
     may = [v for v in selection.vias if may_move(v, selection.nets)]
     kept, locked = split_locked(selected)
+    # Unselected vias split tracks too, and every extraction below must split
+    # the same tracks, so the board's vias are read here, ahead of the rest of
+    # the board, and handed to its read.
+    board_vias = read_vias(board)
     # Selected vias without tracks that can be modified leave no chains: only
     # the stitching vias among them move.
     chained = bool(kept) or not selection.vias
@@ -560,6 +567,8 @@ def _read(
             frame=frame,
             left_out=lambda _line: None,
             cuts=chain_cuts(may, selection.vias),
+            vias=board_vias,
+            via_tolerance=START_TOLERANCE,
         )
         if may and chained
         else [],
@@ -571,6 +580,7 @@ def _read(
         board,
         {s.layer for s in selected if not s.locked},
         may,
+        board_vias=board_vias,
         carried=carried,
         every_copper_layer=bool(may),
         with_pad_connections=grounded,
@@ -583,7 +593,14 @@ def _read(
     notes: list[str] = []
     chains = (
         _extract_chains(
-            kept, locked, snapshots, may, selection.vias, frame, notes.append
+            kept,
+            locked,
+            snapshots,
+            may,
+            selection.vias,
+            board_vias,
+            frame,
+            notes.append,
         )
         if chained
         else []
@@ -600,7 +617,14 @@ def _read(
     if chained and {v.id for v in moving} != {v.id for v in may}:
         notes = []
         chains = _extract_chains(
-            kept, locked, snapshots, moving, selection.vias, frame, notes.append
+            kept,
+            locked,
+            snapshots,
+            moving,
+            selection.vias,
+            board_vias,
+            frame,
+            notes.append,
         )
     chains, snapshots = _leave_out(
         _Extracted(kept, locked, snapshots, chains, notes),
@@ -677,7 +701,14 @@ def _leave_out(
         return [], snapshots
     return (
         _extract_chains(
-            still, locked, snapshots, moving, selected, frame, logger.debug
+            still,
+            locked,
+            snapshots,
+            moving,
+            selected,
+            whole.vias,
+            frame,
+            logger.debug,
         ),
         snapshots,
     )
@@ -917,15 +948,17 @@ def _extract_chains(
     snapshots: Mapping[str, LayerSnapshot],
     moving: Sequence[Via],
     selected: Sequence[Via],
+    board_vias: Sequence[Via],
     frame: UserFrame,
     left_out: Callable[[str], None],
 ) -> list[Chain]:
     """The chains of the selection split into `kept` and `locked`, held by
     the same-net copper of their layers but the vias `moving`: pinned where
-    it touches them, or, for pads and vias, kept by a vertex inside. The
-    vias `moving` cut the chains through their centres instead, and carry
-    the ends they own among the `selected` ones. Each piece that forms no
-    chain is said to `left_out`."""
+    it touches them, or, for pads and vias, kept by a vertex inside. Its
+    tracks are split at the centres of the `board_vias` on their
+    centrelines (`chain.split_chains`). The vias `moving` cut the chains
+    through their centres instead, and carry the ends they own among the
+    `selected` ones. Each piece that forms no chain is said to `left_out`."""
     ids = {v.id for v in moving}
 
     def copper(layer: str, net: str) -> list[SameNetCopper]:
@@ -942,6 +975,8 @@ def _extract_chains(
         frame=frame,
         left_out=left_out,
         cuts=chain_cuts(moving, selected),
+        vias=board_vias,
+        via_tolerance=START_TOLERANCE,
     )
 
 
@@ -1322,7 +1357,7 @@ def _changed_with_shared_tracks(
     chains: Sequence[Chain], changed: Sequence[bool]
 ) -> list[bool]:
     """`changed`, spread to every chain that shares a track with a changed
-    one, since a track split at a junction is replaced whole."""
+    one, since a split track is replaced whole."""
     groups = shared_track_groups([c.segment_ids for c in chains])
     replaced = {g for g, ch in zip(groups, changed, strict=True) if ch}
     return [g in replaced for g in groups]

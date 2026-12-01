@@ -121,8 +121,8 @@ def commit_chains(
     """
     if not chains and not vias:
         raise ValueError("Nothing to commit")
-    # A track split at a junction, or an arc, belongs to each chain that has
-    # a part of it, and is deleted once.
+    # A track split at a junction or at a via's centre, or an arc, belongs
+    # to each chain that has a part of it, and is deleted once.
     track_ids = list(dict.fromkeys(i for chain, _ in chains for i in chain.segment_ids))
     current, current_vias = _unchanged_items(board, track_ids, selected, vias, arcs)
     new_items: list[Wrapper] = [
