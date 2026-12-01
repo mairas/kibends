@@ -19,8 +19,7 @@
 //! weight the energy gives it (`problem::Problem::weigh_by_width`), without
 //! the distance field's own curvature (`energy::edge_curvature`). It leaves
 //! out the pull of a member's obstacle term on another member's edges, the
-//! pairwise via term, and the limits: the contact stops, a section's
-//! bend-radius hinge and what only stops a via (its zones' outside, its
+//! pairwise via term, and the limits: a section's bend-radius hinge and what only stops a via (its zones' outside, its
 //! own net's stops and the moving vias of its net). Within its standoff a
 //! limit is stiff toward it alone, and the one scale of a variable's two
 //! coordinates, from the larger, would freeze the moves along it: two vias

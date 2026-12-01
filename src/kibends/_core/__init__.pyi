@@ -84,8 +84,6 @@ __all__ = [
     "check_bend_radius",
     "combine_fields",
     "complementary_net",
-    "contact_stops",
-    "contacts_left",
     "count_violations",
     "diff_pair_nets",
     "edge_bend_radii",
@@ -541,12 +539,12 @@ class Member:
     A chain, or a coupled section as its centreline
     (`kibends_core::members::Member`).
     """
-    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, contacts: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None) -> Member:
+    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None) -> Member:
         r"""
         On `layer`, keeping clear of the others as the track `viewer`,
         ignoring the tracks of the nets `ignored`, showing the others the
-        tracks `shown`, in its static `field`, its contact stops weighed by
-        `width` and its contacts' regions `contacts`; a coupled section with
+        tracks `shown`, in its static `field`, of track width `width`; a
+        coupled section with
         its `section` offset, its bend-radius `limit`, none for none, and
         `spacing`, the one the centreline is laid out at, which set its fold
         length (`kibends_core::members::Section::layout_limits`), and with
@@ -781,11 +779,11 @@ class Problem:
         r"""
         The lists for the evaluations of one objective, made for `seen`.
         """
-    def total(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], positions: numpy.typing.NDArray[numpy.float64], masks: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], contact_of: typing.Sequence[numpy.typing.NDArray[numpy.intp]], seen: Seen, lookups: typing.Optional[Lookups] = None) -> tuple[builtins.float, builtins.list[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]]:
+    def total(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], positions: numpy.typing.NDArray[numpy.float64], masks: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], seen: Seen, lookups: typing.Optional[Lookups] = None) -> tuple[builtins.float, builtins.list[numpy.typing.NDArray[numpy.float64]], numpy.typing.NDArray[numpy.float64]]:
         r"""
         The problem's energy at `polylines` and `positions`, the members'
-        terms with the vertices of `masks` zeroed and each vertex's contact
-        by `contact_of`, -1 for none, as `seen` shows them, and its gradient
+        terms with the vertices of `masks` zeroed, as `seen` shows them, and
+        its gradient
         at every vertex and every via's centre; searching through
         `lookups`, made for `seen`, if given. Raises ValueError if the
         members' energy is not finite.
@@ -807,14 +805,14 @@ class Problem:
         `polylines` and `positions` as
         `seen` shows them, searching through `lookups` if given.
         """
-    def objective(self, starts: typing.Sequence[numpy.typing.NDArray[numpy.float64]], index: typing.Sequence[numpy.typing.NDArray[numpy.intp]], offsets: typing.Sequence[numpy.typing.NDArray[numpy.float64]], via_index: numpy.typing.NDArray[numpy.intp], count: builtins.int, masks: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], contact_of: typing.Sequence[numpy.typing.NDArray[numpy.intp]], seen: Seen, lookups: typing.Optional[Lookups] = None) -> Objective:
+    def objective(self, starts: typing.Sequence[numpy.typing.NDArray[numpy.float64]], index: typing.Sequence[numpy.typing.NDArray[numpy.intp]], offsets: typing.Sequence[numpy.typing.NDArray[numpy.float64]], via_index: numpy.typing.NDArray[numpy.intp], count: builtins.int, masks: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], seen: Seen, lookups: typing.Optional[Lookups] = None) -> Objective:
         r"""
         The problem's energy as a function of a burst's variables, laid out
         from `starts` with each vertex's variable in `index`, -1 where it
         stays, and its offset from it in `offsets`, each via's variable in
         `via_index`, of `count` variables; with what each member sees of the
-        others as `seen`, the energy `masks` and each vertex's contact by
-        `contact_of`, searching through `lookups` if given.
+        others as `seen` and the energy `masks`, searching through `lookups`
+        if given.
         """
 
 @typing.final
@@ -832,11 +830,6 @@ class ProblemState:
     def masks(self) -> builtins.list[numpy.typing.NDArray[numpy.bool_]]:
         r"""
         Each member's pinned vertices.
-        """
-    @property
-    def contact_of(self) -> builtins.list[numpy.typing.NDArray[numpy.intp]]:
-        r"""
-        Each member's vertices' contacts, -1 for none.
         """
     @property
     def positions(self) -> numpy.typing.NDArray[numpy.float64]:
@@ -902,12 +895,11 @@ class ProblemState:
         Whether it has not reached the final level
         (`kibends_core::optimize::state::State::before_final`).
         """
-    def __new__(cls, energy: Problem, originals: typing.Sequence[numpy.typing.NDArray[numpy.float64]], anchors: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], contacts: typing.Sequence[typing.Sequence[builtins.int]], held: typing.Sequence[builtins.bool], starts: numpy.typing.NDArray[numpy.float64], carried: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool, tuple[builtins.float, builtins.float]]]], copper: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stop_parts: typing.Sequence[typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]]], groups: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], sight: ViaSight, spacing: builtins.float, coarse_spacings: typing.Sequence[builtins.float], settled_change: builtins.float, stall_window: builtins.int, stall_tolerance: builtins.float, burst_maxiter: builtins.int, ftol: builtins.float, gtol: builtins.float) -> ProblemState:
+    def __new__(cls, energy: Problem, originals: typing.Sequence[numpy.typing.NDArray[numpy.float64]], anchors: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], held: typing.Sequence[builtins.bool], starts: numpy.typing.NDArray[numpy.float64], carried: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool, tuple[builtins.float, builtins.float]]]], copper: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stop_parts: typing.Sequence[typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]]], groups: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], sight: ViaSight, spacing: builtins.float, coarse_spacings: typing.Sequence[builtins.float], settled_change: builtins.float, stall_window: builtins.int, stall_tolerance: builtins.float, burst_maxiter: builtins.int, ftol: builtins.float, gtol: builtins.float) -> ProblemState:
         r"""
         The problem of `energy`'s members and moving vias: per member, its
-        centreline as given (`originals`), its pinned vertices (`anchors`),
-        the vertex that keeps each of its contacts (`contacts`) and whether
-        it is `held`, a section's bend-radius limit coming with its member
+        centreline as given (`originals`), its pinned vertices (`anchors`)
+        and whether it is `held`, a section's bend-radius limit coming with its member
         in `energy`; per via, its centre (`starts`), the chain ends it `carried`, each the member,
         whether it is its last point and its offset from the centre, its
         static `copper` and what only stops it in parts (`stop_parts`); the
@@ -922,11 +914,10 @@ class ProblemState:
         The summed length of the selected tracks at their current shapes,
         a section's as its two tracks, mm.
         """
-    def member(self, k: builtins.int, best: builtins.bool) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.bool_], numpy.typing.NDArray[numpy.intp], builtins.int]:
+    def member(self, k: builtins.int, best: builtins.bool) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.bool_], builtins.int]:
         r"""
         Member k's best state, with `best`, else its input: its polyline,
-        its pinned vertices, each vertex's contact, -1 for none, and its
-        rejected edges.
+        its pinned vertices and its rejected edges.
         """
     def via(self, k: builtins.int, best: builtins.bool) -> tuple[tuple[builtins.float, builtins.float], builtins.int]:
         r"""
@@ -1418,20 +1409,6 @@ def complementary_net(name: builtins.str) -> typing.Optional[builtins.str]:
     r"""
     The name the other net of a diff pair would have, by KiCad's router's
     rule, or None (`kibends_core::pairs::complementary_net`).
-    """
-
-def contact_stops(points: numpy.typing.NDArray[numpy.float64], contact_of: numpy.typing.NDArray[numpy.intp], within: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], width: builtins.float, limit: Integrand) -> tuple[builtins.float, numpy.typing.NDArray[numpy.float64]]:
-    r"""
-    The stops that keep each vertex of `points` that keeps a contact inside
-    its region among `within`, and their gradient at every vertex
-    (`kibends_core::contacts::contact_stops`).
-    """
-
-def contacts_left(points: numpy.typing.NDArray[numpy.float64], contact_of: numpy.typing.NDArray[numpy.intp], within: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], tolerance: builtins.float) -> numpy.typing.NDArray[numpy.bool_]:
-    r"""
-    The vertices of `points` that keep a contact and lie outside its region
-    among `within` by more than `tolerance`
-    (`kibends_core::contacts::contacts_left`).
     """
 
 def count_violations(inside: numpy.typing.NDArray[numpy.bool_], cut: numpy.typing.NDArray[numpy.bool_], anchors: numpy.typing.NDArray[numpy.bool_]) -> builtins.int:

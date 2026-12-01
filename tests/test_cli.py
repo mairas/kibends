@@ -95,7 +95,6 @@ from kibends.pairs import GAP_TOLERANCE, BendCheck, offset_pair
 from kibends.polylines import measure
 from kibends.results import PairResult, PolylineStats, RunResult, Termination
 from kibends.snapshot import (
-    CONTACT_MARGIN,
     KICAD_MAX_ERROR,
     BoardSnapshot,
     Disc,
@@ -6016,22 +6015,34 @@ class TestPairs:
         assert (pair.sections, pair.held) == (1, 0)
 
     @pytest.mark.usefixtures("unrefused")
-    def test_pins_inside_a_section_hold_it_there_and_let_its_turn_round(
+    def test_pads_beside_a_pair_join_it_by_stubs_and_let_its_turn_round(
         self, connect: Connector, log: list[str], reports: list[pipeline.RunReport]
     ) -> None:
+        # Each track passes its pads off their anchors: a stub joins each
+        # anchor, and the junction at the TVS pad splits the pair in two.
         board = connect.to(tvs_board())
 
         run()
 
         assert board.calls == COMMIT_CALLS
         assert not unexpected_warnings(log)
-        ((pair,),) = (r.pairs for r in reports)
-        assert (pair.sections, pair.held) == (1, 0)
+        assert [(p.sections, p.held) for r in reports for p in r.pairs] == [
+            (1, 0),
+            (1, 0),
+        ]
         lines = by_net(board)
         coupled = box(-FAR, -FAR, TVS_CENTRELINE[-1][0], TVS_CENTRELINE[0][1])
         tracks: list[FloatArray] = []
-        for net, routed in zip(USB, tvs_tracks(), strict=True):
-            joined = linemerge(lines[net])
+        for net, routed, side in zip(USB, tvs_tracks(), (-1.0, 1.0), strict=True):
+            x = float(routed[0][0]) + side * TVS_PAD_SHIFT
+            anchors = {(x, float(routed[0][1])), (x, TVS_PADS_Y)}
+            stubs = [
+                s
+                for s in lines[net]
+                if any(s.boundary.distance(Point(a)) <= NM_ROUNDING for a in anchors)
+            ]
+            assert len(stubs) == len(anchors)
+            joined = linemerge([s for s in lines[net] if s not in stubs])
             assert isinstance(joined, LineString)
             assert joined.distance(Point(routed[0][0], TVS_PADS_Y)) <= NM_ROUNDING
             for corner in routed[1:3]:
@@ -6041,13 +6052,13 @@ class TestPairs:
         slack = GAP_TOLERANCE * TVS_GAP
         assert TVS_GAP - slack <= low <= high <= TVS_GAP + slack
 
-    def test_pair_past_same_net_pads_commits_smoothed_and_pinned(
+    def test_pair_past_same_net_pads_reaches_them_by_stubs(
         self, connect: Connector
     ) -> None:
         # As on the board of https://github.com/mairas/kibends/issues/42:
         # each track runs over the edge of a pad of its own net beyond the
-        # pair's corners. A pair keeps its contacts where they are, so each
-        # track stays pinned at the middle of its stretch over the pad.
+        # pair's corners. A stub joins each pad's anchor to the point of its
+        # track nearest it.
         inside = PAD_HALF_SIZE - PAD_OVERLAP
         pads = [
             kipy_pad(f"pad{net}", net, PADS_AT, 3.0 + side * (PAIR_HALF_PITCH + inside))
@@ -6059,18 +6070,23 @@ class TestPairs:
         run()
 
         assert board.calls == COMMIT_CALLS
-        lines = by_net(board)
+        routes: list[list[LineString]] = []
         for net, side in zip(USB, (1.0, -1.0), strict=True):
-            joined = linemerge(lines[net])
-            assert isinstance(joined, LineString)
+            lines = by_net(board)[net]
             y = 3.0 + side * PAIR_HALF_PITCH
+            anchor = Point(PADS_AT, y + side * inside)
+            (stub,) = [s for s in lines if s.distance(anchor) <= NM_ROUNDING]
+            assert stub.equals(LineString([(PADS_AT, y), anchor]))
+            routes.append([s for s in lines if s is not stub])
+            joined = linemerge(routes[-1])
+            assert isinstance(joined, LineString)
             assert (PADS_AT, y) in joined.coords
             # Both corners ahead of the pads are rounded off.
             mitre = math.tan(math.pi / 8) * PAIR_HALF_PITCH
             for corner in ((5.0, y - 3.0), (8.0, y)):
                 at = Point(corner[0] - side * mitre, corner[1])
                 assert joined.distance(at) >= ROUNDED_OFF
-        low, high = coupled_gaps(*lines.values())
+        low, high = coupled_gaps(*routes)
         assert PAIR_GAP - GAP_SLACK <= low <= high <= PAIR_GAP + GAP_SLACK
 
     @pytest.mark.parametrize(
@@ -7127,13 +7143,6 @@ def test_a_sharp_pair_held_as_routed_commits_nothing(
     assert board.calls == []
 
 
-def pad_inside(at: tuple[float, float]) -> BaseGeometry:
-    """Where a vertex keeping the fake board's pad at `at` may lie."""
-    x, y = at
-    h = PAD_HALF_SIZE - CONTACT_MARGIN
-    return box(x - h, y - h, x + h, y + h)
-
-
 def committed_route(board: CommitBoard) -> LineString:
     """The created tracks, joined into one route."""
     joined = linemerge([segment(t) for t in cast(list[kbt.Track], board.created)])
@@ -7142,13 +7151,13 @@ def committed_route(board: CommitBoard) -> LineString:
 
 
 @pytest.mark.usefixtures("coarse_optimizer")
-class TestContacts:
+class TestPads:
     def test_a_tap_ending_in_a_pad_on_the_trunk_stays_on_the_trunk(
         self, connect: Connector
     ) -> None:
         # The tap's end lies in a pad and its copper on the trunk's: the pad
-        # keeps it from joining the trunk, so it must not slide off it. The
-        # ends lie off their pads' anchors, so that they may slide.
+        # keeps it from joining the trunk, and it is their one connection,
+        # so it stays where it is.
         route = [
             kipy_track("trunk", "SIG", (0, 0), (10, 0), width=WIDTH),
             kipy_track("tap", "SIG", (5, 0.2), (5, 3), width=WIDTH),
@@ -7176,12 +7185,12 @@ class TestContacts:
         trunk = merged.geoms[ending.index(False)]
         assert trunk.distance(tap_end) <= WIDTH
 
-    def test_a_route_from_a_resistor_pad_slides_within_it_and_stays_connected(
+    def test_a_route_ending_in_a_pad_off_its_anchor_ends_on_the_anchor(
         self, connect: Connector
     ) -> None:
-        # One track lies inside pad 1, the corner where the second leaves it
-        # on the pad's edge: pinned at both, the route could not move. The
-        # route starts off the pad's anchor, so that its end may slide.
+        # The route's end lies in the pad 50 um off its anchor, and its
+        # second corner on the pad's edge: a stub carries it on to the
+        # anchor, and the rest is free.
         pad = (-0.05, 0.0)
         edge = pad[0] + PAD_HALF_SIZE
         route = [
@@ -7201,16 +7210,15 @@ class TestContacts:
         assert board.calls == COMMIT_CALLS
         assert sorted(board.deleted) == ["in", "out"]
         joined = committed_route(board)
-        start, end = joined.coords[0], joined.coords[-1]
-        assert end == (3, 3) or start == (3, 3)
-        near = start if end == (3, 3) else end
-        assert pad_inside(pad).covers(Point(near))
-        assert near != (0, 0)
+        assert {joined.coords[0], joined.coords[-1]} == {pad, (3, 3)}
+        assert joined.length < math.dist(pad, (edge, 0)) + math.dist((edge, 0), (3, 3))
 
-    def test_a_route_passing_over_a_pad_keeps_a_vertex_inside_it(
+    def test_a_route_passing_over_a_pad_reaches_its_anchor_by_a_stub(
         self, connect: Connector
     ) -> None:
-        # The corner lies in the pad, off its anchor.
+        # The corner lies in the pad, off its anchor; the route keeps a
+        # track to the anchor and stays one piece of copper.
+        anchor = (5.0, 0.9)
         route = [
             kipy_track("a", "SIG", (0, 0), (5, 1), width=WIDTH),
             kipy_track("b", "SIG", (5, 1), (10, 0), width=WIDTH),
@@ -7219,19 +7227,34 @@ class TestContacts:
             CommitBoard(
                 selection=list(route),
                 tracks=list(route),
-                pads=[kipy_pad("p", "SIG", 5, 0.9)],
+                pads=[kipy_pad("p", "SIG", *anchor)],
             )
         )
 
         run()
 
         assert board.calls == COMMIT_CALLS
-        joined = committed_route(board)
-        assert {joined.coords[0], joined.coords[-1]} == {(0, 0), (10, 0)}
-        inside = pad_inside((5, 0.9))
-        kept = [c for c in joined.coords[1:-1] if inside.covers(Point(c))]
-        assert kept
-        assert joined.length < 2 * math.hypot(5, 1)
+        created = created_on(board, BL.BL_F_Cu)
+        assert (nm(anchor[0]), nm(anchor[1])) in ends(created)
+        copper = unary_union([segment(t) for t in created])
+        assert isinstance(copper.buffer(NM_ROUNDING), shapely.Polygon)
+        assert all(copper.distance(Point(p)) <= NM_ROUNDING for p in ((0, 0), (10, 0)))
+
+    def test_a_track_ending_in_its_pad_in_line_with_the_anchor_commits_nothing(
+        self, connect: Connector
+    ) -> None:
+        # The stub goes straight on from the track's end to the anchor, so
+        # the route starts clear and straight, and nothing changes.
+        track = kipy_track("a", "SIG", (0, 3), (0, 0.15), width=WIDTH)
+        board = connect.to(
+            CommitBoard(
+                selection=[track], tracks=[track], pads=[kipy_pad("p", "SIG", 0, 0)]
+            )
+        )
+
+        run()
+
+        assert board.calls == []
 
     @pytest.mark.parametrize("kind", ["pad", "via"])
     def test_an_end_on_an_anchor_commits_exactly_there(

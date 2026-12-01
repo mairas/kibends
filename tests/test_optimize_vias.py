@@ -2014,7 +2014,7 @@ class TestViaStiffness:
         # A stop above the via, `gap` beyond its limit: its zone's edge, or
         # a moving via of its net hole to hole. Within the standoff its
         # hinge makes the via stiff toward it alone, and the scale leaves
-        # it out as it leaves out a member's contact stops; the copper
+        # it out as it leaves out a section's bend-radius hinge; the copper
         # beside the via gives what the scale keeps.
         if stop == "zone":
             scenario = alone(gap=WITHIN_FALLOFF, top=ALONE_Y + STITCH_MARGIN + gap)

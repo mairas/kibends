@@ -619,7 +619,6 @@ class TestMovableVias:
         movable, chains = judge([*front()], front(), [v])
 
         assert movable == []
-        assert all(c.slides == () for c in chains)
         assert sorted(p for c in chains for p in pinned_points(c)) == [
             (0, 0),
             BESIDE_A,
@@ -651,7 +650,6 @@ class TestMovableVias:
         assert movable == []
         (chain,) = chains
         assert pinned_points(chain) == [(0, 0), ON_A, VIA]
-        assert chain.slides == ()
         assert chain.segment_ids == ("a", "b")
 
 

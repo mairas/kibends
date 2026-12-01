@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from kibends.chain import Point2
-from kibends.energy import BoolArray, FloatArray, IntArray
+from kibends.energy import BoolArray, FloatArray
 from kibends.pair_blocks import PairBlock
 from kibends.pairs import BendCheck
 
@@ -59,14 +59,10 @@ class OptimizeResult:
 class ChainResult:
     polyline: FloatArray
     fixed: BoolArray
-    """Pinned vertices of `polyline`, and those that keep a contact;
-    simplification keeps them."""
+    """Pinned vertices of `polyline`; simplification keeps them."""
     rejected_edges: int
     """Edges whose burst moves were undone because they crossed an obstacle."""
     before: PolylineStats
-    contact_of: IntArray
-    """Per vertex of `polyline`, the index among its input's contacts of
-    the one it keeps, -1 for none."""
 
 
 @dataclass(frozen=True)

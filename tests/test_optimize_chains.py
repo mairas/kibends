@@ -1264,7 +1264,7 @@ def test_endpoints_must_be_fixed() -> None:
 
 def test_an_end_free_on_its_own_shrinks_onto_the_fixed_one() -> None:
     # A chain end inside a via's ring may be loose with no other chain
-    # there (`chain.Chain.loose_in_ring`).
+    # there (`chain.Chain.loose_inside`).
     chain = selected("A", "A", FreeSpace(), (0.0, 0.0), (5.0, 1.0), (10.0, 0.0))
     free = replace(chain, fixed=np.array([False, False, True]), free_ends=((0.0, 0.0),))
 

@@ -55,7 +55,6 @@ from kibends.bursts import (
     run_burst,
 )
 from kibends.chain import Chain
-from kibends.contacts import no_contacts
 from kibends.energy import EnergyParams, ObstacleField, arc_lengths
 from kibends.members import Member, seen_parts
 from kibends.neighbours import ChainInput
@@ -364,7 +363,6 @@ class TestPairOverPad:
             pair.fixed,
             0,
             pair.before,
-            no_contacts(pair.centreline),
         )
 
         (centreline,) = simplify_chains(
@@ -743,9 +741,7 @@ def test_a_committed_section_bends_no_tighter_than_its_limit(
     run_result = run(scenario, DEFAULT_SPACING)
     (pair,) = run_result.pairs
     block = pair.block
-    result = ChainResult(
-        pair.centreline, pair.fixed, 0, pair.before, no_contacts(pair.centreline)
-    )
+    result = ChainResult(pair.centreline, pair.fixed, 0, pair.before)
 
     # As run.py simplifies a section before the commit.
     (centreline,) = simplify_chains(

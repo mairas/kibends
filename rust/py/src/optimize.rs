@@ -66,10 +66,11 @@ fn end(last: bool) -> End {
     if last { End::Last } else { End::First }
 }
 
-fn contacts<'py>(py: Python<'py>, contact_of: &[Option<usize>]) -> Indices<'py> {
+/// `indices` as an array, -1 for None.
+fn indices<'py>(py: Python<'py>, indices: &[Option<usize>]) -> Indices<'py> {
     // An index into a Rust slice fits an isize.
     IntpArray(
-        contact_of
+        indices
             .iter()
             .map(|c| c.map_or(-1, |k| k as isize))
             .collect::<Vec<_>>()
@@ -117,9 +118,8 @@ impl ProblemState {
 #[pymethods]
 impl ProblemState {
     /// The problem of `energy`'s members and moving vias: per member, its
-    /// centreline as given (`originals`), its pinned vertices (`anchors`),
-    /// the vertex that keeps each of its contacts (`contacts`) and whether
-    /// it is `held`, a section's bend-radius limit coming with its member
+    /// centreline as given (`originals`), its pinned vertices (`anchors`)
+    /// and whether it is `held`, a section's bend-radius limit coming with its member
     /// in `energy`; per via, its centre (`starts`), the chain ends it `carried`, each the member,
     /// whether it is its last point and its offset from the centre, its
     /// static `copper` and what only stops it in parts (`stop_parts`); the
@@ -135,7 +135,6 @@ impl ProblemState {
         energy: PyRef<'_, Problem>,
         originals: Vec<Polyline<'_>>,
         anchors: Vec<BoolArg<'_>>,
-        contacts: Vec<Vec<usize>>,
         held: Vec<bool>,
         starts: Polyline<'_>,
         carried: Vec<Carried>,
@@ -162,11 +161,7 @@ impl ProblemState {
         let originals = polylines_of(&originals)?;
         let count = energy.inner.members.len();
         let anchors = masks_of(&anchors, &originals)?;
-        for (what, got) in [
-            ("centrelines", originals.len()),
-            ("contacts", contacts.len()),
-            ("holds", held.len()),
-        ] {
+        for (what, got) in [("centrelines", originals.len()), ("holds", held.len())] {
             check_count(what, got, count)?;
         }
         let starts = points_of(&starts)?;
@@ -184,12 +179,10 @@ impl ProblemState {
         let members = originals
             .into_iter()
             .zip(anchors)
-            .zip(contacts)
             .zip(held)
-            .map(|(((original, anchors), contacts), held)| MemberSetup {
+            .map(|((original, anchors), held)| MemberSetup {
                 original,
                 anchors,
-                contacts,
                 held,
             })
             .collect();
@@ -243,17 +236,6 @@ impl ProblemState {
     #[getter]
     fn masks<'py>(&self, py: Python<'py>) -> Vec<Flags<'py>> {
         self.inner.now.masks.iter().map(|m| flags(py, m)).collect()
-    }
-
-    /// Each member's vertices' contacts, -1 for none.
-    #[getter]
-    fn contact_of<'py>(&self, py: Python<'py>) -> Vec<Indices<'py>> {
-        self.inner
-            .now
-            .contact_of
-            .iter()
-            .map(|c| contacts(py, c))
-            .collect()
     }
 
     /// Each moving via's current centre.
@@ -333,14 +315,13 @@ impl ProblemState {
     }
 
     /// Member k's best state, with `best`, else its input: its polyline,
-    /// its pinned vertices, each vertex's contact, -1 for none, and its
-    /// rejected edges.
+    /// its pinned vertices and its rejected edges.
     fn member<'py>(
         &self,
         py: Python<'py>,
         k: usize,
         best: bool,
-    ) -> PyResult<(Points<'py>, Flags<'py>, Indices<'py>, usize)> {
+    ) -> PyResult<(Points<'py>, Flags<'py>, usize)> {
         if k >= self.inner.shared().setup.members.len() {
             return Err(pyo3::exceptions::PyIndexError::new_err(format!(
                 "no member {k}"
@@ -350,7 +331,6 @@ impl ProblemState {
         Ok((
             vectors(py, &m.polyline)?,
             flags(py, &m.mask),
-            contacts(py, &m.contact_of),
             m.rejected_edges,
         ))
     }
@@ -663,7 +643,7 @@ impl BurstLayout {
     /// Per member, each vertex's variable, -1 where it stays.
     #[getter]
     fn index<'py>(&self, py: Python<'py>) -> Vec<Indices<'py>> {
-        self.inner.index.iter().map(|i| contacts(py, i)).collect()
+        self.inner.index.iter().map(|i| indices(py, i)).collect()
     }
 
     /// Per member, each vertex's offset from its variable.
@@ -752,7 +732,7 @@ impl Revert {
 impl Revert {
     /// None where `x` enters no clearance anew nor deeper, as the burst's
     /// line search takes only such points, else the coordinates to move
-    /// back; contacts and bends are not judged here
+    /// back; bends are not judged here
     /// (`kibends_core::optimize::checks::Check::clearance_entered`).
     pub(crate) fn clearance_entered(&self, x: &[f64]) -> Option<Vec<bool>> {
         self.check.clearance_entered(x)

@@ -6,8 +6,7 @@
 //! (`Field::segments_clear`). Merging runs from the polyline's first
 //! vertex: each chord grows while every vertex it merges lies within its
 //! own tolerance of it and the chord stays clear, and stops at a fixed
-//! vertex (`kept_vertices`). A vertex that keeps a pad is fixed, so
-//! merging keeps it where the optimizer left it, inside its region.
+//! vertex (`kept_vertices`).
 //!
 //! `simplify_chains` simplifies a run's members in turn, each against its
 //! static field plus the other members on its layer at their latest
@@ -498,7 +497,6 @@ mod tests {
             shown: vec![trace],
             field: Arc::new(FreeSpace),
             width: WIDTH,
-            contacts: Vec::new(),
             section: None,
             weighs_as: None,
             weight: 1.0,

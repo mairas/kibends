@@ -16,8 +16,7 @@ searches: one that enters a clearance anew, or goes deeper into one,
 counts as an infinite energy, so the line search steps back short of it,
 and every point the burst takes keeps the clearance its start keeps.
 After the run the check moves back what it rejects beside clearance: a
-vertex newly outside its contact, a section newly bent below its
-limit.
+section newly bent below its limit.
 
 A burst whose objective is a `ScaledObjective` minimises over y, with
 x = s ⊙ y for the objective's per-coordinate scale s, so that L-BFGS's one
@@ -223,8 +222,8 @@ def run_burst(
     `revert` moves back, in place, the coordinates of edges that newly cross
     an obstacle, and returns how many edges crossed. A `ScaledObjective`'s
     `clearance_check` judges every line-search trial, which may enter no
-    clearance anew nor deeper; contacts and bends are not judged there, and
-    the revert after the burst moves them back. `stop`, asked before each
+    clearance anew nor deeper; bends are not judged there, and the revert
+    after the burst moves them back. `stop`, asked before each
     line-search trial and after each L-BFGS iteration with whether the
     burst has accepted an iteration, ends the burst there, at its last
     accepted point, when it answers True, such as when the time limit has

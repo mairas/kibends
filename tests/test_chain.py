@@ -25,18 +25,27 @@ from kibends.chain import (
     JUNCTION_TOLERANCE_NM,
     NM_PER_MM,
     NO_CUTS,
+    AnchoredCopper,
     Chain,
     ChainError,
-    Contact,
     Cuts,
     NmPoint,
+    SameNetCopper,
     SameNetTrack,
     Segment,
     shared_track_groups,
 )
 from kibends.coords import UserFrame
 from kibends.inside import START_TOLERANCE
-from kibends.snapshot import Arc, Disc, Via, read_vias
+from kibends.snapshot import (
+    Arc,
+    Disc,
+    LayerSnapshot,
+    Pad,
+    PadKind,
+    Via,
+    read_vias,
+)
 from kibends.vias import carries
 
 WIDTH_NM = 250_000
@@ -301,253 +310,69 @@ class TestPinning:
         assert chain.pinned == (True, False, False, True)
 
 
-CONTACT_MARGIN_MM = 0.01
-
-
-def contact(shape: Polygon, anchor: tuple[float, float] | None = None) -> Contact:
-    """`shape` as a contact, anchored at `anchor` or else at its centre, as
-    pads and vias usually are."""
+def pad_at(shape: Polygon, anchor: tuple[float, float] | None = None) -> AnchoredCopper:
+    """`shape` as a pad, anchored at `anchor` or else at its centre."""
     if anchor is None:
         x0, y0, x1, y1 = shape.bounds
         anchor = ((x0 + x1) / 2, (y0 + y1) / 2)
-    return Contact(shape, CONTACT_MARGIN_MM, anchor)
+    return AnchoredCopper(shape, anchor, pad=True)
 
 
-def slide_points(chain: Chain) -> list[tuple[float, float]]:
-    return [chain.points[i] for i, _ in chain.slides]
+class TestAnchoredCopper:
+    """A pad, or a via that stays, pins a chain vertex on its anchor, and
+    holds no chain whose selected copper reaches the anchor otherwise;
+    other chains it pins where it touches them."""
 
-
-def assert_slides_within(chain: Chain, index: int, shape: Polygon) -> None:
-    (slide,) = [region for i, region in chain.slides if i == index]
-    assert slide.equals(shape.buffer(-CONTACT_MARGIN_MM))
-
-
-class TestContacts:
-    """A pad or a via that stays is a region: the chain keeps one vertex
-    inside it, free to slide there, and the rest is free, unless a vertex
-    lies on its anchor, which pins it there."""
-
-    def test_an_end_inside_a_pad_slides_and_the_pad_pins_nothing_else(
+    def test_an_end_on_a_pad_s_anchor_is_pinned_and_the_pad_pins_nothing_else(
         self,
     ) -> None:
-        # The resistor pad: one track lies inside it, and the corner where
-        # the second leaves it lies on its edge.
-        pad = box(-0.6, -0.4, 0.5, 0.4)
-        segments = [seg("in", (0, 0), (0.5, 0)), seg("out", (0.5, 0), (3, 3))]
-
-        chain = one_chain(segments, [contact(pad)], frame=BOARD_FRAME)
-
-        assert_points(chain, [(0, 0), (0.5, 0), (3, 3)])
-        assert chain.pinned == (False, False, True)
-        assert [i for i, _ in chain.slides] == [0]
-        assert_slides_within(chain, 0, pad)
-
-    def test_a_chain_passing_over_a_pad_keeps_one_sliding_vertex_inside(
-        self,
-    ) -> None:
-        pad = box(4, -1, 6, 1)
-
-        chain = one_chain(l_z_segments(), [contact(pad)], frame=BOARD_FRAME)
-
-        assert_points(chain, [(0, 0), (5, 0), (10, 0), (10, 5), (20, 5)])
-        assert chain.pinned == (True, False, False, False, True)
-        assert [i for i, _ in chain.slides] == [1]
-        assert_slides_within(chain, 1, pad)
-
-    def test_a_pad_touched_at_two_points_keeps_one(self) -> None:
-        # The chain enters the pad twice: 2.5 mm inside on the first pass,
-        # 2 mm on the second; the longer one keeps the sliding vertex.
-        pad = box(4.5, -1, 9, 1)
-        segments = [
-            seg("a", (0, 0), (6, 0)),
-            seg("b", (6, 0), (6, 3)),
-            seg("c", (6, 3), (8, 3)),
-            seg("d", (8, 3), (8, 0)),
-            seg("e", (8, 0), (14, 0)),
-        ]
-
-        chain = one_chain(segments, [contact(pad)], frame=BOARD_FRAME)
-
-        assert sum(chain.pinned) == 2
-        assert slide_points(chain) == [
-            pytest.approx((4.5 + 1.25, 0), abs=POSITION_ROUND_OFF)
-        ]
-        assert_slides_within(chain, chain.slides[0][0], pad)
-
-    def test_an_end_inside_a_via_slides_within_its_ring(self) -> None:
-        via = Point(0.1, 0).buffer(0.3)
-
-        chain = one_chain(l_z_segments(), [contact(via)], frame=BOARD_FRAME)
-
-        assert chain.pinned == (False, False, False, True)
-        assert_slides_within(chain, 0, via)
-
-    def test_an_end_on_a_contact_s_anchor_is_pinned_there(self) -> None:
-        # KiCad drags only the track ends at a via's centre along with it.
-        via = Point(0, 0).buffer(0.3)
-
-        chain = one_chain(l_z_segments(), [contact(via)], frame=BOARD_FRAME)
-
-        assert chain.points[0] == (0, 0)
-        assert chain.pinned == (True, False, False, True)
-        assert chain.slides == ()
-
-    def test_a_vertex_on_a_contact_s_anchor_is_pinned_there(self) -> None:
-        pad = box(9, -1, 11, 1)
-
-        chain = one_chain(l_z_segments(), [contact(pad)], frame=BOARD_FRAME)
-
-        assert_points(chain, [(0, 0), (10, 0), (10, 5), (20, 5)])
-        assert chain.pinned == (True, True, False, True)
-        assert chain.slides == ()
-
-    def test_an_anchored_vertex_holds_every_contact_reaching_it(self) -> None:
-        # A via on the corner, in a pad off the pad's anchor: the corner
-        # stays on the via's centre and holds the pad too.
-        pad = box(8, -1, 11, 1)
-        via = Point(10, 0).buffer(0.3)
-
-        chain = one_chain(
-            l_z_segments(), [contact(pad), contact(via)], frame=BOARD_FRAME
-        )
-
-        assert_points(chain, [(0, 0), (10, 0), (10, 5), (20, 5)])
-        assert chain.pinned == (True, True, False, True)
-        assert chain.slides == ()
-
-    def test_an_end_that_other_copper_also_reaches_stays_pinned(self) -> None:
-        pad = box(-1, -1, 1, 1)
-        stub = SameNetTrack(LineString([(0, -3), (0, 0)]), WIDTH_MM)
-
-        chain = one_chain(
-            l_z_segments(), [contact(pad, (0.5, 0)), stub], frame=BOARD_FRAME
-        )
-
-        assert chain.pinned[0]
-        assert chain.slides == ()
-
-    def test_an_end_in_two_overlapping_contacts_slides_within_both(self) -> None:
-        pad = box(-1, -1, 1, 1)
-        via = Point(0.2, 0).buffer(0.3)
-
-        chain = one_chain(
-            l_z_segments(),
-            [contact(pad, (0.5, 0)), contact(via)],
-            frame=BOARD_FRAME,
-        )
-
-        assert chain.pinned == (False, False, False, True)
-        ((index, region),) = chain.slides
-        assert index == 0
-        both = pad.buffer(-CONTACT_MARGIN_MM).intersection(
-            via.buffer(-CONTACT_MARGIN_MM)
-        )
-        assert region.equals(both)
-
-    def test_a_contact_grazing_the_chain_copper_pins_as_other_copper(self) -> None:
-        half_width = WIDTH_NM / NM_PER_MM / 2
-        pad = box(4, half_width / 2, 6, 2)
-
-        chain = one_chain(l_z_segments(), [contact(pad)], frame=BOARD_FRAME)
-
-        assert len(pinned_points(chain)) == 3
-        assert chain.slides == ()
-
-    def test_an_end_reaching_another_selected_track_s_body_stays_pinned(
-        self,
-    ) -> None:
-        # X ends inside the pad, its copper on Y's; the pad keeps X's end
-        # from joining Y, so Y keeps X only where X's end is.
         pad = box(-0.5, -0.5, 0.5, 0.5)
-        width = 200_000
-        segments = [
-            seg("x1", (-3, 2), (-3, 0), width=width),
-            seg("x2", (-3, 0), (0.45, 0), width=width),
-            seg("y1", (0.62, -3), (0.62, 3), width=width),
-            seg("y2", (0.62, 3), (3, 3), width=width),
-        ]
 
-        x, y = extract_chains(
-            segments, lambda _l, _n: [contact(pad)], frame=BOARD_FRAME
-        )
+        chain = one_chain(l_z_segments(), [pad_at(pad)], frame=BOARD_FRAME)
 
-        assert x.points[-1] == pytest.approx((0.45, 0))
-        assert x.pinned[-1]
-        assert all(i != len(x.points) - 1 for i, _ in x.slides)
-        assert (0.62, 0.0) in [pytest.approx(p) for p in pinned_points(y)]
+        assert_points(chain, [(0, 0), (10, 0), (10, 5), (20, 5)])
+        assert chain.pinned == (True, False, False, True)
 
-    def test_a_vertex_in_two_contacts_slides_within_both(self) -> None:
-        # The chain passes over a via inside a pad: both keep the one
-        # vertex at their middle.
-        pad = box(4, -1, 6, 1)
-        via = Point(5, 0).buffer(0.3)
+    def test_a_vertex_on_a_pad_s_anchor_is_pinned_there(self) -> None:
+        pad = box(9.5, -0.5, 10.5, 0.5)
 
-        chain = one_chain(
-            l_z_segments(), [contact(pad), contact(via)], frame=BOARD_FRAME
-        )
+        chain = one_chain(l_z_segments(), [pad_at(pad)], frame=BOARD_FRAME)
 
-        ((index, region),) = chain.slides
-        assert chain.points[index] == pytest.approx((5, 0))
-        both = pad.buffer(-CONTACT_MARGIN_MM).intersection(
-            via.buffer(-CONTACT_MARGIN_MM)
-        )
-        assert region.equals(both)
+        assert_points(chain, [(0, 0), (10, 0), (10, 5), (20, 5)])
+        assert chain.pinned == (True, True, False, True)
 
-    def test_a_contact_the_anchored_vertex_misses_keeps_its_own_slide(
+    def test_a_track_passing_a_pad_s_anchor_is_split_and_pinned_there(
         self,
     ) -> None:
-        via = Point(10, 0).buffer(0.3)
-        pad = box(14, 4, 16, 6)
+        pad = box(4.5, -0.5, 5.5, 0.5)
 
-        chain = one_chain(
-            l_z_segments(), [contact(via), contact(pad)], frame=BOARD_FRAME
-        )
-
-        assert pinned_points(chain) == [(0, 0), (10, 0), (20, 5)]
-        assert slide_points(chain) == [pytest.approx((15, 5))]
-        assert_slides_within(chain, chain.slides[0][0], pad)
-
-    def test_an_end_in_a_pad_anchored_at_the_next_vertex_slides(self) -> None:
-        # The corner on the anchor stays there and keeps the pad; the end
-        # beside it is held by nothing else, so it slides within the pad.
-        pad = box(-0.6, -0.4, 0.6, 0.4)
-        segments = [seg("in", (0, 0), (0.5, 0)), seg("out", (0.5, 0), (3, 3))]
-
-        chain = one_chain(segments, [contact(pad, (0.5, 0))], frame=BOARD_FRAME)
-
-        assert_points(chain, [(0, 0), (0.5, 0), (3, 3)])
-        assert chain.pinned == (False, True, True)
-        assert_slides_within(chain, 0, pad)
-
-    def test_a_pin_where_a_vertex_would_slide_pins_it(self) -> None:
-        pad = box(4, -1, 6, 1)
-        stub = SameNetTrack(LineString([(5, -3), (5, 0)]), WIDTH_MM)
-
-        chain = one_chain(l_z_segments(), [contact(pad), stub], frame=BOARD_FRAME)
+        chain = one_chain(l_z_segments(), [pad_at(pad)], frame=BOARD_FRAME)
 
         assert_points(chain, [(0, 0), (5, 0), (10, 0), (10, 5), (20, 5)])
         assert chain.pinned == (True, True, False, False, True)
-        assert chain.slides == ()
 
-    def test_a_contact_on_a_junction_pins_every_branch(self) -> None:
-        pad = Point(10, 0).buffer(0.3)
+    def test_an_end_inside_a_pad_whose_anchor_its_route_reaches_is_loose(
+        self,
+    ) -> None:
+        # The route runs over the pad's anchor and ends inside the pad: the
+        # pad joins both through its anchor, so the end may move.
+        segments = [seg("a", (9.9, 0.1), (10, 0)), seg("b", (10, 0), (15, 0))]
 
-        chains = extract_chains(
-            tee_segments(), lambda _l, _n: [contact(pad)], frame=BOARD_FRAME
+        chain = one_chain(
+            segments, [pad_at(box(9.7, -0.3, 10.3, 0.3))], frame=BOARD_FRAME
         )
+
+        assert_points(chain, [(9.9, 0.1), (10, 0), (15, 0)])
+        assert chain.pinned == (False, True, True)
+        assert chain.loose_inside == ((9.9, 0.1),)
+
+    def test_a_pad_on_a_junction_pins_every_branch(self) -> None:
+        pad = pad_at(box(9.5, -0.5, 10.5, 0.5))
+
+        chains = extract_chains(tee_segments(), lambda _l, _n: [pad], frame=BOARD_FRAME)
 
         for chain in chains:
             assert (10.0, 0.0) in pinned_points(chain)
-            assert all(chain.points[i] != (10.0, 0.0) for i, _ in chain.slides)
-
-    def test_pinning_the_slides_pins_their_vertices(self) -> None:
-        pad = box(4, -1, 6, 1)
-        chain = one_chain(l_z_segments(), [contact(pad)], frame=BOARD_FRAME)
-
-        pinned = chain.with_slides_pinned()
-
-        assert pinned.pinned == (True, True, False, False, True)
-        assert pinned.slides == ()
 
 
 class TestLocked:
@@ -881,7 +706,7 @@ class TestLoops:
     first vertex where none does."""
 
     def test_a_pad_on_a_corner_cuts_the_loop_there(self) -> None:
-        pad = contact(box(9.5, -0.5, 10.5, 0.5))
+        pad = pad_at(box(9.5, -0.5, 10.5, 0.5))
 
         chain = one_chain(square_loop(), [pad], frame=BOARD_FRAME)
 
@@ -889,7 +714,6 @@ class TestLoops:
         assert chain.pinned == (True, False, False, False, True)
         assert sorted(chain.points[1:-1]) == [(0, 0), (0, 10), (10, 10)]
         assert sorted(chain.segment_ids) == ["a", "b", "c", "d"]
-        assert chain.slides == ()
 
     def test_a_loop_touched_at_two_points_is_cut_at_one_and_pinned_at_the_other(
         self,
@@ -907,35 +731,30 @@ class TestLoops:
         assert len(pinned_points(chain)) == 3
         assert len(chain.points) == 7
 
-    def test_a_pad_the_loop_passes_pins_the_vertex_it_keeps_there(self) -> None:
-        pad = contact(box(4, -1, 6, 1))
+    def test_a_pad_whose_anchor_the_loop_passes_cuts_it_there(self) -> None:
+        pad = pad_at(box(4, -1, 6, 1))
 
         chain = one_chain(square_loop(), [pad], frame=BOARD_FRAME)
 
-        assert chain.points[0] == chain.points[-1]
-        assert chain.points[0] == pytest.approx((5, 0), abs=POSITION_ROUND_OFF)
-        assert pinned_points(chain) == [chain.points[0]] * 2
-        assert chain.slides == ()
+        assert chain.points[0] == chain.points[-1] == (5, 0)
+        assert pinned_points(chain) == [(5, 0), (5, 0)]
 
-    def test_a_pad_off_its_anchor_on_the_first_corner_keeps_a_sliding_vertex(
+    def test_a_pad_off_its_anchor_on_a_corner_gets_a_stub_off_the_loop(
         self,
     ) -> None:
-        # The walk starts at (0, 0), inside the pad, and the loop is cut at
-        # the track instead.
-        pad = box(-0.5, -0.5, 0.5, 0.5)
+        # The stub leaves the loop where it is nearest the anchor, a junction
+        # the loop is then cut at, loose; the track pins the loop.
+        pad = pad_at(box(-0.5, -0.5, 0.5, 0.5), (0.2, 0.2))
         tee = SameNetTrack(LineString([(5, 13), (5, 10)]), WIDTH_MM)
 
-        chain = one_chain(
-            square_loop(), [contact(pad, anchor=(0.2, 0.2)), tee], frame=BOARD_FRAME
+        loop, stub = extract_chains(
+            square_loop(), lambda _l, _n: [pad, tee], frame=BOARD_FRAME
         )
 
-        assert chain.points[0] == chain.points[-1] == (5, 10)
-        assert pinned_points(chain) == [(5, 10), (5, 10)]
-        (slide,) = chain.slides
-        index, region = slide
-        assert region.equals(pad.buffer(-CONTACT_MARGIN_MM))
-        assert Point(chain.points[index]).within(region)
-        assert (0, 0) in chain.points
+        assert stub.points == ((0, 0.2), (0.2, 0.2))
+        assert stub.pinned == (False, True)
+        assert loop.points[0] == loop.points[-1] == (0, 0.2)
+        assert pinned_points(loop) == [(5, 10)]
 
     def test_a_loop_off_a_junction_is_cut_there_and_ends_loose(self) -> None:
         segments = [*square_loop(), seg("stub", (10, 0), (15, -5))]
@@ -953,7 +772,6 @@ class TestLoops:
 
         assert chain.points[0] == chain.points[-1] == (10, 10)
         assert chain.pinned == (True, False, False, False, True)
-        assert chain.slides == ()
 
     def test_a_loop_nothing_touches_is_cut_and_pinned_at_its_first_vertex(
         self,
@@ -1000,7 +818,6 @@ class TestCuts:
         assert_points(bc, [(10, 0), (10, 5), (20, 5)])
         assert a.pinned == (True, True)
         assert bc.pinned == (True, False, True)
-        assert a.slides == bc.slides == ()
 
     def test_held_segments_are_a_held_chain_of_their_own(self) -> None:
         # "b" and "c" came from a selected group.
@@ -1067,10 +884,10 @@ class TestCuts:
 
         assert_points(stub, [(9.9, 0.1), (10, 0)])
         assert stub.pinned == (False, True)
-        assert stub.loose_in_ring == ((9.9, 0.1),)
+        assert stub.loose_inside == ((9.9, 0.1),)
         assert_points(track, [(10, 0), (10, 2.5), (15, 2.5)])
         assert track.pinned == (True, False, True)
-        assert track.loose_in_ring == ()
+        assert track.loose_inside == ()
 
     def test_an_end_inside_the_ring_of_a_staying_via_is_loose(self) -> None:
         # The stub and the track run through the via's centre as one chain,
@@ -1087,7 +904,7 @@ class TestCuts:
 
         assert_points(chain, [(9.9, 0.1), (10, 0), (10, 2.5), (15, 2.5)])
         assert chain.pinned == (False, True, False, True)
-        assert chain.loose_in_ring == ((9.9, 0.1),)
+        assert chain.loose_inside == ((9.9, 0.1),)
 
     def test_an_end_inside_a_ring_that_other_copper_reaches_stays_pinned(
         self,
@@ -1111,7 +928,7 @@ class TestCuts:
 
         (t,) = [c for c in chains if c.segment_ids == ("t",)]
         assert (4.25, 4) in pinned_points(t)
-        assert t.loose_in_ring == ()
+        assert t.loose_inside == ()
 
     def test_a_held_end_inside_a_ring_stays_pinned(self) -> None:
         # A held track gets no stub, so its copper does not reach the
@@ -1510,12 +1327,12 @@ class TestBranches:
         [
             SameNetTrack(LineString([(12, 4), (12, 8)]), WIDTH_MM),
             box(11.8, 3.8, 12.2, 4.2),
-            contact(Point(12, 4).buffer(0.3), (12.0, 4.0)),
+            AnchoredCopper(Point(12, 4).buffer(0.3), (12.0, 4.0)),
         ],
         ids=["unselected track", "pad", "staying via"],
     )
     def test_copper_at_a_width_change_pins_both_ends(
-        self, copper: SameNetTrack | Polygon | Contact
+        self, copper: SameNetTrack | Polygon | AnchoredCopper
     ) -> None:
         segments = [
             seg("wide", (0, 0), (12, 4), width=500_000),
@@ -1973,8 +1790,12 @@ def five_volt_rail() -> list[Segment]:
     ]
 
 
-def drawn_copper(segments: Sequence[Segment], vias: Sequence[Via]) -> BaseGeometry:
-    """The copper of `segments` and `vias` on `LAYER`, mm."""
+def drawn_copper(
+    segments: Sequence[Segment],
+    vias: Sequence[Via],
+    pads: Sequence[BaseGeometry] = (),
+) -> BaseGeometry:
+    """The copper of `segments`, `vias` and `pads` on `LAYER`, mm."""
     return unary_union(
         [
             LineString(
@@ -1987,6 +1808,7 @@ def drawn_copper(segments: Sequence[Segment], vias: Sequence[Via]) -> BaseGeomet
             for v in vias
             if v.reaches(LAYER)
         ]
+        + list(pads)
     )
 
 
@@ -1996,10 +1818,13 @@ rounding of its points and width to the nanometre."""
 
 
 def assert_copper_unchanged(
-    chains: Sequence[Chain], segments: Sequence[Segment], vias: Sequence[Via]
+    chains: Sequence[Chain],
+    segments: Sequence[Segment],
+    vias: Sequence[Via],
+    pads: Sequence[BaseGeometry] = (),
 ) -> None:
     """Every chain lies within the drawn copper, so no clearance changes."""
-    drawn = drawn_copper(segments, vias).buffer(COPPER_ROUNDING)
+    drawn = drawn_copper(segments, vias, pads).buffer(COPPER_ROUNDING)
     for chain in chains:
         copper = LineString(chain.points).buffer(chain.width / 2, quad_segs=FINE)
         assert drawn.contains(copper), chain
@@ -2145,7 +1970,6 @@ class TestStubs:
             vias=read_vias(cast(kipy.board.Board, board)),
         )
 
-        assert all(c.slides == () for c in chains)
         assert sorted(pinned_points(c) for c in chains) == [
             [(0, 0)],
             [(2, 0.2)],
@@ -2270,3 +2094,296 @@ class TestStubs:
             pytest.approx(1.7, abs=1e-3),
             pytest.approx(2.3, abs=1e-3),
         ]
+
+
+def on_pads(
+    *pads: tuple[BaseGeometry, tuple[float, float]],
+    kind: PadKind = PadKind.SMD,
+    drill: float = 0.0,
+) -> list[SameNetCopper]:
+    """The same-net copper of `pads` of `NET` on `LAYER`, each its copper and
+    its anchor, mm, of `kind` and `drill`, as a run reads it."""
+    snapshot = LayerSnapshot(
+        LAYER,
+        pads=tuple(
+            Pad(f"p{k}", str(k), NET, kind, anchor, drill, shape)
+            for k, (shape, anchor) in enumerate(pads)
+        ),
+        tracks=(),
+        vias=(),
+        graphics=(),
+        track_keepouts=(),
+        via_keepouts=(),
+        edge_paths=(),
+        clearances={},
+        default_clearance=0.2,
+        pair_gaps={},
+    )
+    return snapshot.same_net_copper(NET)
+
+
+def on_pad(
+    segments: Sequence[Segment],
+    *pads: tuple[BaseGeometry, tuple[float, float]],
+    kind: PadKind = PadKind.SMD,
+    drill: float = 0.0,
+) -> list[Chain]:
+    """The chains of `segments` beside `pads` (`on_pads`)."""
+    copper = on_pads(*pads, kind=kind, drill=drill)
+    return extract_chains(segments, lambda _l, _n: copper, frame=BOARD_FRAME)
+
+
+PAD_ANCHOR = (2.0, 0.5)
+"""Where the pads beside `pad_rail` are anchored, 0.5 mm off its centreline."""
+
+
+def pad_rail(width: int = WIDTH_NM) -> Segment:
+    """A track along y = 0 past `PAD_ANCHOR`."""
+    return seg("a", (0, 0), (4, 0), width=width)
+
+
+PAD_SHAPES: dict[str, BaseGeometry] = {
+    "rectangle": box(1.9, 0.05, 2.1, 0.95),
+    "oval": LineString([(2, 0.2), (2, 0.8)]).buffer(0.1, quad_segs=FINE),
+    "rounded-rectangle": box(1.95, 0.1, 2.05, 0.9).buffer(0.05, quad_segs=FINE),
+    "trapezoid": Polygon([(1.85, 0.05), (2.15, 0.05), (2.08, 0.95), (1.92, 0.95)]),
+    "custom": Polygon(
+        [(1.7, 0.0), (2.05, 0.0), (2.05, 0.6), (2.4, 0.6), (2.4, 0.9), (1.7, 0.9)]
+    ),
+}
+"""Pads anchored at `PAD_ANCHOR` that `pad_rail`'s copper overlaps."""
+
+
+class TestPadStubs:
+    """A selected track whose copper overlaps a pad of its net off the pad's
+    anchor gets a stub to the anchor, as wide as the copper there allows."""
+
+    def test_a_rectangular_pad_off_its_anchor_gets_a_stub_of_its_width(
+        self,
+    ) -> None:
+        rail, pad = pad_rail(), PAD_SHAPES["rectangle"]
+
+        chains = on_pad([rail], (pad, PAD_ANCHOR))
+
+        (stub,) = ending_on(chains, PAD_ANCHOR)
+        assert stub.width == pytest.approx(0.2, abs=1e-6)
+        assert stub.weighs_as == pytest.approx(WIDTH_MM)
+        assert stub.segment_ids == ("a",)
+        assert set(stub.points) == {(2, 0), PAD_ANCHOR}
+        assert stub.pinned[stub.points.index(PAD_ANCHOR)]
+        assert not stub.pinned[stub.points.index((2, 0))]
+        assert len(chains) == 3
+        assert_copper_unchanged(chains, [rail], [], [pad])
+
+    @pytest.mark.parametrize("shape", PAD_SHAPES.values(), ids=PAD_SHAPES.keys())
+    def test_a_stub_is_the_widest_within_the_track_and_the_pad(
+        self, shape: BaseGeometry
+    ) -> None:
+        rail = pad_rail()
+
+        chains = on_pad([rail], (shape, PAD_ANCHOR))
+
+        (stub,) = ending_on(chains, PAD_ANCHOR)
+        drawn = drawn_copper([rail], [], [shape]).buffer(1e-6)
+
+        def fits(w: float) -> bool:
+            return drawn.contains(LineString(stub.points).buffer(w / 2, quad_segs=FINE))
+
+        assert fits(stub.width)
+        assert stub.width == pytest.approx(WIDTH_MM) or not fits(stub.width + 1e-4)
+
+    def test_an_anchor_outside_the_copper_gives_no_stub_and_pins_where_it_touches(
+        self,
+    ) -> None:
+        pad = box(1.8, -0.3, 2.2, 0.3)
+
+        (chain,) = on_pad([pad_rail()], (pad, (2.0, 1.0)))
+
+        assert_points(chain, [(0, 0), (1.8, 0), (2.2, 0), (4, 0)])
+        assert all(chain.pinned)
+
+    def test_a_through_hole_pad_gets_a_stub_to_its_centre(self) -> None:
+        rail, pad = pad_rail(), Point(PAD_ANCHOR).buffer(0.8, quad_segs=FINE)
+
+        chains = on_pad([rail], (pad, PAD_ANCHOR), kind=PadKind.PTH, drill=0.8)
+
+        (stub,) = ending_on(chains, PAD_ANCHOR)
+        assert stub.width == pytest.approx(WIDTH_MM, abs=1e-6)
+        assert stub.pinned[stub.points.index(PAD_ANCHOR)]
+        assert_copper_unchanged(chains, [rail], [], [pad])
+
+    def test_a_wide_track_passing_a_fine_pitch_pad_gets_a_stub_as_wide_as_it(
+        self,
+    ) -> None:
+        rail = pad_rail(width=600_000)
+        pad = box(1.875, 0.05, 2.125, 0.85)
+        anchor = (2.0, 0.45)
+
+        chains = on_pad([rail], (pad, anchor))
+
+        (stub,) = ending_on(chains, anchor)
+        assert stub.width == pytest.approx(0.25, abs=1e-6)
+        assert stub.weighs_as == pytest.approx(0.6)
+        assert_copper_unchanged(chains, [rail], [], [pad])
+
+    def test_a_fan_out_ending_off_its_pads_anchors_reaches_each(self) -> None:
+        # A row of 0.3 mm pads at 0.65 mm pitch; each track ends inside its
+        # pad, 0.3 mm from the anchor, and goes on as one chain to it.
+        xs = [0.0, 0.65, 1.3]
+        tracks = [
+            seg(f"t{k}", (x + 1, 3), (x, 0.3), width=200_000) for k, x in enumerate(xs)
+        ]
+        pads = [(box(x - 0.15, -0.5, x + 0.15, 0.5), (x, 0.0)) for x in xs]
+
+        chains = on_pad(tracks, *pads)
+
+        assert len(chains) == len(xs)
+        for x, chain in zip(xs, sorted(chains, key=lambda c: c.points[0]), strict=True):
+            assert_points(chain, [(x, 0), (x, 0.3), (x + 1, 3)])
+            assert chain.pinned == (True, False, True)
+        assert_copper_unchanged(chains, tracks, [], [p for p, _ in pads])
+
+    @pytest.mark.parametrize(
+        "route",
+        [[(2, 1), (2, -2), (5, -2)], [(2, 3), (2, -2), (5, -2)]],
+        ids=["ending-on-the-anchor", "passing-through-the-anchor"],
+    )
+    def test_a_track_on_an_anchor_outside_the_copper_is_held_over_the_pad(
+        self, route: list[tuple[float, float]]
+    ) -> None:
+        # The anchor lies 0.7 mm off the pad: the vertex on it does not
+        # connect the track, so the pad holds it where their copper meets.
+        segments = [seg(f"t{k}", a, b) for k, (a, b) in enumerate(pairwise(route))]
+
+        (chain,) = on_pad(segments, (box(1.8, -0.3, 2.2, 0.3), (2.0, 1.0)))
+
+        pins = pinned_points(chain)
+        for edge in ((2, 0.3), (2, -0.3)):
+            assert any(p == pytest.approx(edge, abs=POSITION_ROUND_OFF) for p in pins)
+
+    @pytest.mark.parametrize(
+        ("track", "pad", "anchor"),
+        [
+            *(
+                (
+                    seg("a", (c - 3, 3), (c + 3, -3), width=200_000),
+                    box(-0.75, -0.3, 0.75, 0.3),
+                    (0.0, 0.0),
+                )
+                for c in (0.8, 0.9, 1.0)
+            ),
+            (
+                seg("a", (0, 0.2), (2.45, 0.2)),
+                LineString([(1.6, 1.4), (2.45, 0.2)]).buffer(0.1, quad_segs=FINE),
+                (2.025, 0.8),
+            ),
+        ],
+        ids=["45-degrees-0.8", "45-degrees-0.9", "45-degrees-1.0", "oblique-oblong"],
+    )
+    def test_a_stub_leaves_where_it_fits_if_not_nearest_the_anchor(
+        self, track: Segment, pad: BaseGeometry, anchor: tuple[float, float]
+    ) -> None:
+        chains = on_pad([track], (pad, anchor))
+
+        (stub,) = ending_on(chains, anchor)
+        assert stub.pinned[stub.points.index(anchor)]
+        assert_copper_unchanged(chains, [track], [], [pad])
+
+    def test_an_l_shaped_pad_no_straight_stub_reaches_holds_the_track(
+        self,
+    ) -> None:
+        # No straight line from the track to the anchor stays in the L.
+        pad = Polygon([(0, 0), (2, 0), (2, 0.4), (0.4, 0.4), (0.4, 2), (0, 2)])
+        track = seg("a", (1.8, -1), (1.8, 0.2))
+
+        (chain,) = on_pad([track], (pad, (0.2, 1.8)))
+
+        assert all(chain.pinned)
+
+    def test_a_through_hole_pad_s_hole_is_copper_to_its_stub(self) -> None:
+        rail = pad_rail()
+        ring = Point(PAD_ANCHOR).buffer(0.8, quad_segs=FINE)
+        pad = ring.difference(Point(PAD_ANCHOR).buffer(0.4, quad_segs=FINE))
+
+        chains = on_pad([rail], (pad, PAD_ANCHOR), kind=PadKind.PTH, drill=0.8)
+
+        (stub,) = ending_on(chains, PAD_ANCHOR)
+        assert stub.width == pytest.approx(WIDTH_MM, abs=1e-6)
+        assert_copper_unchanged(chains, [rail], [], [ring])
+
+    @pytest.mark.parametrize(
+        ("pad", "via"),
+        [(box(1.95, 0.05, 2.05, 0.55), 0.6), (box(1.85, 0.05, 2.15, 0.55), 0.4)],
+        ids=["ring-wider", "pad-wider"],
+    )
+    def test_a_via_on_a_pad_s_anchor_takes_the_wider_stub(
+        self, pad: BaseGeometry, via: float
+    ) -> None:
+        # Alone the narrow pad allows 0.1 mm and the 0.4 mm ring 0.19 mm.
+        rail, anchor = pad_rail(), (2.0, 0.3)
+        copper = on_pads((pad, anchor))
+
+        chains = extract_chains(
+            [rail],
+            lambda _l, _n: copper,
+            frame=BOARD_FRAME,
+            vias=[replace(via_at(nm(*anchor)), diameter=via)],
+        )
+
+        (stub,) = ending_on(chains, anchor)
+        assert stub.width == pytest.approx(WIDTH_MM, abs=1e-6)
+
+    def test_a_stub_bounded_by_a_track_s_end_cap_is_the_track_s_width(
+        self,
+    ) -> None:
+        # The stub from the track's end runs inside the pad; the copper
+        # bounding it nearest is the end's cap, which a coarse drawing
+        # narrows by a nanometre.
+        track = seg("t", (0, 3), (0, 0), width=261_000)
+        pad = box(-0.05, -0.25, 0.45, 0.25)
+
+        chains = on_pad([track], (pad, (0.2, 0.0)))
+
+        (chain,) = chains
+        assert chain.points == ((0, 3), (0, 0), (0.2, 0))
+        assert chain.width == 0.261
+        assert_copper_unchanged(chains, [track], [], [pad])
+
+    def test_an_smd_ring_pad_s_hole_is_no_copper_to_a_stub(self) -> None:
+        # A drill-less ring: its centre has no copper, so no stub crosses it.
+        rail = pad_rail()
+        pad = (
+            Point(PAD_ANCHOR)
+            .buffer(0.8, quad_segs=FINE)
+            .difference(Point(PAD_ANCHOR).buffer(0.4, quad_segs=FINE))
+        )
+
+        chains = on_pad([rail], (pad, PAD_ANCHOR))
+
+        assert ending_on(chains, PAD_ANCHOR) == []
+        assert_copper_unchanged(chains, [rail], [], [pad])
+
+    def test_an_end_in_a_pad_whose_anchor_outside_it_its_route_reaches_stays(
+        self,
+    ) -> None:
+        # The route reaches the anchor, but its copper there does not reach
+        # the pad: the end inside the pad is the route's connection to it.
+        route = [(4, 3), (2, 1), (2, 0)]
+        segments = [seg(f"t{k}", a, b) for k, (a, b) in enumerate(pairwise(route))]
+
+        (chain,) = on_pad(segments, (box(1.8, -0.3, 2.2, 0.3), (2.0, 1.0)))
+
+        assert chain.loose_inside == ()
+        assert chain.pinned[-1]
+
+    def test_a_track_on_an_anchor_its_copper_joins_to_the_pad_is_held_there(
+        self,
+    ) -> None:
+        # The anchor lies 0.1 mm off the pad, within the track's half width:
+        # the vertex on it connects the track, so the pad pins nothing else.
+        (chain,) = on_pad(
+            [seg("a", (0, 0.4), (4, 0.4))], (box(1.8, -0.3, 2.2, 0.3), (2.0, 0.4))
+        )
+
+        assert chain.points == ((0, 0.4), (2, 0.4), (4, 0.4))
+        assert chain.pinned == (True, True, True)

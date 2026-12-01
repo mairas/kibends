@@ -32,48 +32,48 @@ Selected pads and other items are ignored.
   pattern, stay as drawn, as do those of groups inside it. The tracks that
   touch the group end there.
 - The two ends of each chain stay where they are, unless they end at a via
-  that moves, slide inside a pad, or lie inside a via the chain reaches
-  the centre of (below).
+  that moves, or lie inside a pad or a via the chain reaches the anchor of
+  (below).
 - Every point where other copper of the chain's net touches it stays where
   it is: an unselected track, a copper shape, or the end of another
   selected chain.
 
 ## Pads and vias a chain touches
 
-A chain keeps touching every pad it touched, but it need not touch it in
-the same place:
+A chain is joined to a pad at the pad's anchor, and to a via at its
+centre. KiCad drags only the track ends there along when you later move
+the footprint or the via, so moving them would leave the tracks behind.
 
-- An end inside a pad may slide anywhere inside it, a few micrometres
-  within its outline.
-- A chain that runs across a pad partway along keeps one corner inside the
-  pad, free to slide there in the same way. The rest of the chain is free,
-  including what ran inside the pad before.
-- A point exactly on a pad's anchor stays there. KiCad drags only the
-  track ends there along when you later move the footprint, so moving
-  them would leave the tracks behind.
-
-Vias are joined at their centre instead, where KiCad's drag of the via
-carries the track ends:
-
-- A point exactly on a via's centre stays there, or moves with the via.
-- A track whose centreline runs exactly through a via's centre gets such a
-  point there. KiCad leaves a via that you drag onto a track on the
-  track's centreline without splitting the track; kibends splits it there
-  into two tracks that end at the via.
-- Selected tracks whose copper overlaps a via's ring away from its centre
-  get a stub: a new straight track from the point of their centreline
-  nearest the centre to the centre, as wide as the copper there allows, so
-  that no copper changes. Where the tracks pass the via, they are split
-  there, and the three meet as a T that moves freely. This holds for every
-  via the tracks touch, selected or not, moving or staying. A stub can be
-  as thin as the overlap it replaces; KiCad's DRC reports one under the
-  board's minimum width.
-- An end inside a via's ring whose route already reaches the via's centre,
-  and that no other copper touches, is free: the via joins everything that
-  end touched. A dead end there shrinks into the via, and its track is
-  deleted.
-- A stub whose T the run draws into the via's centre merges away, and the
-  tracks that met it there end on the centre.
+- A point exactly on a pad's anchor or a via's centre stays there, or
+  moves with the via.
+- A track whose centreline runs exactly through a pad's anchor or a via's
+  centre gets such a point there. KiCad leaves a via that you drag onto a
+  track on the track's centreline without splitting the track; kibends
+  splits it there into two tracks that end at the via.
+- Selected tracks whose copper overlaps a pad or a via's ring away from
+  its anchor get a stub: a new straight track to the anchor, as wide as
+  the copper there allows, so that no copper changes. It leaves their
+  centreline at the point nearest the anchor or, on a pad, at the middle
+  of a stretch of the centreline inside the pad or at a track end inside
+  it, whichever of these gives the widest stub. Where the tracks pass the
+  pad or via, they are split there, and the three meet as a T that moves
+  freely. This
+  holds for every pad the tracks touch, whatever its shape, through-hole
+  pads included, and for every via, selected or not, moving or staying. A
+  stub can be as thin as the overlap it replaces, or as narrow as a
+  fine-pitch pad; KiCad's DRC reports one under the board's minimum width.
+- Where none of those points gives a stub, as where a custom pad's
+  anchor lies outside its copper or an L-shaped pad turns away from the
+  track, the pad holds the tracks where their copper touches it, as an
+  unselected track does. A pad anchored outside its copper holds so a
+  track that ends on or passes through its anchor too, where the track's
+  copper there does not reach the pad's.
+- An end inside a pad or a via's ring whose route already reaches the
+  anchor, and that no other copper touches, is free: the pad or via joins
+  everything that end touched. A dead end there shrinks into it, and its
+  track is deleted.
+- A stub whose T the run draws into the anchor merges away, and the
+  tracks that met it there end on the anchor.
 
 A split track, a stub and the track it hangs off are replaced only when
 the run changes one of their chains. A run that changes nothing commits
@@ -81,8 +81,8 @@ nothing, stubs included. Tracks of a selected group get no stub.
 
 KiCad connects a track to a pad or via wherever their copper overlaps, so
 these rules keep every connection. After a run that changes a chain,
-every connection of its tracks to a via is a track end on the via's
-centre. Copper that a
+every connection of its tracks to a pad or via is a track end on its
+anchor, but on a pad no stub fits. Copper that a
 chain slides over during the run, but did not touch before it, is not
 joined to it: the next run finds that overlap and joins it.
 

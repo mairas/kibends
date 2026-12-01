@@ -1,7 +1,6 @@
 //! The energy of one optimization problem: every member's terms, what the
-//! members see of each other, the moving vias' own terms, the pairwise via
-//! term and the contact stops, as one function of the problem's variables
-//! with its gradient.
+//! members see of each other, the moving vias' own terms and the pairwise
+//! via term, as one function of the problem's variables with its gradient.
 //!
 //! A moving via's own obstacle terms are its ring's, standing for a track
 //! as long as it is wide, and there are two of them, each taking the
@@ -19,11 +18,11 @@
 //! Every member's terms and every moving via's are multiplied by its
 //! weight, 1 unless the problem is weighed by width (`Problem::
 //! weigh_by_width`): a member's by its weight width over the problem's
-//! narrowest, its track width or, for a stub to a via's centre, the width
-//! of the track it hangs off (`members::Member::weight_width`), its
-//! contact stops with the rest, and a via's own terms and
-//! their pull on what answers them by the largest weight of the members
-//! whose ends it carries. The pairwise term takes, for two moving vias,
+//! narrowest, its track width or, for a stub to a via's centre or a pad's
+//! anchor, the width of the track it hangs off
+//! (`members::Member::weight_width`), and a via's own terms and their pull
+//! on what answers them by the largest weight of the members whose ends it
+//! carries. The pairwise term takes, for two moving vias,
 //! the mean of their weights, and for a moving via and a via or pad
 //! standing still, the moving via's.
 //!
@@ -34,7 +33,6 @@
 
 use std::sync::Arc;
 
-use crate::contacts::contact_stops;
 use crate::energy::EnergyParams;
 use crate::energy::integrands::{Curvature, Integrand};
 use crate::energy::quadrature::point_stiffness;
@@ -181,9 +179,8 @@ impl Problem {
     /// The problem's energy with the members at `polylines` and the vias at
     /// `positions`, what each member sees of the others as `seen` gives it,
     /// and its gradient at every vertex and every via's centre: the members'
-    /// terms with the vertices of `masks` zeroed, then the vias' own terms,
-    /// the pairwise term and each vertex's contact stop by `contact_of`,
-    /// its index among its member's contacts.
+    /// terms with the vertices of `masks` zeroed, then the vias' own terms
+    /// and the pairwise term.
     /// With `lookups`, made for `seen`, the searches come from them, by
     /// default each its own. Err with the members' value if it is not
     /// finite.
@@ -193,7 +190,6 @@ impl Problem {
         polylines: &[&[V2]],
         positions: &[V2],
         masks: &[&[bool]],
-        contact_of: &[&[Option<usize>]],
         seen: &Seen,
         lookups: Option<&mut Lookups>,
     ) -> Result<Energy, f64> {
@@ -206,7 +202,7 @@ impl Problem {
             None => (None, None, None),
         };
         let Energy {
-            mut value,
+            value,
             mut gradients,
             via_gradients,
         } = self.members.energy(
@@ -231,24 +227,6 @@ impl Problem {
             let (paired, paired_gradients) = pairs.weighted_energy(positions, &weights);
             own_value += paired;
             for (a, b) in own_gradients.iter_mut().zip(paired_gradients) {
-                *a = *a + b;
-            }
-        }
-        let limit = Integrand::hinge(&self.params);
-        for (i, member) in self.members.members.iter().enumerate() {
-            if member.contacts.is_empty() {
-                continue;
-            }
-            let within: Vec<&dyn Field> = member.contacts.iter().map(Arc::as_ref).collect();
-            let (stop, push) = contact_stops(
-                polylines[i],
-                contact_of[i],
-                &within,
-                member.weight * member.width,
-                &limit,
-            );
-            value += stop;
-            for (a, b) in gradients[i].iter_mut().zip(push) {
                 *a = *a + b;
             }
         }
@@ -394,8 +372,7 @@ impl Problem {
     /// Each moving via's stiffness under the first of its own terms, the
     /// obstacle term over what it repels, weighed as it is: the larger over
     /// x and y of its `point_stiffness`. The second, the hinge over what
-    /// only stops it, is left out, as a member's contact stops are
-    /// (`layout`). `statics` is as for `via_statics`.
+    /// only stops it, is left out (`layout`). `statics` is as for `via_statics`.
     pub fn via_stiffness(
         &self,
         polylines: &[&[V2]],
@@ -507,13 +484,12 @@ impl Layout {
 }
 
 /// A burst's energy as a function of its layout's variables, with what each
-/// member sees of the others as `seen`, its energy masks and contacts.
+/// member sees of the others as `seen` and its energy masks.
 pub struct Objective {
     pub problem: Arc<Problem>,
     pub seen: Arc<Seen>,
     pub layout: Layout,
     pub masks: Vec<Vec<bool>>,
-    pub contact_of: Vec<Vec<Option<usize>>>,
 }
 
 impl Objective {
@@ -527,15 +503,9 @@ impl Objective {
         stats::evaluated();
         let (polylines, positions) = self.layout.unflatten(x);
         let masks: Vec<&[bool]> = self.masks.iter().map(Vec::as_slice).collect();
-        let contact_of: Vec<&[Option<usize>]> = self.contact_of.iter().map(Vec::as_slice).collect();
-        let energy = self.problem.total(
-            &refs(&polylines),
-            &positions,
-            &masks,
-            &contact_of,
-            &self.seen,
-            lookups,
-        )?;
+        let energy =
+            self.problem
+                .total(&refs(&polylines), &positions, &masks, &self.seen, lookups)?;
         Ok((
             energy.value,
             self.layout
@@ -585,12 +555,7 @@ mod tests {
         }
     }
 
-    fn chain(
-        net: &str,
-        width: f64,
-        field: Arc<dyn Field>,
-        contacts: Vec<Arc<dyn Field>>,
-    ) -> Member {
+    fn chain(net: &str, width: f64, field: Arc<dyn Field>) -> Member {
         Member {
             layer: "F.Cu".into(),
             viewer: trace(net, width),
@@ -598,7 +563,6 @@ mod tests {
             shown: vec![trace(net, width)],
             field,
             width,
-            contacts,
             section: None,
             weighs_as: None,
             weight: 1.0,
@@ -620,7 +584,6 @@ mod tests {
             shown: vec![trace("D_P", track), trace("D_N", track)],
             field: Arc::new(FreeSpace),
             width: EXTENT,
-            contacts: vec![],
             section: Some(Section {
                 offset: PairOffset {
                     gap: 0.2,
@@ -667,8 +630,8 @@ mod tests {
         }
     }
 
-    /// A chain of net P around a post, a thin one of net S above it with a
-    /// vertex near its contact's edge, and a section bent below its limit
+    /// A chain of net P around a post, a thin one of net S above it, and a
+    /// section bent below its limit
     /// above both, all on one layer; via 0 of net P, which carries the
     /// first chain's end, and via 1, a ground via carrying nothing, which
     /// pair with each other, via 0 also with a ground pad.
@@ -677,7 +640,6 @@ mod tests {
         polylines: Vec<Vec<V2>>,
         positions: Vec<V2>,
         masks: Vec<Vec<bool>>,
-        contact_of: Vec<Vec<Option<usize>>>,
         carried: Vec<Vec<usize>>,
     }
 
@@ -688,14 +650,9 @@ mod tests {
             cy: -1.0,
             radius: 0.5,
         });
-        let pad: Arc<dyn Field> = Arc::new(Disc {
-            cx: 0.5,
-            cy: 1.8,
-            radius: 0.3,
-        });
         let members = vec![
-            chain("P", wide, post.clone(), vec![]),
-            chain("S", THIN, post, vec![pad]),
+            chain("P", wide, post.clone()),
+            chain("S", THIN, post),
             section(THIN),
         ];
         let polylines = vec![
@@ -726,9 +683,6 @@ mod tests {
             .iter()
             .map(|p| (0..p.len()).map(|k| k == 0 || k + 1 == p.len()).collect())
             .collect();
-        let mut contact_of: Vec<Vec<Option<usize>>> =
-            polylines.iter().map(|p| vec![None; p.len()]).collect();
-        contact_of[1][1] = Some(0);
         let rings = vec![vec![(1, 0.5), (2, 0.6)], vec![(0, 1.1), (1, 0.6), (2, 0.7)]];
         let apart = [HashMap::from([(1, 0.8)]), HashMap::from([(0, 0.8)])];
         let pads = vec![PairPad {
@@ -775,7 +729,6 @@ mod tests {
             polylines,
             positions: vec![V2::new(4.3, 0.3), V2::new(5.0, 2.0)],
             masks,
-            contact_of,
             carried: vec![vec![0], vec![]],
         }
     }
@@ -792,10 +745,8 @@ mod tests {
 
         fn total_at(&self, polylines: &[Vec<V2>], positions: &[V2], seen: &Seen) -> Energy {
             let masks: Vec<&[bool]> = self.masks.iter().map(Vec::as_slice).collect();
-            let contact_of: Vec<&[Option<usize>]> =
-                self.contact_of.iter().map(Vec::as_slice).collect();
             self.problem
-                .total(&refs(polylines), positions, &masks, &contact_of, seen, None)
+                .total(&refs(polylines), positions, &masks, seen, None)
                 .expect("finite")
         }
 
