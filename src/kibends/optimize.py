@@ -728,8 +728,9 @@ class _Via:
 
 def junctions(chains: Sequence[ChainInput]) -> list[list[End]]:
     """The chain ends that are neither fixed nor keep a contact, grouped by
-    the point, layer and net they share; raises ValueError for one that
-    meets no other."""
+    the point, layer and net they share, but those that meet no other and
+    may move on their own (`ChainInput.free_ends`); raises ValueError for
+    any other end that meets no other."""
     groups: dict[tuple[str, str, float, float], list[End]] = {}
     for i, chain in enumerate(chains):
         sliding = {v for v, _ in chain.contacts}
@@ -738,14 +739,19 @@ def junctions(chains: Sequence[ChainInput]) -> list[list[End]]:
                 x, y = chain.centreline.points[end]
                 key = (chain.layer, chain.centreline.net, float(x), float(y))
                 groups.setdefault(key, []).append((i, end))
+    shared: list[list[End]] = []
     for (layer, _, x, y), ends in groups.items():
-        if len(ends) < 2:
+        if len(ends) > 1:
+            shared.append(ends)
+            continue
+        ((i, _),) = ends
+        if (x, y) not in chains[i].free_ends:
             raise ValueError(
                 "endpoints of a chain must be fixed or shared with another "
-                f"chain: {chains[ends[0][0]].centreline.description} ends "
+                f"chain: {chains[i].centreline.description} ends "
                 f"loose at ({x:.3f}, {y:.3f}) on {layer}"
             )
-    return list(groups.values())
+    return shared
 
 
 def _starting(problem: _Problem, setup: float) -> str:

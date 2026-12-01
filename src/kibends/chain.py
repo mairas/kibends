@@ -218,6 +218,9 @@ class Chain:
     held: bool = False
     """Its segments are held (`Segment.held`): it stays as drawn, every
     vertex pinned."""
+    loose_in_ring: tuple[Point2, ...] = ()
+    """Its ends that are loose inside a via's ring (`_in_a_reached_ring`):
+    each may move on its own, though no other chain shares it."""
 
     def with_slides_pinned(self) -> Chain:
         """The chain with each sliding vertex pinned where it is."""
@@ -644,11 +647,37 @@ def split_chains(
         # copper pins like unselected copper, unless a cut's via carries the
         # end. Where they overlap or cross away from their ends, nothing pins
         # either.
+        # A zero-length piece touches no edge, so it is a part of its own.
+        piece_parts = [
+            parts[part_of[p]] if (p := min(piece)) in part_of else {p}
+            for _, piece, _ in pieces
+        ]
+        tracks = [
+            (k, _same_net_track(s))
+            for k, (_, adjacency, _) in enumerate(pieces)
+            for s in dict.fromkeys(_edges_of(adjacency))
+        ]
+        in_rings = {
+            p
+            for k, (width, adjacency, _) in enumerate(pieces)
+            if not all(s.held for s in _edges_of(adjacency))
+            for p, at in adjacency.items()
+            if len(at) == 1
+            and _in_a_reached_ring(p, via_rings, piece_parts[k])
+            and not _reaches(
+                [
+                    *(c for c in fixed if not isinstance(c, ViaCopper)),
+                    *(t for j, t in tracks if piece_parts[j] is not piece_parts[k]),
+                ],
+                _mm(p),
+                width / NM_PER_MM / 2,
+            )
+        }
         ends = [
             (k, SameNetTrack(Point(_mm(p)), width / NM_PER_MM))
             for k, (width, adjacency, _) in enumerate(pieces)
             for p, at in adjacency.items()
-            if len(at) == 1 and not cut.carried(_mm(p))
+            if len(at) == 1 and not cut.carried(_mm(p)) and p not in in_rings
         ]
         copper = _CopperIndex(
             [*fixed, *(t for _, t in ends)],
@@ -656,17 +685,7 @@ def split_chains(
         )
         # An end on another piece's track holds it there, though it does not
         # pin it, so it must not slide off it.
-        tracks = [
-            (k, _same_net_track(s))
-            for k, (_, adjacency, _) in enumerate(pieces)
-            for s in dict.fromkeys(_edges_of(adjacency))
-        ]
         bodies = _CopperIndex([t for _, t in tracks], [k for k, _ in tracks])
-        # A zero-length piece touches no edge, so it is a part of its own.
-        piece_parts = [
-            parts[part_of[p]] if (p := min(piece)) in part_of else {p}
-            for _, piece, _ in pieces
-        ]
         net_chains = [
             _held(chain) if all(s.held for s in _edges_of(adjacency)) else chain
             for k, (width, adjacency, piece_ids) in enumerate(pieces)
@@ -686,6 +705,7 @@ def split_chains(
                     moved_from=moved_from,
                     left_out=left_out,
                     part=piece_parts[k],
+                    in_rings=in_rings,
                 )
             )
             is not None
@@ -836,12 +856,14 @@ def _chain(
     moved_from: Mapping[Point2, Sequence[Point2]],
     left_out: Callable[[str], None],
     part: Collection[NmPoint],
+    in_rings: Collection[NmPoint],
 ) -> Chain | None:
     """The chain of one piece, or None, said to `left_out`, for a piece the
     run leaves out. The piece ends at its `cut_vertices` as at any other
     end. `part` is every point of the selected copper of its net and layer
     connected to it, stubs included, which a via there holds through it
-    (`ViaCopper`)."""
+    (`ViaCopper`). An end among `in_rings` is loose, as a junction's is
+    (`_in_a_reached_ring`)."""
     ids = ", ".join(segment_ids)
     if not any(adjacency.values()):
         left_out(
@@ -856,7 +878,9 @@ def _chain(
     # where its net touches it, once that is known.
     closed = walk[0] == walk[-1] and walk[0] not in ends_at
     walked = [_mm(p) for p in walk]
-    loose_ends = [_mm(p) for p in (walk[0], walk[-1]) if p in junctions]
+    loose_ends = [
+        _mm(p) for p in (walk[0], walk[-1]) if p in junctions or p in in_rings
+    ]
     loose = {p: moved_from.get(p, ()) for p in loose_ends}
     reached = shapely.union_all(
         [LineString(walked), *(_reached_from(p, o) for p, o in loose.items())]
@@ -886,6 +910,25 @@ def _chain(
         slides=tuple(
             (i, region) for i, region in enumerate(within) if region is not None
         ),
+        loose_in_ring=tuple(
+            _mm(p) for p in dict.fromkeys((walk[0], walk[-1])) if p in in_rings
+        ),
+    )
+
+
+def _in_a_reached_ring(p: NmPoint, rings: Rings, part: Collection[NmPoint]) -> bool:
+    """Whether the chain end `p` lies off the centre inside one of `rings`
+    whose centre `part`, the selected copper joined to the end, reaches.
+
+    Such an end is loose, like a junction's, when no copper outside `part`
+    but the via, selected or not, reaches the end's copper
+    (`split_chains`): neither pinned, unless other copper pins it, nor
+    pinning another chain. Its copper then connects only what the via
+    joins already, through its centre, so it may move, and a chain that
+    ends nowhere else shrinks into the via."""
+    return any(
+        c != p and c in part and math.dist(p, c) <= radius
+        for c, radius in rings.items()
     )
 
 

@@ -37,3 +37,7 @@ class ChainInput:
     held: bool = False
     """It stays as drawn: every vertex is fixed, and none is added between
     them, as laying a chain out does."""
+    free_ends: tuple[tuple[float, float], ...] = ()
+    """The points of its ends that may move on their own, though no other
+    chain shares them: loose ends inside a via's ring
+    (`chain.Chain.loose_in_ring`)."""

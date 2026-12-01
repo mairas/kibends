@@ -75,7 +75,7 @@ from kibends.bursts import (
     OptimizerSettings,
     Stop,
 )
-from kibends.chain import NM_PER_MM, Point2
+from kibends.chain import JUNCTION_TOLERANCE_NM, NM_PER_MM, Point2
 from kibends.coords import UserFrame
 from kibends.energy import (
     EnergyParams,
@@ -3390,19 +3390,22 @@ class TestMovingVias:
         on_front = created_on(board, BL.BL_F_Cu)
         assert [(p.x, p.y) for t in on_front for p in (t.start, t.end)].count(at) == 2
 
-    @pytest.mark.xfail(
-        strict=True, reason="a dead end inside a via's ring is pinned and pins"
-    )
     def test_a_stub_ending_in_a_moving_via_does_not_kink_the_track_beside(
         self, connect: Connector
     ) -> None:
         # The stub's dead end, inside the via's ring, reaches the copper of
-        # "c": the via carries it, so it must not pin "c" where it was.
+        # "c": the via joins both through its centre, so the end is loose,
+        # pins nothing and shrinks into the via, leaving no track.
         stub = kipy_track("s", "SIG", THROUGH, STUB_END, width=WIDTH)
         board = connect.to(through_via_board(down=stub))
 
         run()
 
+        assert all(
+            math.dist((t.start.x, t.start.y), (t.end.x, t.end.y))
+            >= JUNCTION_TOLERANCE_NM
+            for t in created_on(board, BL.BL_F_Cu)
+        )
         (moved,) = created_vias(board)
         at = (moved.position.x, moved.position.y)
         assert math.dist(at, (nm(THROUGH[0]), nm(THROUGH[1]))) > nm(1)

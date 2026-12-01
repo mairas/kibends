@@ -1013,6 +1013,7 @@ def _chain_inputs(
                 fields[key],
                 tuple((i, Obstacles((), region)) for i, region in chain.slides),
                 held=chain.held,
+                free_ends=chain.loose_in_ring,
             )
         )
     return inputs

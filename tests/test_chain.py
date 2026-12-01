@@ -1054,19 +1054,73 @@ class TestCuts:
 
         assert (a.pinned[-1], bc.pinned[0], d.pinned[0]) == (False, False, False)
 
-    @pytest.mark.xfail(
-        strict=True, reason="a dead end inside a via's ring is pinned and pins"
-    )
-    def test_an_end_the_via_carries_does_not_pin_another_chain(self) -> None:
-        # A stub ending inside the via's ring reaches the copper of the track
-        # leaving the via; the via carries both, so the stub must not pin it.
+    def test_an_end_inside_the_ring_of_a_moving_via_is_loose(self) -> None:
+        # A stub from the via's centre ends inside its ring and reaches the
+        # copper of the track leaving the centre. The via joins both through
+        # its centre, so the stub's end is neither pinned nor pins the track.
         stub, track = extract_chains(
-            via_stub_segments(), frame=BOARD_FRAME, cuts=cut_at((10, 0))
+            via_stub_segments(),
+            frame=BOARD_FRAME,
+            cuts=cut_at((10, 0)),
+            vias=[via_at(nm(10, 0))],
         )
 
         assert_points(stub, [(9.9, 0.1), (10, 0)])
+        assert stub.pinned == (False, True)
+        assert stub.loose_in_ring == ((9.9, 0.1),)
         assert_points(track, [(10, 0), (10, 2.5), (15, 2.5)])
         assert track.pinned == (True, False, True)
+        assert track.loose_in_ring == ()
+
+    def test_an_end_inside_the_ring_of_a_staying_via_is_loose(self) -> None:
+        # The stub and the track run through the via's centre as one chain,
+        # pinned there; the stub's end inside the ring is free.
+        board = FakeBoard(vias=[kipy_via("v", NET, 10, 0)])
+        copper = layer_snapshot(board, LAYER).same_net_copper(NET)
+
+        (chain,) = extract_chains(
+            [replace(s, width=200_000) for s in via_stub_segments()],
+            lambda _layer, _net: copper,
+            frame=BOARD_FRAME,
+            vias=read_vias(cast(kipy.board.Board, board)),
+        )
+
+        assert_points(chain, [(9.9, 0.1), (10, 0), (10, 2.5), (15, 2.5)])
+        assert chain.pinned == (False, True, False, True)
+        assert chain.loose_in_ring == ((9.9, 0.1),)
+
+    def test_an_end_inside_a_ring_that_other_copper_reaches_stays_pinned(
+        self,
+    ) -> None:
+        # T passes the via's centre and ends inside its ring; X, another
+        # route, overlaps only T's end copper, outside the ring. T's end
+        # is their one connection, so it stays and pins X.
+        board = FakeBoard(vias=[kipy_via("v", "+5V", 4, 4)])
+        copper = layer_snapshot(board, LAYER).same_net_copper("+5V")
+        segments = [
+            seg("t", (0, 4), (4.25, 4), width=500_000, net="+5V"),
+            seg("x", (4.58, 4), (4.58, 8), width=200_000, net="+5V"),
+        ]
+
+        chains = extract_chains(
+            segments,
+            lambda _layer, _net: copper,
+            frame=BOARD_FRAME,
+            vias=read_vias(cast(kipy.board.Board, board)),
+        )
+
+        (t,) = [c for c in chains if c.segment_ids == ("t",)]
+        assert (4.25, 4) in pinned_points(t)
+        assert t.loose_in_ring == ()
+
+    def test_a_held_end_inside_a_ring_stays_pinned(self) -> None:
+        # A held track gets no stub, so its copper does not reach the
+        # via's centre.
+        held = replace(seg("a", (0, 0), (9.9, 0.1)), held=True)
+
+        (chain,) = extract_chains([held], frame=BOARD_FRAME, vias=[via_at(nm(10, 0))])
+
+        assert chain.pinned == (True, True)
 
     def test_an_end_the_via_does_not_carry_still_pins_another_chain(self) -> None:
         # The via is cut, but the stub's dead end lies on the track well
@@ -1084,34 +1138,26 @@ class TestCuts:
 
     @pytest.mark.parametrize(
         ("y", "width", "pins"),
-        [
-            (0.387, 200_000, True),
-            pytest.param(
-                0.376,
-                200_000,
-                False,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="a dead end inside a via's reach pins",
-                ),
-            ),
-            (0.34, 100_000, True),
-        ],
+        [(0.387, 200_000, True), (0.2, 200_000, False), (0.34, 100_000, True)],
         ids=["outside", "inside", "narrow-stub-outside"],
     )
-    def test_an_end_pins_another_chain_only_outside_the_via_s_reach(
+    def test_an_end_pins_another_chain_only_outside_the_via_s_ring(
         self, y: float, width: int, pins: bool
     ) -> None:
-        # The via's ring and the stub's half width reach 0.4 mm for a 0.2 mm
-        # stub, 0.35 mm for a 0.1 mm one; the stub's end lies 0.405, 0.395 or
-        # 0.361 mm from the via's centre, on the 0.2 mm track. The stub's own
-        # width sets the reach, not the track's.
+        # The stub's end lies 0.405, 0.233 or 0.361 mm from the via's
+        # centre, on the 0.2 mm track; the ring's radius is 0.3 mm. Only an
+        # end inside the ring is loose, whatever its copper reaches.
         segments = [
             seg("stub", (10, 0), (9.88, y), width=width),
             *via_stub_segments()[1:],
         ]
 
-        _, track = extract_chains(segments, frame=BOARD_FRAME, cuts=cut_at((10, 0)))
+        _, track = extract_chains(
+            segments,
+            frame=BOARD_FRAME,
+            cuts=cut_at((10, 0)),
+            vias=[via_at(nm(10, 0))],
+        )
 
         assert ((10, y) in pinned_points(track)) == pins
         assert track.pinned[1:-1].count(True) == (1 if pins else 0)

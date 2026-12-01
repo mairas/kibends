@@ -241,8 +241,9 @@ def collapsed_merged(
     chains: Sequence[tuple[Chain, FloatArray]],
 ) -> list[tuple[Chain, FloatArray]]:
     """`chains` with each one the run left shorter than
-    `JUNCTION_TOLERANCE_NM`, with one end pinned and the other loose,
-    merged into its pinned end: it becomes that point alone, which adds no
+    `JUNCTION_TOLERANCE_NM`, with one end pinned and the other loose, or
+    with an end loose inside a via's ring (`Chain.loose_in_ring`), merged
+    into its other end: it becomes that point alone, which adds no
     track, and every other chain of its layer and net ending where its
     loose end did ends there instead.
 
@@ -257,12 +258,16 @@ def collapsed_merged(
     for chain, polyline in chains:
         path = snapped_path(polyline)
         pinned = (chain.pinned[0], chain.pinned[-1])
-        if _length(path) >= JUNCTION_TOLERANCE_NM or pinned.count(True) != 1:
+        free = [i for i in (0, -1) if chain.points[i] in chain.loose_in_ring]
+        if _length(path) >= JUNCTION_TOLERANCE_NM or (
+            not free and pinned.count(True) != 1
+        ):
             merged.append((chain, polyline))
             continue
-        kept, loose = (path[0], path[-1]) if pinned[0] else (path[-1], path[0])
+        keep_first = free[0] == -1 if free else pinned[0]
+        kept, loose = (path[0], path[-1]) if keep_first else (path[-1], path[0])
         moves[chain.layer, chain.net, loose] = kept
-        merged.append((chain, polyline[:1] if pinned[0] else polyline[-1:]))
+        merged.append((chain, polyline[:1] if keep_first else polyline[-1:]))
     if not moves:
         return merged
     out: list[tuple[Chain, FloatArray]] = []
