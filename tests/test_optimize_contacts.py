@@ -74,7 +74,10 @@ def test_an_end_in_a_pad_slides_toward_the_route_and_stays_inside(
     chain = end_in_pad()
 
     result = optimize_chains(
-        [chain], scenarios.PARAMS, replace(SETTINGS, coarse_spacings=coarse)
+        [chain],
+        scenarios.PARAMS,
+        replace(SETTINGS, coarse_spacings=coarse),
+        pair_gaps={},
     )
 
     (got,) = result.chains
@@ -92,7 +95,7 @@ def test_an_end_in_a_pad_slides_toward_the_route_and_stays_inside(
 def test_a_vertex_kept_partway_along_stays_inside_and_the_rest_is_free() -> None:
     chain = passing_over()
 
-    result = optimize_chains([chain], scenarios.PARAMS, SETTINGS)
+    result = optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
 
     (got,) = result.chains
     (vertex,) = kept(got)
@@ -107,7 +110,7 @@ def test_a_vertex_kept_partway_along_stays_inside_and_the_rest_is_free() -> None
 def test_a_vertex_stays_inside_its_contact_where_the_stop_cannot_hold_it() -> None:
     weak = replace(scenarios.PARAMS, clearance_weight=WEAK_STOP)
 
-    result = optimize_chains([passing_over()], weak, SETTINGS)
+    result = optimize_chains([passing_over()], weak, SETTINGS, pair_gaps={})
 
     (got,) = result.chains
     (vertex,) = kept(got)
@@ -143,7 +146,7 @@ def test_a_sliding_vertex_kept_off_its_pad_s_corner_keeps_its_contact() -> None:
     blocked = Obstacles([Obstacle("other", Point(0.8, 0.5), 0.7)])
     chain = replace(end_in_pad(), field=blocked)
 
-    result = optimize_chains([chain], scenarios.PARAMS, SETTINGS)
+    result = optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
 
     (got,) = result.chains
     assert got.contact_of[0] == 0

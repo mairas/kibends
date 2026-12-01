@@ -176,6 +176,7 @@ def layer(name: str) -> LayerSnapshot:
         (tuple((float(x), float(y)) for x, y in edge),),
         CLEARANCES,
         DEFAULT_CLEARANCE,
+        pair_gaps={},
     )
 
 

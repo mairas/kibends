@@ -178,15 +178,16 @@ class BoardLayer:
         r"""
         Whether the layer has the board outline: Edge.Cuts is closed.
         """
-    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float) -> BoardLayer:
+    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
         r"""
         The layer `name` of `ordinal`: its pads, each with its net,
         position, drill, whether plated, clearance override (NaN for none)
         and the index of its copper among `pad_shapes`, -1 for none; its
         tracks' nets, widths and centrelines; its vias; its graphics' nets
         and shapes; its keepouts of tracks and of vias; the board outline,
-        None if Edge.Cuts is not closed; and the netclass clearance per net,
-        `default_clearance` for any other.
+        None if Edge.Cuts is not closed; the netclass clearance per net,
+        `default_clearance` for any other; and by net, the gap it keeps from
+        the other net of its diff pair (`rules::PairGap`).
         """
 
 @typing.final
@@ -585,13 +586,14 @@ class MovingVias:
     The moving vias of a run and the chains they move among
     (`kibends_core::vias::moves::MovingVias`).
     """
-    def __new__(cls, nets: typing.Sequence[builtins.str], layers: typing.Sequence[builtins.int], widths: numpy.typing.NDArray[numpy.float64], clearances: numpy.typing.NDArray[numpy.float64], firsts: numpy.typing.NDArray[numpy.float64], lasts: numpy.typing.NDArray[numpy.float64], vias: typing.Sequence[Via], via_clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], ends: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], hole_clearance: builtins.float, hole_to_hole: builtins.float) -> MovingVias:
+    def __new__(cls, nets: typing.Sequence[builtins.str], layers: typing.Sequence[builtins.int], widths: numpy.typing.NDArray[numpy.float64], clearances: numpy.typing.NDArray[numpy.float64], firsts: numpy.typing.NDArray[numpy.float64], lasts: numpy.typing.NDArray[numpy.float64], vias: typing.Sequence[Via], via_clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], ends: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], hole_clearance: builtins.float, hole_to_hole: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> MovingVias:
         r"""
         The chains, by their nets, layer ordinals, widths, netclass
         clearances and first and last points, (n, 2) each; and the vias,
         each with its netclass clearance, its zones, and the ends it
         carries, each a chain index and whether it is the chain's last
-        point.
+        point; and by net, the gap it keeps from the other net of its
+        diff pair.
         """
     def ends(self, v: builtins.int) -> builtins.list[tuple[builtins.int, builtins.bool, tuple[builtins.float, builtins.float]]]:
         r"""
@@ -1509,12 +1511,13 @@ def measure(polyline: numpy.typing.NDArray[numpy.float64], spacing: builtins.flo
     infinite for a straight one (`kibends_core::polylines::measure`).
     """
 
-def moving_via_obstacles(ordinal: builtins.int, net: builtins.str, width: builtins.float, clearance: builtins.float, vias: typing.Sequence[Via], clearances: typing.Sequence[builtins.float], hole_clearance: builtins.float, zones: typing.Sequence[typing.Sequence[Zone]]) -> typing.Optional[ChainField]:
+def moving_via_obstacles(ordinal: builtins.int, net: builtins.str, width: builtins.float, clearance: builtins.float, vias: typing.Sequence[Via], clearances: typing.Sequence[builtins.float], hole_clearance: builtins.float, zones: typing.Sequence[typing.Sequence[Zone]], pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> typing.Optional[ChainField]:
     r"""
     `vias`, at their positions, as obstacles to a track of `net`, `width`
     and netclass `clearance` on the layer of `ordinal`, or None if none is
     one; `clearances` and `zones` give each via's netclass clearance and
-    the zones it stays inside
+    the zones it stays inside, and `pair_gaps` by net the gap it keeps from
+    the other net of its diff pair
     (`kibends_core::field::build::moving_via_obstacles`).
     """
 
@@ -1672,17 +1675,19 @@ def version() -> builtins.str:
     The version of the extension module, which is kibends' version.
     """
 
-def via_chain_inflation(via: Via, clearance: builtins.float, net: builtins.str, width: builtins.float, chain_clearance: builtins.float, hole_clearance: builtins.float, zones: typing.Sequence[Zone]) -> typing.Optional[builtins.float]:
+def via_chain_inflation(via: Via, clearance: builtins.float, net: builtins.str, width: builtins.float, chain_clearance: builtins.float, hole_clearance: builtins.float, zones: typing.Sequence[Zone], pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> typing.Optional[builtins.float]:
     r"""
     The distance `via`'s centre keeps from the centreline of a chain of
     `net`, `width` and netclass `chain_clearance`, None for a chain of its
-    net (`kibends_core::rules::via_chain_inflation`).
+    net, with `pair_gaps` by net the gap a net keeps from the other net of
+    its diff pair (`kibends_core::rules::via_chain_inflation`).
     """
 
-def via_via_inflation(via: Via, clearance: builtins.float, other: Via, other_clearance: builtins.float, hole_clearance: builtins.float, hole_to_hole: builtins.float, zones: typing.Sequence[Zone], other_zones: typing.Sequence[Zone]) -> typing.Optional[builtins.float]:
+def via_via_inflation(via: Via, clearance: builtins.float, other: Via, other_clearance: builtins.float, hole_clearance: builtins.float, hole_to_hole: builtins.float, zones: typing.Sequence[Zone], other_zones: typing.Sequence[Zone], pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> typing.Optional[builtins.float]:
     r"""
     The distance `via`'s centre keeps from `other`'s, None if no rule
-    applies (`kibends_core::rules::via_via_inflation`).
+    applies, with `pair_gaps` by net the gap a net keeps from the other net
+    of its diff pair (`kibends_core::rules::via_via_inflation`).
     """
 
 def weighted_sum(point: numpy.typing.NDArray[numpy.intp], share: numpy.typing.NDArray[numpy.float64], direction: numpy.typing.NDArray[numpy.float64], count: builtins.int) -> numpy.typing.NDArray[numpy.float64]:

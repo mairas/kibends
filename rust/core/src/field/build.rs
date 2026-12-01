@@ -46,7 +46,7 @@ use super::items::{Copper, Interner, ItemIds, ItemSet, Record};
 use super::obstacles::{Obstacles, edge_obstacle, obstacle_ids};
 use super::{Kind, TOUCH_TOLERANCE};
 use crate::geometry::{Part, Shape, V2};
-use crate::rules::{HoleRules, Keeper, Via, Zone, via_inflation, zones_on};
+use crate::rules::{HoleRules, Keeper, PairGap, Via, Zone, via_inflation, zones_on};
 
 /// shapely's type id of a Point.
 const POINT: i32 = 0;
@@ -100,6 +100,9 @@ pub struct Layer {
     /// Netclass clearance per net name, mm.
     pub clearances: HashMap<String, f64>,
     pub default_clearance: f64,
+    /// By net, the gap it keeps from the other net of its diff pair
+    /// instead of the netclass clearance, mm.
+    pub pair_gaps: HashMap<String, f64>,
 }
 
 impl Layer {
@@ -109,6 +112,12 @@ impl Layer {
             .get(net)
             .copied()
             .unwrap_or(self.default_clearance)
+    }
+
+    /// The gap the net keeps from the other net of its diff pair, None
+    /// where it keeps the netclass clearance.
+    pub fn pair(&self, net: &str) -> Option<PairGap> {
+        PairGap::of(net, &self.pair_gaps)
     }
 }
 
@@ -395,10 +404,18 @@ impl<'b> Built<'b> {
             if let Some(item) = records.pad_copper[k]
                 && keep.pads.as_ref().is_none_or(|p| p[k])
             {
-                let clearance = pad
-                    .clearance_override
-                    .unwrap_or_else(|| layer.clearance(&pad.net));
-                self.kept(keeper, l, (l, item), &pad.net, 0.0, clearance);
+                // A pad's own clearance wins over a pair's gap, as in
+                // KiCad's DRC, where a local override takes precedence.
+                match pad.clearance_override {
+                    Some(clearance) => {
+                        let keeper = keeper.clone().with_pair(None);
+                        self.kept(&keeper, l, (l, item), &pad.net, 0.0, clearance);
+                    }
+                    None => {
+                        let clearance = layer.clearance(&pad.net);
+                        self.kept(keeper, l, (l, item), &pad.net, 0.0, clearance);
+                    }
+                }
             }
         }
         for (k, track) in layer.tracks.iter().enumerate() {
@@ -542,7 +559,9 @@ fn layer_obstacles(
 /// Obstacles for a track of `net` and `width` mm on the board's layer l.
 ///
 /// Copper clearance is the larger of both items' netclass clearances, with
-/// a pad's own override replacing its netclass. Copper of `net` is never
+/// a pad's own override replacing its netclass, and the pair's gap for
+/// copper of the other net of `net`'s diff pair (`rules::PairGap`), but
+/// for a pad with an override. Copper of `net` is never
 /// an obstacle; its holes are not either, except unplated ones. The moving
 /// vias, which the optimizer adds at their current positions, are left
 /// out.
@@ -555,7 +574,8 @@ pub fn chain_obstacles(
     hole_clearance: f64,
 ) -> Obstacles {
     let layer = board.layer(l);
-    let keeper = Keeper::track(Some(net), width, layer.clearance(net), hole_clearance);
+    let keeper = Keeper::track(Some(net), width, layer.clearance(net), hole_clearance)
+        .with_pair(layer.pair(net));
     layer_obstacles(
         board,
         l,
@@ -583,7 +603,8 @@ pub struct PairTrack<'a> {
 ///
 /// Copper of the pair's own nets is an obstacle like any other's, since
 /// the other track must keep clear of it and the centreline cannot tell its
-/// two sides apart. Copper that overlaps the section's track of its own
+/// two sides apart; it keeps the pair's diff-pair gap instead where that
+/// is narrower (`rules::PairGap`). Copper that overlaps the section's track of its own
 /// net is left out: what the section connects to, at its pinned ends or
 /// between them, where the centreline cannot keep clear of it. Copper that
 /// a fan-out beyond the section connects to stays, as the other track keeps
@@ -644,6 +665,13 @@ pub fn pair_obstacles(
         })
         .collect();
     let clearance = py_max(layer.clearance(a.net), layer.clearance(b.net));
+    let pair = layer
+        .pair(a.net)
+        .filter(|p| p.nets.iter().any(|n| n == b.net))
+        .map(|p| PairGap {
+            nets: vec![a.net.to_owned(), b.net.to_owned()],
+            gap: p.gap,
+        });
     let keeper = Keeper {
         net: None,
         radius: width + gap / 2.0,
@@ -652,6 +680,7 @@ pub fn pair_obstacles(
         hole_radius: None,
         hole_to_hole: crate::rules::HOLE_TO_HOLE,
         zones: Vec::new(),
+        pair,
     };
     layer_obstacles(board, l, &keeper, edge_clearance, &keep, &vias)
 }
@@ -700,7 +729,8 @@ impl Surroundings {
             holes.hole_clearance,
             holes.hole_to_hole,
             Vec::new(),
-        );
+        )
+        .with_pair(layers[first].pair(&via.net));
         // By id, in the order first met, the last record met, as a Python
         // dict keeps them.
         let mut order: Vec<&str> = Vec::new();
@@ -917,7 +947,8 @@ pub struct MovingVia<'a> {
 /// hole, kept at the clearances of both nets. A via of `net` is no
 /// obstacle, nor is one not spanning the layer. A via of another net inside
 /// zones keeps their clearance and margin on the layer from the track, as
-/// `rules::via_chain_inflation` keeps it.
+/// `rules::via_chain_inflation` keeps it. `pair` is the gap the track keeps
+/// from the other net of its diff pair.
 pub fn moving_via_obstacles(
     ordinal: i32,
     net: &str,
@@ -925,8 +956,9 @@ pub fn moving_via_obstacles(
     clearance: f64,
     vias: &[MovingVia<'_>],
     hole_clearance: f64,
+    pair: Option<PairGap>,
 ) -> Option<ChainField> {
-    let keeper = Keeper::track(Some(net), width, clearance, hole_clearance);
+    let keeper = Keeper::track(Some(net), width, clearance, hole_clearance).with_pair(pair);
     let reaching = vias
         .iter()
         .filter(|v| v.via.reaches(ordinal))
@@ -1425,10 +1457,10 @@ mod tests {
             clearance: 0.2,
             zones: &[],
         };
-        let none = moving_via_obstacles(0, "SIG", 0.2, 0.2, &[moving(&a)], 0.25);
+        let none = moving_via_obstacles(0, "SIG", 0.2, 0.2, &[moving(&a)], 0.25, None);
         assert!(none.is_none());
         let all = [moving(&a), moving(&b), moving(&c)];
-        let field = moving_via_obstacles(0, "SIG", 0.2, 0.2, &all, 0.25).unwrap();
+        let field = moving_via_obstacles(0, "SIG", 0.2, 0.2, &all, 0.25, None).unwrap();
         assert_eq!(field.len(), 1);
     }
 }

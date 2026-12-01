@@ -18,8 +18,10 @@ from conftest import (
     kipy_arc,
     kipy_pad,
     kipy_rectangle,
+    kipy_track,
     kipy_via,
     layer_snapshot,
+    netclass,
     refused,
     violations,
 )
@@ -47,6 +49,7 @@ from kibends.inside import (
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
     EDGE_CLEARANCE,
+    HOLE_CLEARANCE,
     HOLE_TO_HOLE,
     Obstacle,
     ObstacleKind,
@@ -61,7 +64,7 @@ from kibends.optimize import optimize_chains
 from kibends.pair_blocks import PairInput
 from kibends.polylines import measure
 from kibends.results import RunResult, Termination
-from kibends.snapshot import Arc, LayerSnapshot, Pad, PadKind, Via
+from kibends.snapshot import Arc, LayerSnapshot, Pad, PadKind, Via, ViaZone
 from kibends.via_moves import MovingVias
 from kibends.vias import ViaInput
 
@@ -81,7 +84,9 @@ def ending_on_pad(net: str) -> ChainInput:
 
 
 def test_a_chain_pinned_on_a_pad_of_its_net_starts() -> None:
-    result = optimize_chains([ending_on_pad("SIG")], scenarios.PARAMS, SETTINGS)
+    result = optimize_chains(
+        [ending_on_pad("SIG")], scenarios.PARAMS, SETTINGS, pair_gaps={}
+    )
 
     assert result.termination is Termination.CONVERGED
 
@@ -94,7 +99,9 @@ def test_a_pad_of_another_net_beside_a_route_is_refused_by_name() -> None:
     field = build_obstacles(snap, "SIG", PAIR_WIDTH)
     chain = selected("chain", "SIG", field, (0.0, 0.0), (10.0, 0.0))
 
-    (violation,) = refused(lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS))
+    (violation,) = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert (violation.subject, violation.obstacle) == ("chain", "pad q")
     assert violation.required == pytest.approx(snap.clearance("SIG"))
@@ -135,17 +142,23 @@ def hugging(extra: float) -> tuple[ChainInput, Arc]:
 def test_an_arc_s_chords_inside_its_obstacle_by_their_sagitta_are_refused() -> None:
     chain, _ = hugging(0.0)
 
-    assert refused(lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS))
+    assert refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
 
 def test_an_arc_s_chords_within_their_sagitta_start_and_end_clear() -> None:
     chain, arc = hugging(0.0)
     placed = optimize_module._problem_of(  # pyright: ignore[reportPrivateUsage]
-        [chain], [], MovingVias([chain], [], 0.0, 0.0), scenarios.PARAMS, SETTINGS
+        [chain],
+        [],
+        MovingVias([chain], [], 0.0, 0.0, pair_gaps={}),
+        scenarios.PARAMS,
+        SETTINGS,
     )
 
     result = optimize_chains(
-        [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+        [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc]), pair_gaps={}
     )
 
     # A start the guard measures inside a clearance, chord by chord, which
@@ -165,7 +178,11 @@ def test_an_arc_inside_its_obstacle_beyond_its_sagitta_is_refused() -> None:
 
     (violation,) = refused(
         lambda: optimize_chains(
-            [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [chain],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -225,7 +242,7 @@ def beside_section(off: float) -> Callable[[], RunResult]:
         own_vias=(),
     )
     return lambda: optimize_chains(
-        [], scenarios.PARAMS, SETTINGS, vias=[via], pairs=[section]
+        [], scenarios.PARAMS, SETTINGS, vias=[via], pairs=[section], pair_gaps={}
     )
 
 
@@ -274,9 +291,13 @@ def test_an_arc_cornered_pair_at_clearance_starts_by_its_chords() -> None:
     section, chords = arc_cornered()
 
     assert refused(
-        lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+        lambda: optimize_chains(
+            [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+        )
     )
-    optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section], arc_chords=chords)
+    optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, pairs=[section], arc_chords=chords, pair_gaps={}
+    )
 
 
 def test_a_result_resting_at_clearance_rounded_to_the_grid_runs_again() -> None:
@@ -284,7 +305,7 @@ def test_a_result_resting_at_clearance_rounded_to_the_grid_runs_again() -> None:
     # hold them off, and rounded to KiCad's grid as KiCad holds them.
     scenario = scenarios.squeeze()
     params = replace(scenario.params, clearance_weight=0.1)
-    first = optimize_chains(scenario.chains, params, SETTINGS)
+    first = optimize_chains(scenario.chains, params, SETTINGS, pair_gaps={})
     again = [
         replace(
             given,
@@ -297,7 +318,7 @@ def test_a_result_resting_at_clearance_rounded_to_the_grid_runs_again() -> None:
         for given, chain in zip(scenario.chains, first.chains, strict=True)
     ]
 
-    optimize_chains(again, params, SETTINGS)
+    optimize_chains(again, params, SETTINGS, pair_gaps={})
 
 
 WIDE_RADIUS = 20.0
@@ -369,7 +390,7 @@ def near_the_arc(
     chain = selected("arc", "SIG", field, *points)
     chords = arc_chords([arc])
     return lambda: optimize_chains(
-        [chain], scenarios.PARAMS, SETTINGS, arc_chords=chords
+        [chain], scenarios.PARAMS, SETTINGS, arc_chords=chords, pair_gaps={}
     )
 
 
@@ -443,7 +464,12 @@ def test_an_arc_between_clear_chords_on_its_convex_side_starts(
     chains, vias = outside(ARC_DEPTH * deepest_sagitta())
 
     optimize_chains(
-        chains, scenarios.PARAMS, SETTINGS, vias=vias, arc_chords=arc_chords([arc])
+        chains,
+        scenarios.PARAMS,
+        SETTINGS,
+        vias=vias,
+        arc_chords=arc_chords([arc]),
+        pair_gaps={},
     )
 
 
@@ -469,7 +495,12 @@ def inside_the_arc(radius: float, depth: float) -> Callable[[], RunResult]:
     )
     chain = selected("arc", "SIG", FreeSpace(), *points)
     return lambda: optimize_chains(
-        [chain], scenarios.PARAMS, SETTINGS, vias=[via], arc_chords=arc_chords([arc])
+        [chain],
+        scenarios.PARAMS,
+        SETTINGS,
+        vias=[via],
+        arc_chords=arc_chords([arc]),
+        pair_gaps={},
     )
 
 
@@ -504,7 +535,9 @@ def section_beside_pad(net: str) -> Callable[[], RunResult]:
     snap = layer_snapshot(FakeBoard(pads=[kipy_pad("q", net, 5.0, y)]), "F.Cu")
     field = build_pair_obstacles(snap, straight.a, straight.b, straight.gap)
     section = replace(straight, field=field)
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+    )
 
 
 def test_a_section_beside_a_pad_of_its_track_s_net_starts() -> None:
@@ -535,7 +568,9 @@ def two_vias(net: str, apart: float) -> Callable[[], RunResult]:
         )
         for name, of, y in (("a", "A", 0.0), ("b", net, apart))
     ]
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, vias=vias)
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=vias, pair_gaps={}
+    )
 
 
 def test_two_moving_vias_inside_each_other_s_clearance_are_refused() -> None:
@@ -574,8 +609,12 @@ def test_a_chain_at_clearance_on_an_arc_s_concave_side_starts() -> None:
         selected("inner", "OTHER", FreeSpace(), tail, tip),
     ]
 
-    assert refused(lambda: optimize_chains(chains, scenarios.PARAMS, SETTINGS))
-    optimize_chains(chains, scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc]))
+    assert refused(
+        lambda: optimize_chains(chains, scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
+    optimize_chains(
+        chains, scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc]), pair_gaps={}
+    )
 
 
 EDGE_DIP = 2.0
@@ -601,7 +640,9 @@ def test_a_section_inside_the_board_edge_s_clearance_is_refused(
     section = replace(given, field=field)
 
     (violation,) = refused(
-        lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+        lambda: optimize_chains(
+            [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+        )
     )
 
     assert violation.obstacle == "the board edge"
@@ -626,7 +667,9 @@ def section_beside_via(net: str) -> Callable[[], RunResult]:
     snap = layer_snapshot(FakeBoard(vias=[via]), "F.Cu")
     field = build_pair_obstacles(snap, straight.a, straight.b, straight.gap)
     section = replace(straight, field=field)
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+    )
 
 
 def test_a_section_beside_a_via_of_its_track_s_net_starts() -> None:
@@ -682,7 +725,12 @@ def test_a_section_inside_one_obstacle_is_refused_beside_one_its_chords_may_be_i
 
     (violation,) = refused(
         lambda: optimize_chains(
-            [], scenarios.PARAMS, SETTINGS, pairs=[beside], arc_chords=chords
+            [],
+            scenarios.PARAMS,
+            SETTINGS,
+            pairs=[beside],
+            arc_chords=chords,
+            pair_gaps={},
         )
     )
 
@@ -716,6 +764,7 @@ def test_a_stretch_inside_is_refused_beside_a_selected_arc_elsewhere() -> None:
             scenarios.PARAMS,
             SETTINGS,
             arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -753,7 +802,9 @@ def section_pads(*pads: SectionPad) -> Callable[[], RunResult]:
         ]
     )
     section = replace(straight, field=field)
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+    )
 
 
 PINNED_END_PAD: SectionPad = ("pad g", "GND", -0.2, SECTION_PAD_GAP)
@@ -818,7 +869,11 @@ def test_a_lead_leaving_an_arc_into_a_clearance_is_refused() -> None:
 
     (violation,) = refused(
         lambda: optimize_chains(
-            [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [chain],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -848,7 +903,9 @@ def test_two_chains_inside_each_other_at_two_places_are_named_once() -> None:
         ),
     ]
 
-    found = refused(lambda: optimize_chains(chains, scenarios.PARAMS, SETTINGS))
+    found = refused(
+        lambda: optimize_chains(chains, scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     places = [(v.subject, v.obstacle, v.at) for v in found]
     assert len(places) == len(set(places))
@@ -895,7 +952,11 @@ def test_an_arc_between_a_pad_and_the_board_edge_is_refused_by_the_edge() -> Non
 
     found = refused(
         lambda: optimize_chains(
-            [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [chain],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -940,7 +1001,9 @@ def test_a_section_inside_the_edge_beside_a_pad_of_its_net_is_refused() -> None:
     section = replace(straight, field=field)
 
     found = refused(
-        lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+        lambda: optimize_chains(
+            [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+        )
     )
 
     assert {v.obstacle for v in found} == {"the board edge"}
@@ -964,7 +1027,9 @@ def section_over_pad(y: float) -> tuple[Violation, ...]:
     )
     section = replace(straight, field=Obstacles([pad]))
     return refused(
-        lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+        lambda: optimize_chains(
+            [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+        )
     )
 
 
@@ -1012,7 +1077,9 @@ def test_a_chain_inside_an_unplated_hole_of_its_net_is_refused() -> None:
     y = hole.inflation - UNPLATED_INSIDE
     chain = selected("chain", "SIG", field, (0.0, y), (10.0, y))
 
-    (violation,) = refused(lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS))
+    (violation,) = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert violation.obstacle == "hole of pad np"
     assert violation.depth == pytest.approx(UNPLATED_INSIDE)
@@ -1037,7 +1104,9 @@ def test_a_section_beside_an_unplated_hole_of_its_track_s_net_is_refused() -> No
     section = replace(straight, field=field)
 
     (violation,) = refused(
-        lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, pairs=[section])
+        lambda: optimize_chains(
+            [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+        )
     )
 
     assert violation.obstacle == "hole of pad np"
@@ -1065,7 +1134,11 @@ def test_an_arc_in_a_neck_of_the_board_is_refused_by_its_convex_side() -> None:
 
     found = refused(
         lambda: optimize_chains(
-            [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [chain],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -1097,7 +1170,9 @@ def test_an_edge_cutting_into_the_board_edge_off_its_middle_is_refused() -> None
         (SPIKE_LENGTH, 0.0),
     )
 
-    (violation,) = refused(lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS))
+    (violation,) = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert violation.obstacle == "the board edge"
     assert violation.depth == pytest.approx(SPIKE_DEPTH, abs=NM_ROUNDING)
@@ -1130,7 +1205,9 @@ def test_a_chain_beside_a_section_past_a_pad_of_its_net_is_refused() -> None:
     chain = selected("g", "GND", FreeSpace(), (5.3, g_y), (5.3, g_y + side * 5.0))
 
     found = refused(
-        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pairs=[section])
+        lambda: optimize_chains(
+            [chain], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+        )
     )
 
     assert {v.obstacle for v in found} == {"g", "the section of P and N"}
@@ -1163,7 +1240,11 @@ def test_a_straight_flat_beside_an_arc_nearer_is_refused_by_the_arc() -> None:
 
     found = refused(
         lambda: optimize_chains(
-            [b, a], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [b, a],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -1183,7 +1264,9 @@ def test_two_chains_keep_the_larger_of_their_clearances() -> None:
     y = PAIR_WIDTH + gap
     near = selected("near", "N", FreeSpace(), (5.0, y), (5.0, y + 5.0))
 
-    found = refused(lambda: optimize_chains([wide, near], scenarios.PARAMS, SETTINGS))
+    found = refused(
+        lambda: optimize_chains([wide, near], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert [v.required for v in found] == pytest.approx([WIDER_CLEARANCE] * len(found))
 
@@ -1206,7 +1289,9 @@ def via_beside_its_net(apart: float) -> Callable[[], RunResult]:
         own_net=own_net_stops(layers, via),
         own_vias=own_net_vias(layers, via),
     )
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={}
+    )
 
 
 def test_a_via_inside_hole_to_hole_of_a_still_via_of_its_net_is_refused() -> None:
@@ -1250,7 +1335,9 @@ def via_over_its_pad(*, drilled: bool) -> Callable[[], RunResult]:
     given = ViaInput(
         via, (), FreeSpace(), PAIR_CLEARANCE, own_net=Obstacles(items), own_vias=()
     )
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={}
+    )
 
 
 def test_a_via_inside_hole_to_hole_of_its_net_s_pad_drill_is_refused() -> None:
@@ -1311,7 +1398,7 @@ def test_a_via_beside_a_slot_of_its_net_starts() -> None:
         own_vias=own_net_vias(layers, via),
     )
 
-    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={})
 
 
 def test_a_chain_beside_a_slot_of_another_net_starts() -> None:
@@ -1322,7 +1409,7 @@ def test_a_chain_beside_a_slot_of_another_net_starts() -> None:
     x = 0.5 + PAIR_CLEARANCE + PAIR_WIDTH / 2 + 0.1
     chain = selected("chain", "SIG", field, (x, -5.0), (x, 5.0))
 
-    optimize_chains([chain], scenarios.PARAMS, SETTINGS)
+    optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
 
 
 SLOT_CLEAR = 0.05
@@ -1337,7 +1424,7 @@ def test_a_via_beside_a_slot_of_another_net_starts() -> None:
     field, _ = split_via_obstacles(layers, via, frozenset())
     given = ViaInput(via, (), field, PAIR_CLEARANCE, own_vias=())
 
-    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={})
 
 
 def test_own_net_vias_are_the_still_vias_of_its_net_on_its_layers() -> None:
@@ -1372,7 +1459,11 @@ def test_a_flat_inside_beside_an_arc_is_refused_on_both_sides() -> None:
 
     found = refused(
         lambda: optimize_chains(
-            [b, a], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [b, a],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -1421,7 +1512,11 @@ def test_a_chain_inside_where_it_is_pinned_is_refused_along_its_arc() -> None:
 
     found = refused(
         lambda: optimize_chains(
-            [x, other], scenarios.PARAMS, START_ONLY, arc_chords=arc_chords([arc])
+            [x, other],
+            scenarios.PARAMS,
+            START_ONLY,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -1443,7 +1538,7 @@ def test_a_via_beside_a_section_s_pinned_start_is_refused() -> None:
 
     found = refused(
         lambda: optimize_chains(
-            [], scenarios.PARAMS, START_ONLY, vias=[via], pairs=[section]
+            [], scenarios.PARAMS, START_ONLY, vias=[via], pairs=[section], pair_gaps={}
         )
     )
 
@@ -1463,7 +1558,9 @@ def test_a_run_inside_two_chains_names_both() -> None:
         selected("below", "B", FreeSpace(), (4.0, -y), (6.0, -y)),
     ]
 
-    found = refused(lambda: optimize_chains(chains, scenarios.PARAMS, SETTINGS))
+    found = refused(
+        lambda: optimize_chains(chains, scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert {v.obstacle for v in found if v.subject == "x"} == {"above", "below"}
 
@@ -1501,7 +1598,7 @@ def test_a_via_at_clearance_inside_an_unselected_arc_starts(radius: float) -> No
         via, (), build_via_obstacles([snap], via), PAIR_CLEARANCE, own_vias=()
     )
 
-    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={})
 
 
 ROUND_INSIDE = 0.02
@@ -1539,7 +1636,9 @@ def test_a_chain_beside_an_unselected_arc_inside_a_pad_s_clearance_is_refused() 
         (tx - side * (ux + uy), ty - side * (uy - ux)),
     )
 
-    found = refused(lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS))
+    found = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert {v.obstacle for v in found} == {"pad q"}
 
@@ -1564,7 +1663,7 @@ def tip_by_the_arc(inside: float) -> Callable[[], RunResult]:
         (tx, ty),
         (tx - side * (ux + uy), ty - side * (uy - ux)),
     )
-    return lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS)
+    return lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
 
 
 def test_a_chain_at_clearance_inside_an_unselected_arc_starts() -> None:
@@ -1585,7 +1684,9 @@ def via_beside_slot_and(
     via = scenarios.through_via("v", "S", (SLOT_SIDE + SLOT_CLEAR, 0.0))
     field, _ = split_via_obstacles(layers, via, frozenset())
     given = ViaInput(via, (), field, PAIR_CLEARANCE, own_vias=())
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={}
+    )
 
 
 VIA_BESIDE_SLOT = SLOT_SIDE + SLOT_CLEAR
@@ -1642,7 +1743,7 @@ def beside_an_outer_arc(nearer: float) -> Callable[[], RunResult]:
     assert (len(points) - 1, len(snap.tracks[0].centreline.coords) - 1) == (18, 19)
     chain = selected("arc", "SIG", build_obstacles(snap, "SIG", PAIR_WIDTH), *points)
     return lambda: optimize_chains(
-        [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+        [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc]), pair_gaps={}
     )
 
 
@@ -1685,7 +1786,9 @@ def test_two_selected_concentric_arcs_at_clearance_start() -> None:
     inner, outer = (len(c.centreline.points) for c in chains)
     assert inner != outer
 
-    optimize_chains(chains, scenarios.PARAMS, SETTINGS, arc_chords=arc_chords(arcs))
+    optimize_chains(
+        chains, scenarios.PARAMS, SETTINGS, arc_chords=arc_chords(arcs), pair_gaps={}
+    )
 
 
 BEYOND_DEPTH = 0.005
@@ -1717,7 +1820,11 @@ def test_the_board_edge_beyond_a_chord_s_end_is_judged_without_its_allowance() -
 
     found = refused(
         lambda: optimize_chains(
-            [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc])
+            [chain],
+            scenarios.PARAMS,
+            SETTINGS,
+            arc_chords=arc_chords([arc]),
+            pair_gaps={},
         )
     )
 
@@ -1741,7 +1848,9 @@ def via_by_the_arc(radius: float, at: float) -> Callable[[], RunResult]:
     given = ViaInput(
         via, (), build_via_obstacles([snap], via), PAIR_CLEARANCE, own_vias=()
     )
-    return lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={}
+    )
 
 
 VIA_TO_ARC = PAIR_CLEARANCE + scenarios.VIA_DIAMETER / 2 + STATIC_WIDTH / 2
@@ -1802,7 +1911,9 @@ def test_a_via_outside_an_unselected_arc_inside_its_chord_s_clearance_is_refused
     )
 
     (violation,) = refused(
-        lambda: optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given])
+        lambda: optimize_chains(
+            [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={}
+        )
     )
 
     assert violation.obstacle == "track o"
@@ -1826,7 +1937,9 @@ def test_a_chain_outside_an_unselected_arc_inside_its_chord_s_clearance_is_refus
         (tx + side * (ux + uy), ty + side * (uy - ux)),
     )
 
-    found = refused(lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS))
+    found = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
 
     assert {v.obstacle for v in found} == {"track o"}
 
@@ -1835,3 +1948,311 @@ def test_a_chain_inside_an_unselected_arc_beyond_its_allowance_is_refused() -> N
     found = refused(tip_by_the_arc(DEEP_INSIDE))
 
     assert {v.obstacle for v in found} == {"track o"}
+
+
+MHL_PLUS = "/USB connector/MHL+"
+MHL_MINUS = "/USB connector/MHL-"
+DIFF_CLEARANCE = 0.2
+"""mm, the netclass clearance of the pair's netclass."""
+DIFF_GAP = 0.15
+"""mm, its diff-pair gap, narrower than its clearance."""
+DIFF_WIDTH = 0.2631
+"""mm, the pair's track width."""
+BETWEEN = 0.175
+"""mm from the track's copper to the copper beside it: between the gap and
+the clearance, as KiCad's DRC passes it between the pair's nets."""
+
+
+def beside_the_pair(
+    net: str, *, gap: float | None = DIFF_GAP, via: bool = False
+) -> Callable[[], RunResult]:
+    """A chain of MHL+ along y = 0, its track on the board, and a pad, or a
+    via, of `net` BETWEEN from its copper, both nets in a netclass of
+    DIFF_CLEARANCE with diff-pair gap `gap`, and an MHL- pad far off, so
+    that the pair's other net is on the board."""
+    edge = DIFF_WIDTH / 2 + BETWEEN
+    diff = netclass("Diff90ohm", DIFF_CLEARANCE, gap)
+    pads = [kipy_pad("far", MHL_MINUS, 5.0, 10.0)]
+    vias: list[kbt.Via] = []
+    if via:
+        vias.append(kipy_via("b", net, 5.0, edge + scenarios.VIA_DIAMETER / 2))
+    else:
+        pads.append(kipy_pad("b", net, 5.0, edge + PAD_HALF_SIZE))
+    board = FakeBoard(
+        tracks=[kipy_track("t", MHL_PLUS, (0.0, 0.0), (10.0, 0.0), DIFF_WIDTH)],
+        pads=pads,
+        vias=vias,
+        netclasses=dict.fromkeys([MHL_PLUS, MHL_MINUS, net], diff),
+    )
+    snap = layer_snapshot(board, "F.Cu", {"t"})
+    field = build_obstacles(snap, MHL_PLUS, DIFF_WIDTH)
+    chain = selected(
+        "chain", MHL_PLUS, field, (0.0, 0.0), (10.0, 0.0), width=DIFF_WIDTH
+    )
+    return lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+
+
+def test_a_pair_s_track_at_its_gap_from_the_other_net_s_pad_starts() -> None:
+    (chain,) = beside_the_pair(MHL_MINUS)().chains
+
+    # The optimizer keeps the track at least the gap from the pad.
+    pad_edge = DIFF_WIDTH / 2 + BETWEEN
+    reach = pad_edge - DIFF_WIDTH / 2 - DIFF_GAP
+    assert np.max(chain.polyline[:, 1]) <= reach + NM_ROUNDING
+
+
+def test_a_pair_s_track_at_its_gap_from_the_other_net_s_via_starts() -> None:
+    beside_the_pair(MHL_MINUS, via=True)()
+
+
+@pytest.mark.parametrize("via", [False, True])
+def test_a_third_net_at_the_pair_s_gap_is_refused(via: bool) -> None:
+    (violation,) = refused(beside_the_pair("/USB connector/OTHER", via=via))
+
+    assert violation.required == pytest.approx(DIFF_CLEARANCE)
+    assert violation.distance == pytest.approx(BETWEEN)
+
+
+def test_without_a_gap_the_other_net_of_the_pair_keeps_the_clearance() -> None:
+    (violation,) = refused(beside_the_pair(MHL_MINUS, gap=None))
+
+    assert violation.required == pytest.approx(DIFF_CLEARANCE)
+    assert violation.distance == pytest.approx(BETWEEN)
+
+
+def test_a_pad_s_own_clearance_holds_against_the_other_net_of_the_pair() -> None:
+    # A local clearance takes precedence over the pair's gap, as in KiCad.
+    edge = DIFF_WIDTH / 2 + BETWEEN
+    diff = netclass("Diff90ohm", DIFF_CLEARANCE, DIFF_GAP)
+    board = FakeBoard(
+        tracks=[kipy_track("t", MHL_PLUS, (0.0, 0.0), (10.0, 0.0), DIFF_WIDTH)],
+        pads=[
+            kipy_pad("b", MHL_MINUS, 5.0, edge + PAD_HALF_SIZE, override=DIFF_CLEARANCE)
+        ],
+        netclasses=dict.fromkeys([MHL_PLUS, MHL_MINUS], diff),
+    )
+    snap = layer_snapshot(board, "F.Cu", {"t"})
+    field = build_obstacles(snap, MHL_PLUS, DIFF_WIDTH)
+    chain = selected(
+        "chain", MHL_PLUS, field, (0.0, 0.0), (10.0, 0.0), width=DIFF_WIDTH
+    )
+
+    (violation,) = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
+
+    assert violation.required == pytest.approx(DIFF_CLEARANCE)
+
+
+def moving_beside_the_pair(net: str) -> Callable[[], RunResult]:
+    """A chain of MHL+ along y = 0 and a moving via of `net` BETWEEN from
+    its copper, the run keeping DIFF_GAP between MHL+ and MHL-."""
+    chain = selected(
+        "chain", MHL_PLUS, FreeSpace(), (0.0, 0.0), (10.0, 0.0), width=DIFF_WIDTH
+    )
+    y = DIFF_WIDTH / 2 + BETWEEN + scenarios.VIA_DIAMETER / 2
+    via = ViaInput(
+        scenarios.through_via("v", net, (5.0, y)),
+        (),
+        FreeSpace(),
+        DIFF_CLEARANCE,
+        own_vias=(),
+    )
+    gaps = dict.fromkeys([MHL_PLUS, MHL_MINUS], DIFF_GAP)
+    return lambda: optimize_chains(
+        [chain], scenarios.PARAMS, SETTINGS, vias=[via], pair_gaps=gaps
+    )
+
+
+def assert_still(result: RunResult, at: Sequence[Point2]) -> None:
+    """Nothing of `result` moved: each chain lies along y = 0 and each via
+    where `at` says."""
+    for chain in result.chains:
+        assert np.max(np.abs(chain.polyline[:, 1])) <= NM_ROUNDING
+    for via, start in zip(result.vias, at, strict=True):
+        assert via.position == pytest.approx(start, abs=NM_ROUNDING)
+
+
+def test_a_moving_via_of_the_other_net_of_the_pair_at_its_gap_stays() -> None:
+    # At BETWEEN both are outside the gap, so nothing pushes them apart.
+    result = moving_beside_the_pair(MHL_MINUS)()
+
+    y = DIFF_WIDTH / 2 + BETWEEN + scenarios.VIA_DIAMETER / 2
+    assert_still(result, [(5.0, y)])
+
+
+def test_a_moving_via_of_a_third_net_at_the_pair_s_gap_is_refused() -> None:
+    (violation,) = refused(moving_beside_the_pair("/USB connector/OTHER"))
+
+    assert violation.required == pytest.approx(DIFF_CLEARANCE)
+
+
+def via_beside_its_pair_s_section() -> Callable[[], RunResult]:
+    """A straight section P/N, the pair's netclass setting DIFF_GAP, and a
+    moving via of N BETWEEN beyond track P's copper. The optimizer's
+    stand-in for the section reaches the via; the start check judges P's
+    track by the gap."""
+    straight = scenarios.coupled(FreeSpace(), (0.0, 0.0), (10.0, 0.0))
+    p_y = float(straight.a.points[0][1])
+    away = math.copysign(1.0, p_y)
+    y = p_y + away * (PAIR_WIDTH / 2 + BETWEEN + scenarios.VIA_DIAMETER / 2)
+    via = ViaInput(
+        scenarios.through_via("v", "N", (5.0, y)),
+        (),
+        FreeSpace(),
+        PAIR_CLEARANCE,
+        own_vias=(),
+    )
+    gaps = dict.fromkeys(["P", "N"], DIFF_GAP)
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[via], pairs=[straight], pair_gaps=gaps
+    )
+
+
+def test_a_moving_via_beside_its_pair_s_section_at_the_gap_starts() -> None:
+    via_beside_its_pair_s_section()()
+
+
+def section_beside_partner_pad(gap: float | None) -> Callable[[], RunResult]:
+    """A straight section P/N and a pad of N BETWEEN beyond track P's
+    copper, their netclass setting diff-pair gap `gap`."""
+    straight = scenarios.coupled(FreeSpace(), (0.0, 0.0), (10.0, 0.0))
+    p_y = float(straight.a.points[0][1])
+    away = math.copysign(1.0, p_y)
+    y = p_y + away * (PAIR_WIDTH / 2 + BETWEEN + PAD_HALF_SIZE)
+    diff = netclass("Diff", PAIR_CLEARANCE, gap)
+    board = FakeBoard(
+        pads=[kipy_pad("q", "N", 5.0, y), kipy_pad("far", "P", 5.0, 10.0)],
+        netclasses=dict.fromkeys(["P", "N"], diff),
+    )
+    snap = layer_snapshot(board, "F.Cu")
+    field = build_pair_obstacles(snap, straight.a, straight.b, straight.gap)
+    section = replace(straight, field=field)
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, pairs=[section], pair_gaps={}
+    )
+
+
+def test_a_section_at_its_gap_from_a_pad_of_its_other_net_starts() -> None:
+    section_beside_partner_pad(DIFF_GAP)()
+
+
+def test_a_section_without_a_gap_keeps_the_clearance_from_its_other_net() -> None:
+    (violation,) = refused(section_beside_partner_pad(None))
+
+    assert violation.obstacle == "pad q"
+    assert violation.required == pytest.approx(PAIR_CLEARANCE)
+
+
+def via_beside_still_copper(net: str, *, pad: bool) -> Callable[[], RunResult]:
+    """A moving via of MHL-, on the board, whose field holds a still via, or
+    a pad, of `net` BETWEEN from its ring, MHL+ and MHL- in a netclass setting
+    DIFF_GAP."""
+    ring = scenarios.VIA_DIAMETER / 2
+    beside = kipy_via("s", net, 5.0, ring + BETWEEN + ring)
+    shown = kipy_pad("s", net, 5.0, ring + BETWEEN + PAD_HALF_SIZE)
+    diff = netclass("Diff90ohm", DIFF_CLEARANCE, DIFF_GAP)
+    board = FakeBoard(
+        pads=[kipy_pad("far", MHL_PLUS, 5.0, 10.0), *([shown] if pad else [])],
+        vias=[kipy_via("v", MHL_MINUS, 5.0, 0.0), *([] if pad else [beside])],
+        netclasses=dict.fromkeys([MHL_PLUS, MHL_MINUS, net], diff),
+    )
+    via = scenarios.through_via("v", MHL_MINUS, (5.0, 0.0))
+    layers = [layer_snapshot(board, name) for name in via.span]
+    given = ViaInput(
+        via,
+        (),
+        build_via_obstacles(layers, via, moving={"v"}),
+        DIFF_CLEARANCE,
+        own_vias=(),
+    )
+    gaps = layers[0].pair_gaps
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps=gaps
+    )
+
+
+@pytest.mark.parametrize("pad", [False, True])
+def test_a_moving_via_at_its_gap_from_still_copper_of_its_other_net_starts(
+    pad: bool,
+) -> None:
+    via_beside_still_copper(MHL_PLUS, pad=pad)()
+
+
+@pytest.mark.parametrize("pad", [False, True])
+def test_a_moving_via_at_the_gap_from_a_third_net_s_still_copper_is_refused(
+    pad: bool,
+) -> None:
+    (violation,) = refused(via_beside_still_copper("/USB connector/OTHER", pad=pad))
+
+    assert violation.obstacle in {"via s", "pad s"}
+
+
+PAIR_ZONE_WIDTH = 0.6
+"""mm, the minimum width of a zone of MHL-: its margin of half that, with the
+netclass clearance, reaches past the gap between two vias of the pair."""
+
+
+def two_vias_of_the_pair(*, zoned: bool = False) -> Callable[[], RunResult]:
+    """A moving via of MHL+ and one of MHL- BETWEEN apart between their
+    rings, the run keeping DIFF_GAP between the two nets; with `zoned`, the
+    MHL- via in a wide zone of its net, whose clearance and margin the
+    optimizer keeps and the start check does not."""
+    ring = scenarios.VIA_DIAMETER / 2
+    plane = ViaZone(
+        "plane", {"F.Cu": box(-10.0, -10.0, 20.0, 20.0)}, PAIR_ZONE_WIDTH, 0.0
+    )
+    vias = [
+        ViaInput(
+            scenarios.through_via(name, net, (5.0, y)),
+            (),
+            FreeSpace(),
+            DIFF_CLEARANCE,
+            zones=(plane,) if zoned and net == MHL_MINUS else (),
+            own_vias=(),
+        )
+        for name, net, y in (
+            ("a", MHL_PLUS, 0.0),
+            ("b", MHL_MINUS, ring + BETWEEN + ring),
+        )
+    ]
+    gaps = dict.fromkeys([MHL_PLUS, MHL_MINUS], DIFF_GAP)
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=vias, pair_gaps=gaps
+    )
+
+
+def test_two_moving_vias_of_a_pair_at_its_gap_stay() -> None:
+    result = two_vias_of_the_pair()()
+
+    ring = scenarios.VIA_DIAMETER / 2
+    assert_still(result, [(5.0, 0.0), (5.0, ring + BETWEEN + ring)])
+
+
+def test_a_zoned_via_at_its_pair_s_gap_from_the_other_starts() -> None:
+    # The optimizer keeps the zone's clearance and margin, which puts the
+    # place inside; the start check judges the vias by the gap alone.
+    two_vias_of_the_pair(zoned=True)()
+
+
+def test_a_chain_s_field_holds_a_moving_via_of_its_other_net_at_the_gap() -> None:
+    # What the run simplifies the chains against (`run._with_vias`).
+    chain = selected(
+        "chain", MHL_PLUS, FreeSpace(), (0.0, 0.0), (10.0, 0.0), width=DIFF_WIDTH
+    )
+    at = (5.0, DIFF_WIDTH / 2 + BETWEEN + scenarios.VIA_DIAMETER / 2)
+    via = ViaInput(
+        scenarios.through_via("v", MHL_MINUS, at),
+        (),
+        FreeSpace(),
+        DIFF_CLEARANCE,
+        own_vias=(),
+    )
+    gaps = dict.fromkeys([MHL_PLUS, MHL_MINUS], DIFF_GAP)
+    moving = MovingVias([chain], [via], HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps=gaps)
+
+    field = moving.via_obstacles_for_chain(0, [np.array(at)])
+
+    assert field is not None
+    distance, _ = field.signed_distance(np.array([[5.0, 0.0]]))
+    assert float(distance[0]) == pytest.approx(BETWEEN - DIFF_GAP, abs=NM_ROUNDING)

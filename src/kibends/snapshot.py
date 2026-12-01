@@ -51,7 +51,6 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from itertools import pairwise
-from types import MappingProxyType
 from typing import NamedTuple, cast
 
 import kipy.board
@@ -409,7 +408,7 @@ class LayerSnapshot:
     clearances: Mapping[str, float]
     """Netclass clearance per net name, in mm."""
     default_clearance: float
-    pair_gaps: Mapping[str, float] = MappingProxyType({})
+    pair_gaps: Mapping[str, float]
     """By net, the clearance it keeps from the other net of its diff pair
     instead of the netclass clearance, mm (`_pair_gaps`)."""
 

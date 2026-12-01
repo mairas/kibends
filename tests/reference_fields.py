@@ -81,7 +81,12 @@ def chain_obstacles_for_via(
         (
             o,
             via_chain_inflation(
-                via, o, clearance_of, hole_clearance=hole_clearance, zones=zones
+                via,
+                o,
+                clearance_of,
+                hole_clearance=hole_clearance,
+                zones=zones,
+                pair_gaps={},
             ),
         )
         for o in others
@@ -112,6 +117,7 @@ def via_obstacles_for_via(
             hole_clearance=hole_clearance,
             hole_to_hole=hole_to_hole,
             zones=zones,
+            pair_gaps={},
         )
         if inflation is not None:
             centres.append(other.position)

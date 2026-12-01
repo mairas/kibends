@@ -3048,6 +3048,10 @@ def moving_via_board(*, refuse_create_vias: bool = False) -> CommitBoard:
     )
 
 
+DIFF_PAIR_GAP = 0.15
+"""mm, the diff-pair gap of a pair's netclass, narrower than CLEARANCE."""
+
+
 STILL_APART = 0.52
 """mm from the via at VIA to an unselected 0.4 mm via of its net: their rings
 apart, so that it does not hold the via, their 0.3 mm holes 0.03 mm inside
@@ -3201,9 +3205,13 @@ class TestMovingVias:
                 vias: Sequence[ViaInput],
                 hole_clearance: float,
                 hole_to_hole: float,
+                *,
+                pair_gaps: Mapping[str, float],
             ) -> None:
                 seen["moving"].append(hole_to_hole)
-                super().__init__(chains, vias, hole_clearance, hole_to_hole)
+                super().__init__(
+                    chains, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps
+                )
 
         monkeypatch.setattr(pipeline, "split_via_obstacles", split_spy)
         monkeypatch.setattr(pipeline, "own_net_stops", stops_spy)
@@ -3212,6 +3220,37 @@ class TestMovingVias:
         run(f"--hole-to-hole={apart}")
 
         assert seen == {"field": [apart], "stops": [apart], "moving": [apart]}
+
+    def test_the_pair_gaps_the_board_sets_reach_the_optimizer(
+        self, connect: Connector, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A via of a pair's net never moves, so no run's outcome shows the
+        # optimizer's gaps; a dropped argument would pass unnoticed.
+        minus, plus = "/USB/MHL-", "/USB/MHL+"
+        route = [
+            kipy_track("a", minus, (0, 0), (4, 0), width=WIDTH),
+            kipy_track("b", plus, (0, 1), (4, 1), width=WIDTH),
+        ]
+        diff = netclass("Diff", CLEARANCE, DIFF_PAIR_GAP)
+        connect.to(
+            CommitBoard(
+                selection=[*route],
+                tracks=[*route],
+                netclasses={minus: diff, plus: diff},
+            )
+        )
+        seen: list[object] = []
+        real = cast(Callable[..., object], pipeline.optimize_chains)
+
+        def spy(*a: object, **kwargs: object) -> object:
+            seen.append(kwargs["pair_gaps"])
+            return real(*a, **kwargs)
+
+        monkeypatch.setattr(pipeline, "optimize_chains", spy)
+
+        run()
+
+        assert seen == [{minus: DIFF_PAIR_GAP, plus: DIFF_PAIR_GAP}]
 
     def test_a_via_a_group_track_ends_at_stays_and_the_run_commits(
         self, connect: Connector, log: list[str]

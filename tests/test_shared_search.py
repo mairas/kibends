@@ -281,7 +281,11 @@ def _problems(
     blocks = [pair_block(pair, DEFAULT_SETTINGS.spacing) for pair in pairs]
     everything = [*chains, *(block.chain for block in blocks)]
     vias = MovingVias(
-        everything, list(getattr(scenario, "vias", ())), HOLE_CLEARANCE, HOLE_TO_HOLE
+        everything,
+        list(getattr(scenario, "vias", ())),
+        HOLE_CLEARANCE,
+        HOLE_TO_HOLE,
+        pair_gaps={},
     )
     placed = optimize_module._problem_of(  # pyright: ignore[reportPrivateUsage]
         chains, blocks, vias, params, DEFAULT_SETTINGS
@@ -697,6 +701,7 @@ def _zoned_beside_a_via_of_its_net() -> ViasScenario:
             edge_paths=(),
             clearances={},
             default_clearance=scenarios.PAIR_CLEARANCE,
+            pair_gaps={},
         )
         for name in given.via.span
     ]
@@ -974,6 +979,7 @@ def _reference_free_distance(
                 hole_to_hole=HOLE_TO_HOLE,
                 zones=given.zones,
                 other_zones=other.given.zones,
+                pair_gaps={},
             )
         )
         if kept is not None:

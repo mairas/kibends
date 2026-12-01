@@ -98,7 +98,7 @@ it rounds the corner at about the limit, not wider."""
 
 def run(scenario: PairsScenario, settings: OptimizerSettings = COARSE) -> RunResult:
     return optimize_chains(
-        scenario.chains, scenario.params, settings, pairs=scenario.pairs
+        scenario.chains, scenario.params, settings, pairs=scenario.pairs, pair_gaps={}
     )
 
 
@@ -788,7 +788,11 @@ def test_a_section_held_stays_as_it_is() -> None:
     (given,) = scenarios.pair_over_pad().pairs
 
     result = optimize_chains(
-        (), scenarios.PARAMS, COARSE, pairs=(replace(given, hold=Hold.GROUP),)
+        (),
+        scenarios.PARAMS,
+        COARSE,
+        pairs=(replace(given, hold=Hold.GROUP),),
+        pair_gaps={},
     )
 
     assert result.termination is Termination.NOTHING_TO_DO
@@ -830,6 +834,7 @@ def hold_once(
         pairs=scenario.pairs,
         clock=clock,
         to_hold=hold_every,
+        pair_gaps={},
     )
 
 
@@ -890,6 +895,7 @@ def test_a_section_held_at_the_time_limit_keeps_the_others_progress(
         limited,
         pairs=scenario.pairs,
         clock=BurstClock(monkeypatch),
+        pair_gaps={},
     )
     clock = BurstClock(monkeypatch)
 
@@ -984,6 +990,7 @@ def test_a_hold_at_the_time_limit_holds_what_it_leaves_too_tight(
         pairs=scenario.pairs,
         clock=clock,
         to_hold=holding,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.TIME_LIMIT
@@ -1017,6 +1024,7 @@ def test_a_hold_after_the_cap_ended_a_timed_run_goes_on_as_after_a_cap(
         pairs=scenario.pairs,
         clock=clock,
         to_hold=holding,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.ITERATION_CAP
@@ -1042,6 +1050,7 @@ def test_a_hold_after_a_stop_starts_no_burst(
         clock=clock,
         stop=lambda: clock.bursts >= 1,
         to_hold=hold_first,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.STOPPED
@@ -1080,6 +1089,7 @@ def test_a_hold_after_converging_as_the_run_ends_starts_no_burst(
         clock=clock,
         stop=None if stop_after is None else lambda: clock.bursts >= stop_after,
         to_hold=hold_first,
+        pair_gaps={},
     )
 
     assert result.termination is termination
@@ -1104,6 +1114,7 @@ def test_a_second_hold_in_one_problem_goes_on_from_the_first() -> None:
         COARSE,
         pairs=scenario.pairs,
         to_hold=counted,
+        pair_gaps={},
     )
 
     assert asked == [[0], [1], []]
@@ -1122,7 +1133,12 @@ def test_a_hold_lets_a_chain_on_another_layer_straighten() -> None:
     chains = (*scenario.chains, back)
 
     result = optimize_chains(
-        chains, scenario.params, COARSE, pairs=scenario.pairs, to_hold=hold_every
+        chains,
+        scenario.params,
+        COARSE,
+        pairs=scenario.pairs,
+        to_hold=hold_every,
+        pair_gaps={},
     )
 
     assert result.pairs[0].block.hold is Hold.CROWDING
@@ -1146,6 +1162,7 @@ def test_a_section_named_again_once_held_is_not_held_again() -> None:
         COARSE,
         pairs=scenario.pairs,
         to_hold=every_section,
+        pair_gaps={},
     )
 
     assert asked == 2
@@ -1183,6 +1200,7 @@ def test_a_give_up_before_a_hold_outlasts_a_convergence_after_it(
         COARSE,
         pairs=scenario.pairs,
         to_hold=counted,
+        pair_gaps={},
     )
 
     # Named when the run gave up, and again, held, when it converged.
@@ -1237,6 +1255,7 @@ def test_what_moves_with_a_part_put_back_goes_back_with_it(
         pairs=scenario.pairs,
         clock=BurstClock(monkeypatch),
         to_hold=hold_every,
+        pair_gaps={},
     )
 
     assert_held_as_drawn(result, scenario)
@@ -1291,7 +1310,7 @@ def test_a_section_routed_too_tightly_stays_as_it_is() -> None:
         (corner + SHORT_CHAMFER, corner),
     )
 
-    result = optimize_chains((), scenarios.PARAMS, COARSE, pairs=(given,))
+    result = optimize_chains((), scenarios.PARAMS, COARSE, pairs=(given,), pair_gaps={})
 
     assert result.termination is Termination.NOTHING_TO_DO
     (pair,) = result.pairs
@@ -1314,7 +1333,9 @@ def test_a_chain_starting_inside_a_section_s_clearance_moves_clear_of_it() -> No
     y = half_extent + PAIR_CLEARANCE + PAIR_WIDTH / 2 - INSIDE_DEPTH
     chain = selected("C", "C", FreeSpace(), (0.0, y), (5.0, y))
 
-    result = optimize_chains([chain], scenarios.PARAMS, COARSE, pairs=(section,))
+    result = optimize_chains(
+        [chain], scenarios.PARAMS, COARSE, pairs=(section,), pair_gaps={}
+    )
 
     (moved,), (pair,) = result.chains, result.pairs
     middle = LineString(moved.polyline).interpolate(0.5, normalized=True)
@@ -1358,7 +1379,7 @@ def test_a_junction_where_a_pair_starts_stays_whole() -> None:
     layout = lay_out(whole, parts, pairs, free)
 
     result = optimize_chains(
-        layout.inputs, scenarios.PARAMS, COARSE, pairs=layout.sections
+        layout.inputs, scenarios.PARAMS, COARSE, pairs=layout.sections, pair_gaps={}
     )
 
     assert layout.sections
@@ -1438,7 +1459,7 @@ def smoothed(chains: Sequence[Chain], settings: OptimizerSettings = COARSE) -> S
     pairs = find_pairs([p.chain for p in parts], DEFAULT_CHORD_TOLERANCE)
     layout = lay_out(whole, parts, pairs, free_section)
     result = optimize_chains(
-        layout.inputs, scenarios.PARAMS, settings, pairs=layout.sections
+        layout.inputs, scenarios.PARAMS, settings, pairs=layout.sections, pair_gaps={}
     )
     joined = layout.whole_polylines(
         [c.polyline for c in result.chains], [r.kept() for r in result.pairs]
@@ -1552,7 +1573,9 @@ def test_a_section_too_short_to_move_stays_as_routed() -> None:
     )
     (corner,) = scenarios.pair_corner().pairs
 
-    result = optimize_chains((), scenarios.PARAMS, COARSE, pairs=(short, corner))
+    result = optimize_chains(
+        (), scenarios.PARAMS, COARSE, pairs=(short, corner), pair_gaps={}
+    )
 
     kept, moved = result.pairs
     np.testing.assert_array_equal(kept.a, short.a.points)

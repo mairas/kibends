@@ -100,7 +100,9 @@ ONE_SPACING_OR_LEVELS = pytest.mark.parametrize(
 
 
 def run(scenario: ViasScenario, settings: OptimizerSettings = COARSE) -> RunResult:
-    return optimize_chains(scenario.chains, scenario.params, settings, scenario.vias)
+    return optimize_chains(
+        scenario.chains, scenario.params, settings, scenario.vias, pair_gaps={}
+    )
 
 
 def length(points: FloatArray) -> float:
@@ -394,6 +396,7 @@ def layer(name: str, via_keepouts: tuple[BaseGeometry, ...] = ()) -> LayerSnapsh
         edge_paths=(),
         clearances={},
         default_clearance=scenarios.PAIR_CLEARANCE,
+        pair_gaps={},
     )
 
 
@@ -557,6 +560,7 @@ class TestPair:
             COARSE,
             scenario.vias,
             hole_to_hole=hole_to_hole,
+            pair_gaps={},
         )
 
         a, b = (v.position for v in result.vias)
@@ -621,6 +625,7 @@ class TestBlindAndBuriedVias:
             COARSE,
             scenario.vias,
             hole_to_hole=hole_to_hole,
+            pair_gaps={},
         )
 
         a, b = (v.position for v in result.vias)
@@ -771,7 +776,9 @@ def test_a_burst_stops_the_via_short_of_its_clearance() -> None:
     params = replace(scenario.params, clearance_weight=0.1)
     shorter = replace(COARSE, burst_maxiter=15, coarse_spacings=())
 
-    result = optimize_chains(scenario.chains, params, shorter, scenario.vias)
+    result = optimize_chains(
+        scenario.chains, params, shorter, scenario.vias, pair_gaps={}
+    )
 
     (via,) = result.vias
     gap = to_polyline(via.position, result.chains[2].polyline)
@@ -793,7 +800,11 @@ def test_a_via_starting_inside_one_obstacle_is_checked_against_the_others() -> N
     shorter = replace(COARSE, burst_maxiter=15, coarse_spacings=())
 
     result = optimize_chains(
-        scenario.chains, params, shorter, [replace(given, field=PUSHING_DOWN)]
+        scenario.chains,
+        params,
+        shorter,
+        [replace(given, field=PUSHING_DOWN)],
+        pair_gaps={},
     )
 
     (via,) = result.vias
@@ -1393,7 +1404,7 @@ def test_a_junction_at_a_via_starting_inside_its_clearance_moves_with_it() -> No
         own_vias=(),
     )
 
-    result = optimize_chains(chains, scenarios.PARAMS, COARSE, [via])
+    result = optimize_chains(chains, scenarios.PARAMS, COARSE, [via], pair_gaps={})
 
     (moved,) = result.vias
     assert moved.position != at
@@ -1424,7 +1435,12 @@ def test_static_vias_it_does_not_pair_with_leave_the_result_as_it_is() -> None:
 
     alone = run(given)
     among = optimize_chains(
-        given.chains, given.params, COARSE, given.vias, static_vias=regular
+        given.chains,
+        given.params,
+        COARSE,
+        given.vias,
+        static_vias=regular,
+        pair_gaps={},
     )
 
     for chain, expected in zip(among.chains, alone.chains, strict=True):
@@ -1447,7 +1463,7 @@ def test_layers_without_a_moving_via_stay_independent() -> None:
     result = run(scenario)
 
     for chain, given in zip(result.chains, scenario.chains, strict=True):
-        alone = optimize_chains([given], params, COARSE)
+        alone = optimize_chains([given], params, COARSE, pair_gaps={})
         np.testing.assert_array_equal(chain.polyline, alone.chains[0].polyline)
 
 
@@ -1498,7 +1514,12 @@ def test_a_via_and_a_section_keep_clear_of_each_other() -> None:
     capped = replace(COARSE, max_iterations=8)
 
     result = optimize_chains(
-        route.chains, route.params, capped, route.vias, pairs=(bump_under(0.5),)
+        route.chains,
+        route.params,
+        capped,
+        route.vias,
+        pairs=(bump_under(0.5),),
+        pair_gaps={},
     )
 
     (via,) = result.vias
@@ -1561,7 +1582,9 @@ class TestGradient:
         params = replace(scenario.params, repulsion=0.5, falloff_range=1.5)
         blocks = [pair_block(pair, COARSE.spacing) for pair in pairs]
         everything = [*scenario.chains, *(block.chain for block in blocks)]
-        vias = MovingVias(everything, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE)
+        vias = MovingVias(
+            everything, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps={}
+        )
         placed = optimize_module._problem_of(
             scenario.chains, blocks, vias, params, COARSE, static
         )
@@ -1590,7 +1613,9 @@ class TestGradient:
         gradient's, which checks every element at once."""
         scenario = scenarios.via_grid(3, 3, via_every=1)
         params = replace(scenario.params, repulsion=0.5, falloff_range=1.5)
-        vias = MovingVias(scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE)
+        vias = MovingVias(
+            scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps={}
+        )
         placed = optimize_module._problem_of(scenario.chains, [], vias, params, COARSE)
         problem = placed
         layout = problem.layout(problem.points)
@@ -1759,7 +1784,9 @@ class TestGradient:
 
 
 def moving_vias(scenario: ViasScenario) -> MovingVias:
-    return MovingVias(scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE)
+    return MovingVias(
+        scenario.chains, scenario.vias, HOLE_CLEARANCE, HOLE_TO_HOLE, pair_gaps={}
+    )
 
 
 def test_a_route_straightened_while_its_via_barely_moves_is_kept() -> None:
@@ -2290,7 +2317,7 @@ def reference_pair_energy(
             clearances = {given.via.net: given.clearance, s.via.net: s.clearance}
             zones = [z for z in given.zones if any(map(s.via.reaches, z.layers))]
             apart = via_via_inflation(
-                given.via, s.via, clearances.__getitem__, zones=zones
+                given.via, s.via, clearances.__getitem__, zones=zones, pair_gaps={}
             )
             assert apart is not None
             at = np.array(s.via.position, dtype=float)
@@ -2513,6 +2540,7 @@ def pair_run(
         vias,
         static_vias=static,
         static_pads=pads,
+        pair_gaps={},
     )
 
 
@@ -2598,7 +2626,12 @@ class TestReturnVia:
         scenario = returned()
 
         result = optimize_chains(
-            scenario.chains, scenario.params, COARSE, scenario.vias, static_vias=[under]
+            scenario.chains,
+            scenario.params,
+            COARSE,
+            scenario.vias,
+            static_vias=[under],
+            pair_gaps={},
         )
 
         (via,) = result.vias
@@ -2620,6 +2653,7 @@ class TestReturnVia:
             COARSE,
             [replace(given, ground=True)],
             static_vias=[beyond],
+            pair_gaps={},
         )
 
         (via,) = result.vias
@@ -2645,6 +2679,7 @@ def ground_run(
         vias,
         static_vias=static,
         static_pads=pads,
+        pair_gaps={},
     )
 
 
@@ -2745,6 +2780,7 @@ class TestGroundVias:
             COARSE,
             [replace(scenarios.joining(via, 0), ground=True)],
             static_vias=[under],
+            pair_gaps={},
         )
 
         (moved,) = result.vias
@@ -2798,7 +2834,12 @@ class TestStaticPads:
 
         def end(params: EnergyParams) -> tuple[float, float]:
             result = optimize_chains(
-                chains, params, COARSE, [given], static_pads=[standing(pad, True)]
+                chains,
+                params,
+                COARSE,
+                [given],
+                static_pads=[standing(pad, True)],
+                pair_gaps={},
             )
             (moved,) = result.vias
             return moved.position
@@ -2907,6 +2948,6 @@ def test_a_stitched_grid_settles_before_the_iteration_cap() -> None:
     # with `settled_change` 0, only the stall rule can settle them.
     chains, vias = crossed_stitching()
 
-    result = optimize_chains(chains, DEFAULT_PARAMS, CREEP_SETTINGS, vias)
+    result = optimize_chains(chains, DEFAULT_PARAMS, CREEP_SETTINGS, vias, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED

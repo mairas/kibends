@@ -565,6 +565,7 @@ def _read_layer(snapshot: LayerSnapshot) -> _core.BoardLayer:
         None if outline is None else plain_shapes([outline]),
         dict(snapshot.clearances),
         snapshot.default_clearance,
+        dict(snapshot.pair_gaps),
     )
 
 
@@ -965,6 +966,7 @@ def moving_via_obstacles(
     *,
     hole_clearance: float = HOLE_CLEARANCE,
     zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
+    pair_gaps: Mapping[str, float],
 ) -> ChainField | None:
     """`vias`, at their positions, as obstacles to a track of `net`, `width`
     and netclass `clearance` (mm) on `layer`, or None if none is one
@@ -974,7 +976,8 @@ def moving_via_obstacles(
     `clearance_of` giving a via's netclass clearance. A via of `net` is no
     obstacle, nor is one not spanning `layer`. A via of another net in one
     of the zones `zones` gives by via id, on `layer`, keeps the zone's
-    clearance and margin from the track.
+    clearance and margin from the track. `pair_gaps` gives by net the gap
+    it keeps from the other net of its diff pair.
     """
     reaching = [v for v in vias if v.reaches(layer)]
     found = _core.moving_via_obstacles(
@@ -986,6 +989,7 @@ def moving_via_obstacles(
         [clearance_of(v.net) for v in reaching],
         hole_clearance,
         [core_zones(zones.get(v.id, ())) for v in reaching],
+        dict(pair_gaps),
     )
     return None if found is None else ChainField.of(found)
 
@@ -999,13 +1003,15 @@ def via_via_inflation(
     hole_to_hole: float = HOLE_TO_HOLE,
     zones: Sequence[ViaZone] = (),
     other_zones: Sequence[ViaZone] = (),
+    pair_gaps: Mapping[str, float],
 ) -> float | None:
     """The distance `via`'s centre keeps from `other`'s, mm, as
     `split_via_obstacles` counts a via on the board; None if no rule
     applies, as for two vias whose spans do not overlap
     (`kibends_core::rules::via_via_inflation`). `zones` are the zones `via`
     stays inside and `other_zones` those `other` stays inside: given both,
-    the distance is the same both ways."""
+    the distance is the same both ways. `pair_gaps` gives by net the gap a
+    net keeps from the other net of its diff pair."""
     if not via.shares_layer(other):
         return None
     return _core.via_via_inflation(
@@ -1017,6 +1023,7 @@ def via_via_inflation(
         hole_to_hole,
         core_zones(zones),
         core_zones(other_zones),
+        dict(pair_gaps),
     )
 
 
@@ -1027,10 +1034,12 @@ def via_chain_inflation(
     *,
     hole_clearance: float = HOLE_CLEARANCE,
     zones: Sequence[ViaZone] = (),
+    pair_gaps: Mapping[str, float],
 ) -> float | None:
     """The distance `via`'s centre keeps from `chain`'s centreline, mm, with
-    `zones` the zones the via stays inside on the chain's layer; None for a
-    chain of its net, which is no obstacle to it
+    `zones` the zones the via stays inside on the chain's layer and
+    `pair_gaps` by net the gap a net keeps from the other net of its diff
+    pair; None for a chain of its net, which is no obstacle to it
     (`kibends_core::rules::via_chain_inflation`)."""
     if chain.net == via.net:
         return None
@@ -1042,4 +1051,5 @@ def via_chain_inflation(
         chain.clearance,
         hole_clearance,
         core_zones(zones),
+        dict(pair_gaps),
     )

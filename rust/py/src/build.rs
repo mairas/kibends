@@ -16,7 +16,7 @@ use crate::field::{Obstacles, Shapes};
 use crate::fields::ChainField;
 use kibends_core::field::build::{self, Layer, MovingVia, PairTrack, ViaRules};
 use kibends_core::geometry::{Shape, V2};
-use kibends_core::rules::{self, HoleRules, Span};
+use kibends_core::rules::{self, HoleRules, PairGap, Span};
 
 /// A via, as the rules take it: its id, net, centre, ring diameter and
 /// drill, and the span of its drill as copper layer ordinals.
@@ -104,14 +104,15 @@ impl BoardLayer {
     /// and the index of its copper among `pad_shapes`, -1 for none; its
     /// tracks' nets, widths and centrelines; its vias; its graphics' nets
     /// and shapes; its keepouts of tracks and of vias; the board outline,
-    /// None if Edge.Cuts is not closed; and the netclass clearance per net,
-    /// `default_clearance` for any other.
+    /// None if Edge.Cuts is not closed; the netclass clearance per net,
+    /// `default_clearance` for any other; and by net, the gap it keeps from
+    /// the other net of its diff pair (`rules::PairGap`).
     #[new]
     #[pyo3(signature = (
         name, ordinal, pad_nets, pad_positions, pad_drills, pad_plated,
         pad_overrides, pad_shape_of, pad_shapes, track_nets, track_widths,
         track_shapes, vias, graphic_nets, graphic_shapes, track_keepouts,
-        via_keepouts, outline, clearances, default_clearance,
+        via_keepouts, outline, clearances, default_clearance, pair_gaps,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -135,6 +136,7 @@ impl BoardLayer {
         outline: Option<PyRef<'_, Shapes>>,
         clearances: HashMap<String, f64>,
         default_clearance: f64,
+        pair_gaps: HashMap<String, f64>,
     ) -> PyResult<Self> {
         let positions = points_of(&pad_positions)?;
         let drills = floats_of(&pad_drills);
@@ -217,6 +219,7 @@ impl BoardLayer {
                 outline,
                 clearances,
                 default_clearance,
+                pair_gaps,
             }),
         })
     }
@@ -403,7 +406,8 @@ fn own_net_stops(
 /// `vias`, at their positions, as obstacles to a track of `net`, `width`
 /// and netclass `clearance` on the layer of `ordinal`, or None if none is
 /// one; `clearances` and `zones` give each via's netclass clearance and
-/// the zones it stays inside
+/// the zones it stays inside, and `pair_gaps` by net the gap it keeps from
+/// the other net of its diff pair
 /// (`kibends_core::field::build::moving_via_obstacles`).
 #[gen_stub_pyfunction]
 #[pyfunction]
@@ -417,6 +421,7 @@ fn moving_via_obstacles(
     clearances: Vec<f64>,
     hole_clearance: f64,
     zones: Vec<Vec<PyRef<'_, Zone>>>,
+    pair_gaps: HashMap<String, f64>,
 ) -> PyResult<Option<ChainField>> {
     same_lengths(&[vias.len(), clearances.len(), zones.len()])?;
     let zones: Vec<Vec<rules::Zone>> = zones.iter().map(|z| zones_of(z)).collect();
@@ -430,17 +435,23 @@ fn moving_via_obstacles(
             zones,
         })
         .collect();
-    Ok(
-        build::moving_via_obstacles(ordinal, net, width, clearance, &moving, hole_clearance).map(
-            |field| ChainField {
-                inner: Arc::new(field),
-            },
-        ),
+    Ok(build::moving_via_obstacles(
+        ordinal,
+        net,
+        width,
+        clearance,
+        &moving,
+        hole_clearance,
+        PairGap::of(net, &pair_gaps),
     )
+    .map(|field| ChainField {
+        inner: Arc::new(field),
+    }))
 }
 
 /// The distance `via`'s centre keeps from `other`'s, None if no rule
-/// applies (`kibends_core::rules::via_via_inflation`).
+/// applies, with `pair_gaps` by net the gap a net keeps from the other net
+/// of its diff pair (`kibends_core::rules::via_via_inflation`).
 #[gen_stub_pyfunction]
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -453,6 +464,7 @@ fn via_via_inflation(
     hole_to_hole: f64,
     zones: Vec<PyRef<'_, Zone>>,
     other_zones: Vec<PyRef<'_, Zone>>,
+    pair_gaps: HashMap<String, f64>,
 ) -> Option<f64> {
     rules::via_via_inflation(
         &via.inner,
@@ -465,14 +477,17 @@ fn via_via_inflation(
         },
         &zones_of(&zones),
         &zones_of(&other_zones),
+        PairGap::of(&via.inner.net, &pair_gaps),
     )
 }
 
 /// The distance `via`'s centre keeps from the centreline of a chain of
 /// `net`, `width` and netclass `chain_clearance`, None for a chain of its
-/// net (`kibends_core::rules::via_chain_inflation`).
+/// net, with `pair_gaps` by net the gap a net keeps from the other net of
+/// its diff pair (`kibends_core::rules::via_chain_inflation`).
 #[gen_stub_pyfunction]
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 fn via_chain_inflation(
     via: PyRef<'_, Via>,
     clearance: f64,
@@ -481,6 +496,7 @@ fn via_chain_inflation(
     chain_clearance: f64,
     hole_clearance: f64,
     zones: Vec<PyRef<'_, Zone>>,
+    pair_gaps: HashMap<String, f64>,
 ) -> Option<f64> {
     rules::via_chain_inflation(
         &via.inner,
@@ -492,6 +508,7 @@ fn via_chain_inflation(
         },
         hole_clearance,
         &zones_of(&zones),
+        PairGap::of(&via.inner.net, &pair_gaps),
     )
 }
 

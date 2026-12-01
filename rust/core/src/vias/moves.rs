@@ -9,14 +9,16 @@
 //! and is of another net: each is then in the other's field. Copper of one
 //! net does not interact, whether the chain ends at the via or not. On a
 //! zone's layers a moving via keeps the zone's clearance from the chains
-//! and vias moving with it.
+//! and vias moving with it. Copper of the two nets of a diff pair keeps
+//! the pair's gap where its netclass sets one narrower than its clearance
+//! (`rules::PairGap`).
 
 use std::collections::HashMap;
 
 use crate::field::build::{MovingVia, moving_via_obstacles};
 use crate::field::chain::ChainField;
 use crate::geometry::V2;
-use crate::rules::{self, HoleRules, Via, Zone, via_via_inflation, zones_on};
+use crate::rules::{self, HoleRules, PairGap, Via, Zone, via_via_inflation, zones_on};
 
 /// A selected chain as the moving vias see it.
 #[derive(Clone, Debug)]
@@ -60,10 +62,17 @@ pub struct MovingVias {
     chains_near: Vec<Vec<usize>>,
     vias_near: Vec<Vec<usize>>,
     holes: HoleRules,
+    /// By net, the gap it keeps from the other net of its diff pair.
+    pair_gaps: HashMap<String, f64>,
 }
 
 impl MovingVias {
-    pub fn new(chains: Vec<Chain>, vias: Vec<Moving>, holes: HoleRules) -> Self {
+    pub fn new(
+        chains: Vec<Chain>,
+        vias: Vec<Moving>,
+        holes: HoleRules,
+        pair_gaps: HashMap<String, f64>,
+    ) -> Self {
         let ends = vias
             .iter()
             .map(|v| {
@@ -110,6 +119,7 @@ impl MovingVias {
             chains_near,
             vias_near,
             holes,
+            pair_gaps,
         }
     }
 
@@ -128,6 +138,10 @@ impl MovingVias {
 
     fn clearance_of(&self, net: &str) -> f64 {
         self.clearances.get(net).copied().unwrap_or(f64::NAN)
+    }
+
+    fn pair_of(&self, net: &str) -> Option<PairGap> {
+        PairGap::of(net, &self.pair_gaps)
     }
 
     /// The vias near chain i, at `positions`, as obstacles to it; None
@@ -157,6 +171,7 @@ impl MovingVias {
             chain.clearance,
             &moving,
             self.holes.hole_clearance,
+            self.pair_of(&chain.net),
         )
     }
 
@@ -173,6 +188,7 @@ impl MovingVias {
             self.holes,
             &a.zones,
             &b.zones,
+            self.pair_of(&a.via.net),
         )
     }
 
@@ -195,6 +211,7 @@ impl MovingVias {
                     },
                     self.holes.hole_clearance,
                     &zones_on(&moving.zones, &[chain.layer]),
+                    self.pair_of(&moving.via.net),
                 )
                 .map(|ring| (i, ring))
             })
@@ -246,6 +263,7 @@ mod tests {
                 hole_clearance: HOLE_CLEARANCE,
                 hole_to_hole: HOLE_TO_HOLE,
             },
+            HashMap::new(),
         )
     }
 
@@ -284,6 +302,7 @@ mod tests {
                 hole_clearance: HOLE_CLEARANCE,
                 hole_to_hole: HOLE_TO_HOLE,
             },
+            HashMap::new(),
         );
         let expected: Vec<Vec<usize>> = (0..found.chain_count())
             .map(|i| {

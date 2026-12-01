@@ -77,7 +77,7 @@ EQUAL_PITCH = 0.6
 
 
 def run(scenario: ChainsScenario, settings: OptimizerSettings = COARSE) -> RunResult:
-    return optimize_chains(scenario.chains, scenario.params, settings)
+    return optimize_chains(scenario.chains, scenario.params, settings, pair_gaps={})
 
 
 def gap(a: FloatArray, b: FloatArray) -> float:
@@ -336,7 +336,7 @@ def test_chains_racing_toward_each_other_head_on_stop_at_their_clearance(
     arch = selected("arch", "A", free, (0.0, 0.0), (5.0, apex), (10.0, 0.0))
     v = selected("V", "B", free, (4.0, 2.5), (5.0, 0.5), (6.0, 2.5))
 
-    result = optimize_chains([arch, v], scenarios.PARAMS, COARSE)
+    result = optimize_chains([arch, v], scenarios.PARAMS, COARSE, pair_gaps={})
 
     a, b = (c.polyline for c in result.chains)
     assert not LineString(a).intersects(LineString(b))
@@ -369,7 +369,7 @@ def test_bursts_stop_short_of_another_chain_s_clearance(
     scenario = scenarios.squeeze()
     params = replace(scenario.params, clearance_weight=0.1)
 
-    result = optimize_chains(scenario.chains, params, ONE_SPACING)
+    result = optimize_chains(scenario.chains, params, ONE_SPACING, pair_gaps={})
 
     a, b = (c.polyline for c in result.chains)
     assert gap(a, b) >= scenarios.PAIR_INFLATION - INSIDE_TOLERANCE
@@ -398,7 +398,7 @@ def test_arches_pinned_inside_each_others_clearance_go_no_deeper() -> None:
         for net, (first, last) in zip("AB", pins, strict=True)
     ]
 
-    result = optimize_chains(chains, scenarios.PARAMS, PRESSED_SETTINGS)
+    result = optimize_chains(chains, scenarios.PARAMS, PRESSED_SETTINGS, pair_gaps={})
 
     for c in min_clearances(chains, result, scenarios.PARAMS):
         assert c >= PRESSED_APART - scenarios.PAIR_INFLATION - INSIDE_TOLERANCE
@@ -408,7 +408,7 @@ def test_a_chain_wrapped_around_an_obstacle_stays_on_its_side() -> None:
     topology = scenarios.topology()
     chain = selected("t", "N", topology.field, (-5.0, 0.0), (0.0, 2.0), (5.0, 0.0))
 
-    (result,) = optimize_chains([chain], topology.params, COARSE).chains
+    (result,) = optimize_chains([chain], topology.params, COARSE, pair_gaps={}).chains
 
     assert y_at(result.polyline, 0.0) > 0.0
     assert clearances(result.polyline, topology.field).min() >= -INSIDE_TOLERANCE
@@ -431,7 +431,7 @@ def test_pins_and_ends_stay_where_they_are() -> None:
     )
     other = selected("other", "B", free, (0.0, -1.0), (5.0, -2.0), (10.0, -1.0))
 
-    result = optimize_chains([pinned, other], scenarios.PARAMS, COARSE)
+    result = optimize_chains([pinned, other], scenarios.PARAMS, COARSE, pair_gaps={})
 
     for chain, given in zip(result.chains, (pinned, other), strict=True):
         kept = given.centreline.points[given.fixed]
@@ -472,7 +472,7 @@ def test_chains_starting_inside_each_other_s_clearance_are_refused() -> None:
 
     found = refused(
         lambda: optimize_chains(
-            [a, replace(b, centreline=dipped)], scenarios.PARAMS, COARSE
+            [a, replace(b, centreline=dipped)], scenarios.PARAMS, COARSE, pair_gaps={}
         )
     )
 
@@ -518,7 +518,9 @@ def tight_bus() -> list[ChainInput]:
 def test_a_bus_tighter_than_its_clearance_is_refused_between_neighbours() -> None:
     chains = tight_bus()
 
-    found = refused(lambda: optimize_chains(chains, scenarios.PARAMS, COARSE))
+    found = refused(
+        lambda: optimize_chains(chains, scenarios.PARAMS, COARSE, pair_gaps={})
+    )
 
     neighbours = {(f"S{i}", f"S{i + 1}") for i in range(3)}
     assert {tuple(sorted((v.subject, v.obstacle))) for v in found} == neighbours
@@ -542,7 +544,9 @@ def test_time_limit_stops_in_the_burst_that_passes_it() -> None:
     chains = (*scenario.chains, back)
     limited = replace(ONE_SPACING, time_limit=0.5)
 
-    result = optimize_chains(chains, scenario.params, limited, clock=Ticking())
+    result = optimize_chains(
+        chains, scenario.params, limited, clock=Ticking(), pair_gaps={}
+    )
 
     assert result.termination is Termination.TIME_LIMIT
     assert result.iterations == 1
@@ -602,7 +606,12 @@ def test_a_time_limit_in_a_line_search_ends_the_burst_before_its_next_trial(
     limited = replace(ONE_SPACING, time_limit=float(STOPPED_AFTER))
 
     result = optimize_chains(
-        scenario.chains, scenario.params, limited, clock=evaluated, started=0.0
+        scenario.chains,
+        scenario.params,
+        limited,
+        clock=evaluated,
+        started=0.0,
+        pair_gaps={},
     )
 
     assert evaluated() == STOPPED_AFTER
@@ -635,7 +644,12 @@ def test_a_burst_owed_past_the_limit_ends_after_its_first_iteration(
     limited = replace(COARSE, time_limit=1.0)
 
     result = optimize_chains(
-        scenario.chains, scenario.params, limited, clock=evaluated, started=0.0
+        scenario.chains,
+        scenario.params,
+        limited,
+        clock=evaluated,
+        started=0.0,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.TIME_LIMIT
@@ -680,6 +694,7 @@ def test_a_burst_owed_past_the_limit_that_ends_unmoved_owes_no_more(
         limited,
         clock=lambda: float(len(ran)),
         started=0.0,
+        pair_gaps={},
     )
 
     # The limit runs out after each level's one burst: an owed burst that
@@ -707,7 +722,12 @@ def test_time_limit_counts_from_when_optimizing_starts(
     limited = replace(ONE_SPACING, time_limit=float(STOPPED_AFTER))
 
     result = optimize_chains(
-        scenario.chains, scenario.params, limited, clock=slow_setup, started=0.0
+        scenario.chains,
+        scenario.params,
+        limited,
+        clock=slow_setup,
+        started=0.0,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.TIME_LIMIT
@@ -746,6 +766,7 @@ def test_a_stop_keeps_the_best_state_and_is_reported(
         COARSE,
         clock=clock,
         stop=lambda: clock.bursts >= 2,
+        pair_gaps={},
     )
 
     assert result.termination is Termination.STOPPED
@@ -769,6 +790,7 @@ def test_a_stop_in_a_line_search_ends_the_burst_before_its_next_trial(
         scenario.params,
         ONE_SPACING,
         stop=lambda: evaluated() >= STOPPED_AFTER,
+        pair_gaps={},
     )
 
     assert evaluated() == STOPPED_AFTER
@@ -788,7 +810,11 @@ def test_a_stop_after_the_last_problem_is_built_ends_setup(
 
     with pytest.raises(StoppedInSetupError):
         optimize_chains(
-            scenario.chains, scenario.params, COARSE, stop=Countdown(SET_UP)
+            scenario.chains,
+            scenario.params,
+            COARSE,
+            stop=Countdown(SET_UP),
+            pair_gaps={},
         )
 
     assert bursts == []
@@ -803,7 +829,11 @@ def test_a_stop_before_a_step_s_burst_runs_none(
     # Its first SET_UP questions come in setup, the next as the first
     # step begins.
     result = optimize_chains(
-        scenario.chains, scenario.params, COARSE, stop=Countdown(SET_UP + 1)
+        scenario.chains,
+        scenario.params,
+        COARSE,
+        stop=Countdown(SET_UP + 1),
+        pair_gaps={},
     )
 
     assert bursts == []
@@ -835,6 +865,7 @@ def test_of_a_stop_and_a_time_limit_the_first_to_fire_is_reported(
         clock=clock,
         started=0.0,
         stop=Countdown(stop_at),
+        pair_gaps={},
     )
 
     assert result.termination is first
@@ -874,8 +905,8 @@ def test_far_apart_copies_of_a_problem_take_as_long_as_it() -> None:
     settings = replace(ONE_SPACING, settled_change=0.0)
     copies = [*chains, *(far_copy(c, k) for k in range(1, COPIES) for c in chains)]
 
-    alone = optimize_chains(chains, params, settings)
-    together = optimize_chains(copies, params, settings)
+    alone = optimize_chains(chains, params, settings, pair_gaps={})
+    together = optimize_chains(copies, params, settings, pair_gaps={})
 
     assert alone.termination is Termination.CONVERGED
     assert together.termination is Termination.CONVERGED
@@ -924,7 +955,7 @@ def test_straight_chains_have_nothing_to_do(coarse: tuple[float, ...]) -> None:
     )
 
     result = optimize_chains(
-        chains, scenarios.PARAMS, replace(COARSE, coarse_spacings=coarse)
+        chains, scenarios.PARAMS, replace(COARSE, coarse_spacings=coarse), pair_gaps={}
     )
 
     assert result.termination is Termination.NOTHING_TO_DO
@@ -948,9 +979,9 @@ def test_a_rerun_through_the_levels_commits_no_more_energy_than_its_input() -> N
         for given, chain in zip(scenario.chains, first.chains, strict=True)
     )
 
-    second = optimize_chains(again, scenario.params, settings)
+    second = optimize_chains(again, scenario.params, settings, pair_gaps={})
     unchanged = optimize_chains(
-        again, scenario.params, replace(settings, max_iterations=0)
+        again, scenario.params, replace(settings, max_iterations=0), pair_gaps={}
     )
 
     def energy(of: RunResult) -> float:
@@ -1039,7 +1070,7 @@ def test_an_optimised_layout_converges_again_almost_unchanged() -> None:
         for given, chain in zip(scenario.chains, first.chains, strict=True)
     )
 
-    second = optimize_chains(again, scenario.params, COARSE)
+    second = optimize_chains(again, scenario.params, COARSE, pair_gaps={})
 
     assert second.termination in (Termination.CONVERGED, Termination.NOTHING_TO_DO)
     for before, chain in zip(first.chains, second.chains, strict=True):
@@ -1057,7 +1088,9 @@ def test_chains_of_one_net_closer_than_their_range_do_not_push_apart() -> None:
 
     assert result.termination is Termination.CONVERGED
     for chain, given in zip(result.chains, scenario.chains, strict=True):
-        (alone,) = optimize_chains([given], scenario.params, COARSE).chains
+        (alone,) = optimize_chains(
+            [given], scenario.params, COARSE, pair_gaps={}
+        ).chains
         assert (
             LineString(chain.polyline).hausdorff_distance(LineString(alone.polyline))
             < 10 * COARSE.settled_change
@@ -1072,7 +1105,7 @@ def test_a_chain_passes_through_a_chain_of_its_net() -> None:
     arch = selected("arch", "N", free, (0.0, 0.0), (5.0, 3.0), (10.0, 0.0))
     bar = selected("bar", "N", free, (3.0, 1.0), (7.0, 1.0))
 
-    result = optimize_chains([arch, bar], scenarios.PARAMS, COARSE)
+    result = optimize_chains([arch, bar], scenarios.PARAMS, COARSE, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     assert off_straight(result.chains[0].polyline) < STRAIGHT_TOLERANCE
@@ -1091,7 +1124,7 @@ def side_by_side(net: str, other_net: str) -> RunResult:
         selected("track", net, free, (0.0, 0.0), (5.0, 0.0), (10.0, 0.0)),
         selected("bar", other_net, free, (4.0, SIDE_BY_SIDE), (6.0, SIDE_BY_SIDE)),
     ]
-    return optimize_chains(chains, scenarios.PARAMS, COARSE)
+    return optimize_chains(chains, scenarios.PARAMS, COARSE, pair_gaps={})
 
 
 def test_tracks_of_a_diff_pair_s_two_nets_are_not_pushed_apart() -> None:
@@ -1191,7 +1224,7 @@ def test_a_second_run_moves_chains_of_one_net_left_overlapping_apart() -> None:
         replace(c, field=FreeSpace()) for c in re_extracted(scenario, run(scenario))
     ]
 
-    result = optimize_chains(again, scenario.params, COARSE)
+    result = optimize_chains(again, scenario.params, COARSE, pair_gaps={})
 
     for chain in result.chains:
         assert off_straight(chain.polyline) < STRAIGHT_TOLERANCE
@@ -1200,7 +1233,9 @@ def test_a_second_run_moves_chains_of_one_net_left_overlapping_apart() -> None:
 def test_chains_of_one_net_on_different_layers_are_taken() -> None:
     inner, outer = scenarios.same_net_wrap().chains
 
-    result = optimize_chains([inner, on_layer(outer, "B.Cu")], scenarios.PARAMS, COARSE)
+    result = optimize_chains(
+        [inner, on_layer(outer, "B.Cu")], scenarios.PARAMS, COARSE, pair_gaps={}
+    )
 
     assert result.termination is Termination.CONVERGED
 
@@ -1212,7 +1247,7 @@ def test_chains_on_different_layers_do_not_interact() -> None:
         selected("B", "B", free, (5.0, -2.0), (7.0, 1.0), (5.0, 4.0)), "B.Cu"
     )
 
-    result = optimize_chains([across, along], scenarios.PARAMS, COARSE)
+    result = optimize_chains([across, along], scenarios.PARAMS, COARSE, pair_gaps={})
 
     # Crossing in plan, each would bend away from the other if it saw it.
     for chain in result.chains:
@@ -1224,7 +1259,7 @@ def test_endpoints_must_be_fixed() -> None:
     loose = replace(chain, fixed=np.array([True, False, False]))
 
     with pytest.raises(ValueError, match="endpoints"):
-        optimize_chains([loose], scenarios.PARAMS, COARSE)
+        optimize_chains([loose], scenarios.PARAMS, COARSE, pair_gaps={})
 
 
 def test_an_end_free_on_its_own_shrinks_onto_the_fixed_one() -> None:
@@ -1233,7 +1268,7 @@ def test_an_end_free_on_its_own_shrinks_onto_the_fixed_one() -> None:
     chain = selected("A", "A", FreeSpace(), (0.0, 0.0), (5.0, 1.0), (10.0, 0.0))
     free = replace(chain, fixed=np.array([False, False, True]), free_ends=((0.0, 0.0),))
 
-    result = optimize_chains([free], scenarios.PARAMS, COARSE)
+    result = optimize_chains([free], scenarios.PARAMS, COARSE, pair_gaps={})
 
     (shrunk,) = result.chains
     assert np.allclose(shrunk.polyline, (10.0, 0.0))
@@ -1293,7 +1328,7 @@ def test_a_problem_whose_bursts_all_fail_without_moving_gives_up_at_its_inputs(
     chain = selected("V", "A", FreeSpace(), (0.0, 0.0), (4.0, 3.0), (8.0, 0.0))
     settings = replace(COARSE, spacing=LAID_OUT_SPACING)
 
-    result = optimize_chains([chain], scenarios.PARAMS, settings)
+    result = optimize_chains([chain], scenarios.PARAMS, settings, pair_gaps={})
 
     # No burst descended at a coarse level, so the run ends at its inputs.
     assert result.iterations == all_abnormal_bursts(settings)
@@ -1347,7 +1382,7 @@ def test_an_abnormal_burst_s_last_check_is_not_counted(
     monkeypatch.setattr(optimize_module, "run_burst", through_the_disc)
     chain = selected("a", "A", Disc(5.0, 1.0, 0.5), (0.0, 0.0), (5.0, 0.0), (10.0, 0.0))
 
-    result = optimize_chains([chain], scenarios.PARAMS, COARSE)
+    result = optimize_chains([chain], scenarios.PARAMS, COARSE, pair_gaps={})
 
     assert found and all(crossings > 0 for crossings in found)
     assert result.chains[0].rejected_edges == 0
@@ -1368,7 +1403,7 @@ def progress(log: list[str]) -> list[tuple[str, int, float]]:
 
 def test_progress_is_logged_after_every_iteration(log: list[str]) -> None:
     result = optimize_chains(
-        bumps().chains, scenarios.PARAMS, COARSE, clock=Ticking(step=0.0)
+        bumps().chains, scenarios.PARAMS, COARSE, clock=Ticking(step=0.0), pair_gaps={}
     )
 
     lines = progress(log)
@@ -1381,7 +1416,9 @@ def test_progress_is_logged_after_every_iteration(log: list[str]) -> None:
 def test_progress_at_info_comes_at_most_once_per_interval(log: list[str]) -> None:
     clock = Ticking(step=PROGRESS_INTERVAL / 2)
 
-    optimize_chains(scenarios.squeeze().chains, scenarios.PARAMS, COARSE, clock=clock)
+    optimize_chains(
+        scenarios.squeeze().chains, scenarios.PARAMS, COARSE, clock=clock, pair_gaps={}
+    )
 
     levels = [level for level, _, _ in progress(log)]
     assert "INFO" in levels
@@ -1403,6 +1440,7 @@ def test_progress_is_handed_over_after_every_iteration(
         # A second a burst, and one problem: a second an iteration.
         clock=BurstClock(monkeypatch),
         on_progress=records.append,
+        pair_gaps={},
     )
 
     assert [r.iteration for r in records] == list(range(result.iterations + 1))
@@ -1478,7 +1516,9 @@ def test_a_width_change_moves_its_junction_onto_the_straight_line() -> None:
 def test_without_a_time_limit_the_clock_changes_nothing() -> None:
     scenario = scenarios.uneven_channel_pair()
 
-    timed = optimize_chains(scenario.chains, scenario.params, COARSE, clock=Ticking())
+    timed = optimize_chains(
+        scenario.chains, scenario.params, COARSE, clock=Ticking(), pair_gaps={}
+    )
     plain = run(scenario)
 
     assert timed.termination is plain.termination is Termination.CONVERGED
@@ -1492,14 +1532,21 @@ def test_a_run_that_settles_on_the_burst_past_the_limit_has_converged(
 ) -> None:
     scenario = scenarios.uneven_channel_pair()
     clock = BurstClock(monkeypatch)
-    plain = optimize_chains(scenario.chains, scenario.params, COARSE, clock=clock)
+    plain = optimize_chains(
+        scenario.chains, scenario.params, COARSE, clock=clock, pair_gaps={}
+    )
     bursts = clock.bursts
     clock.bursts = 0
     # The limit passes during the last burst, after which the problem settles.
     limited = replace(COARSE, time_limit=bursts - 0.5)
 
     result = optimize_chains(
-        scenario.chains, scenario.params, limited, clock=clock, started=0.0
+        scenario.chains,
+        scenario.params,
+        limited,
+        clock=clock,
+        started=0.0,
+        pair_gaps={},
     )
 
     assert plain.termination is result.termination is Termination.CONVERGED
@@ -1544,7 +1591,7 @@ def test_chains_of_one_net_meeting_at_a_pad_depart_at_their_own_angles(
     a = selected("A", "N", FreeSpace(), (0.0, 0.0), (5.0, -BOW), PAD)
     b = selected("B", "N", FreeSpace(), PAD, bow, far)
 
-    result = optimize_chains([a, b], scenarios.PARAMS, JUNCTION_SETTINGS)
+    result = optimize_chains([a, b], scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     for chain, clearance in zip(
@@ -1589,7 +1636,7 @@ def test_chains_of_one_net_touching_mid_chain_do_not_repel() -> None:
         "stub", "N", FreeSpace(), (5.0, -3.0), (5.5, -1.5), (5.0, -0.15), STUB_TIP
     )
 
-    result = optimize_chains([bar, stub], scenarios.PARAMS, COARSE)
+    result = optimize_chains([bar, stub], scenarios.PARAMS, COARSE, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     for chain, clearance in zip(
@@ -1660,7 +1707,7 @@ def test_a_tee_moves_its_junction_to_where_the_branches_meet_at_120_degrees(
 ) -> None:
     chains = fermat_tee(widths)
 
-    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS)
+    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     np.testing.assert_allclose(
@@ -1682,7 +1729,7 @@ def test_a_star_of_four_branches_meets_in_the_middle() -> None:
         for k, (x, y) in enumerate(corners)
     ]
 
-    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS)
+    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     np.testing.assert_allclose(junction_of(result), (0.0, 0.0), atol=JUNCTION_PLACE)
@@ -1696,7 +1743,7 @@ def test_a_junction_on_a_pad_stays_where_it_is() -> None:
         replace(c, fixed=c.fixed | (np.arange(len(c.fixed)) == 0)) for c in fermat_tee()
     ]
 
-    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS)
+    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
 
     assert result.termination is Termination.CONVERGED
     for chain, clearance in zip(
@@ -1710,7 +1757,7 @@ def test_a_junction_on_a_pad_stays_where_it_is() -> None:
 
 def test_simplified_and_snapped_branches_still_share_the_junction() -> None:
     chains = fermat_tee((0.2, 0.4, 0.3))
-    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS)
+    result = optimize_chains(chains, scenarios.PARAMS, JUNCTION_SETTINGS, pair_gaps={})
 
     simplified = simplify_chains(chains, result)
 
@@ -1820,7 +1867,7 @@ def test_an_equally_spaced_bus_moves() -> None:
     ]
 
     result = optimize_chains(
-        chains, replace(scenarios.PARAMS, repulsion=0.5), BUS_SETTINGS
+        chains, replace(scenarios.PARAMS, repulsion=0.5), BUS_SETTINGS, pair_gaps={}
     )
 
     assert result.abnormal == ()

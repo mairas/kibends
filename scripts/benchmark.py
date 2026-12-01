@@ -624,6 +624,7 @@ def run_scenario(
         settings,
         vias=s.vias if isinstance(s, ViasScenario) else (),
         pairs=s.pairs if isinstance(s, PairsScenario) else (),
+        pair_gaps={},
     )
 
 
@@ -740,7 +741,7 @@ def crossed_run(scenario: ViasScenario) -> Case:
 
     def go() -> tuple[int, str]:
         result = optimize_chains(
-            scenario.chains, scenario.params, settings, scenario.vias
+            scenario.chains, scenario.params, settings, scenario.vias, pair_gaps={}
         )
         total = sum(length(c.polyline) for c in result.chains)
         moved = max(
@@ -894,7 +895,7 @@ def bus_run(
     params = replace(scenarios.PARAMS, repulsion=BUS_REPULSION)
 
     def go() -> tuple[int, str]:
-        result = optimize_chains(chains, params, settings)
+        result = optimize_chains(chains, params, settings, pair_gaps={})
         note = bus_note(
             result.termination.value,
             sum(length(c.centreline.points) for c in chains),
@@ -1073,7 +1074,7 @@ def joint_run(case: JointCase) -> tuple[Case, dict[str, ChainTrace]]:
 
     def go() -> tuple[int, str]:
         with traced() as trace:
-            result = optimize_chains(case.chains(), case.params, settings)
+            result = optimize_chains(case.chains(), case.params, settings, pair_gaps={})
         traces.update(trace)
         lone = trace[LONE]
         return result.iterations, (

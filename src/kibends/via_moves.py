@@ -18,7 +18,7 @@ layer as one (`FreeDistances`).
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -77,11 +77,14 @@ class MovingVias:
         vias: Sequence[ViaInput],
         hole_clearance: float,
         hole_to_hole: float,
+        *,
+        pair_gaps: Mapping[str, float],
     ) -> None:
         self.chains = chains
         self.vias = tuple(vias)
         self.hole_clearance = hole_clearance
         self.hole_to_hole = hole_to_hole
+        self.pair_gaps = pair_gaps
         lines = [c.centreline for c in chains]
         self.core = _core.MovingVias(
             [c.net for c in lines],
@@ -96,6 +99,7 @@ class MovingVias:
             [[(end.chain, end.last) for end in v.ends] for v in self.vias],
             hole_clearance,
             hole_to_hole,
+            dict(pair_gaps),
         )
         self.ends = [
             tuple(
