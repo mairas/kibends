@@ -74,6 +74,10 @@ the footprint or the via, so moving them would leave the tracks behind.
   track is deleted.
 - A stub whose T the run draws into the anchor merges away, and the
   tracks that met it there end on the anchor.
+- A track end on a pad's anchor or a via's centre, a stub's included,
+  counts as part of the pad or via: it holds no selected track already
+  connected to the pad or via through the selection, and holds any other
+  track where their copper touches, as the pad or via does.
 
 A split track, a stub and the track it hangs off are replaced only when
 the run changes one of their chains. A run that changes nothing commits
