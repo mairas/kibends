@@ -366,7 +366,9 @@ class Selection:
     """The selected arcs as read, for the commit to compare."""
     nets: frozenset[str] = frozenset()
     """The names of the board's nets, read only when an unlocked via is
-    selected, to tell which vias are on a diff pair (`pairs.in_diff_pair`)."""
+    selected, or a free via is in range of a run that adds them
+    (`run._free_candidates`), to tell which vias are on a diff pair
+    (`pairs.in_diff_pair`)."""
     whole_board: bool = False
     """Read from the whole board rather than the selection (`read_board`)."""
 
