@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QStyleFactory, QWidget
 from test_panel_controller import LEVELLED, PROGRESS, STOPPED, Scripted
 from test_panel_probe import prober, ten_tracks_four_vias
 
-from kibends.panel.controller import MINUS, Graph, State
+from kibends.panel.controller import FREE_VIAS_CAPTION, MINUS, Graph, State
 from kibends.panel.curve import (
     HEIGHT,
     Axis,
@@ -239,6 +239,39 @@ class TestEditing:
 
         assert w.controller.fields == PanelFields(time_limit="5", allow_via_in_pad=True)
 
+    def test_free_vias_are_on_without_advanced_and_off_reaches_the_run(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+        assert w.free_vias.isChecked()
+        assert w.free_vias.isVisible()
+        assert w.free_vias_caption.isVisible()
+        assert not w.advanced.isVisible()
+
+        w.free_vias.click()
+        w.run_button.click()
+        settle()
+
+        assert w.free_vias.accessibleName() == "Add free vias"
+        assert w.free_vias.toolTip() and w.free_vias.accessibleDescription()
+        assert w.controller.fields == PanelFields(add_free_vias=False)
+        assert not run.options[0].add_free_vias
+
+    def test_free_vias_are_disabled_while_attraction_is_0(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+        assert w.free_vias.isEnabled()
+        assert w.free_vias_caption.text() == FREE_VIAS_CAPTION
+
+        w.edits[Field.ATTRACTION].setText("0")
+        w.edits[Field.ATTRACTION].textEdited.emit("0")
+
+        assert not w.free_vias.isEnabled()
+        assert w.free_vias.isChecked()
+        assert w.free_vias_caption.text() == "Ignored while Attraction is 0"
+
     def test_weight_by_width_is_on_and_shown_without_advanced(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:
@@ -418,6 +451,7 @@ class TestEditing:
                 and w.nets.isReadOnly()
                 and not w.weight_by_width.isEnabled()
                 and not w.via_in_pad.isEnabled()
+                and not w.free_vias.isEnabled()
                 and not w.restore.isEnabled()
             )
 

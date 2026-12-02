@@ -23,7 +23,7 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types.base_types_pb2 import DocumentSpecifier
 from loguru import logger
-from test_cli import COARSE, at, l_board
+from test_cli import COARSE, at, free_via_board, l_board
 from test_panel_probe import TRACKS, VIAS, prober, ten_tracks_four_vias
 from test_present import chain, report, via
 
@@ -41,6 +41,7 @@ from kibends.optimize import Progress
 from kibends.panel import controller as panel_controller
 from kibends.panel.controller import (
     COMMITTING_HINT,
+    FREE_VIAS_CAPTION,
     IDLE_HINT,
     MINUS,
     NO_BOARD,
@@ -52,6 +53,7 @@ from kibends.panel.controller import (
     TOO_LATE_HINT,
     UNREACHABLE,
     Controller,
+    FreeVias,
     GroundNets,
     Icon,
     Line,
@@ -755,6 +757,43 @@ class TestGroundNets:
         assert p.controller.fields.ground_nets == ""
 
 
+class TestFreeVias:
+    def test_are_added_by_default(self) -> None:
+        run = Scripted()
+        c = opened(run=run).controller
+
+        c.run()
+
+        assert c.fields.add_free_vias
+        assert c.free_vias == FreeVias(True, FREE_VIAS_CAPTION)
+        assert run.options[0].add_free_vias
+
+    def test_turned_off_reach_the_runs_options(self) -> None:
+        run = Scripted()
+        c = opened(run=run).controller
+        c.edit(PanelFields(add_free_vias=False))
+
+        c.run()
+
+        assert not run.options[0].add_free_vias
+
+    @pytest.mark.parametrize("attraction", ["0", "0.0"])
+    def test_are_ignored_while_attraction_is_0(self, attraction: str) -> None:
+        c = opened().controller
+
+        c.edit(PanelFields(attraction=attraction))
+
+        assert c.free_vias == FreeVias(False, "Ignored while Attraction is 0")
+        assert c.fields.add_free_vias
+
+    def test_an_invalid_attraction_leaves_them_enabled(self) -> None:
+        c = opened().controller
+
+        c.edit(PanelFields(attraction="x"))
+
+        assert c.free_vias.enabled
+
+
 class TestValidation:
     def test_an_invalid_field_disables_run_and_names_itself_in_its_tip(
         self,
@@ -832,13 +871,17 @@ class TestValidation:
                 attraction_range="2",
                 spacing="0.1",
                 allow_via_in_pad=True,
+                add_free_vias=False,
             )
         )
 
         c.restore_defaults()
 
         assert c.fields == PanelFields(
-            ground_nets="AGND", time_limit="5", weight_by_width=False
+            ground_nets="AGND",
+            time_limit="5",
+            weight_by_width=False,
+            add_free_vias=False,
         )
         assert c.run_enabled
 
@@ -1786,6 +1829,20 @@ class TestPipeline:
 
         assert p.controller.state is State.FAILED
         assert outcome(p.controller).title == "The commit may have landed"
+
+    def test_a_run_adds_a_free_via_by_default_and_says_so(
+        self, connected: Callable[[CommitBoard], Panel]
+    ) -> None:
+        board = free_via_board()
+        p = connected(board)
+
+        p.controller.run()
+
+        assert outcome(p.controller).title == "Settled"
+        assert rows(p.controller)["Scope"] == (
+            "Selection of 4 tracks, 1 via, 1 free via added"
+        )
+        assert "g" in board.deleted
 
     def test_an_empty_selection_runs_the_whole_board(
         self, connected: Callable[[CommitBoard], Panel]
