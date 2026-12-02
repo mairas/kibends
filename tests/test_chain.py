@@ -2387,3 +2387,115 @@ class TestPadStubs:
 
         assert chain.points == ((0, 0.4), (2, 0.4), (4, 0.4))
         assert chain.pinned == (True, True, True)
+
+
+CORNER_ANCHOR = (5.0, 0.9)
+"""A pad's anchor or a via's centre 0.1 mm inside `corner_route`'s corner."""
+
+
+def corner_route() -> list[Segment]:
+    """A route (0, 0) → (5, 1) → (10, 0), whose corner overlaps the copper
+    anchored at `CORNER_ANCHOR` off the anchor."""
+    return [seg("a", (0, 0), (5, 1)), seg("b", (5, 1), (10, 0))]
+
+
+def beside_via(
+    segments: Sequence[Segment], *vias: tuple[str, float, float, float]
+) -> list[Chain]:
+    """The chains of `segments` beside vias of `NET` that stay, each its id,
+    its centre and its diameter, mm, as a run reads them."""
+    board = FakeBoard(
+        tracks=[
+            kipy_track(
+                s.id,
+                s.net,
+                (s.start[0] / NM_PER_MM, s.start[1] / NM_PER_MM),
+                (s.end[0] / NM_PER_MM, s.end[1] / NM_PER_MM),
+                width=s.width / NM_PER_MM,
+            )
+            for s in segments
+        ],
+        vias=[kipy_via(v, NET, x, y, diameter) for v, x, y, diameter in vias],
+    )
+    copper = layer_snapshot(board, LAYER, {s.id for s in segments}).same_net_copper(NET)
+    return extract_chains(
+        segments,
+        lambda _layer, _net: copper,
+        frame=BOARD_FRAME,
+        vias=read_vias(cast(kipy.board.Board, board)),
+    )
+
+
+class TestAnchoredEnds:
+    """A chain end on a pad's anchor or a via's centre whose copper reaches
+    the pad's or the via's is part of that copper: it pins no chain that the
+    selected copper joins to the anchor, and pins any other where it
+    touches."""
+
+    @pytest.mark.parametrize("kind", ["pad", "via"])
+    def test_a_stub_s_end_does_not_pin_the_route_it_joins(self, kind: str) -> None:
+        # The stub leaves track a; its end on the anchor overlaps track b,
+        # which the selected copper joins to the anchor already.
+        if kind == "pad":
+            chains = on_pad(corner_route(), (box(4.8, 0.7, 5.2, 1.1), CORNER_ANCHOR))
+        else:
+            chains = beside_via(corner_route(), ("v", *CORNER_ANCHOR, 0.6))
+
+        (stub,) = ending_on(chains, CORNER_ANCHOR)
+        assert pinned_points(stub) == [CORNER_ANCHOR]
+        (rest,) = [c for c in chains if (10, 0) in c.points]
+        assert pinned_points(rest) == [(10, 0)]
+
+    def test_an_end_on_a_centre_pins_copper_not_joined_to_it(self) -> None:
+        # a, 1 mm wide, ends on the 0.6 mm via's centre; its end's copper
+        # reaches c, which passes clear of the ring and of a's own strip,
+        # and which no selected copper joins to the via.
+        a = seg("a", (-5, 0), (0, 0), width=1_000_000)
+        c = seg("c", (0.45, -3), (0.45, 3), width=200_000)
+
+        chains = beside_via([a, c], ("v", 0, 0, 0.6))
+
+        (crossing,) = [ch for ch in chains if ch.segment_ids == ("c",)]
+        inner = pinned_points(crossing)[1:-1]
+        assert inner
+        assert all(x == pytest.approx(0.45) and abs(y) < 0.5 for x, y in inner)
+
+    @pytest.mark.parametrize("width", [250_000, 100_000])
+    @pytest.mark.parametrize("kind", ["pad", "via"])
+    def test_a_track_ending_on_the_anchor_does_not_lock_a_route_over_it(
+        self, kind: str, width: int
+    ) -> None:
+        # c ends on the anchor, and its copper there overlaps the route's;
+        # the route reaches the anchor by its own stub, so neither c's end
+        # nor the pad or the via holds it.
+        segments = [
+            *corner_route(),
+            seg("c", CORNER_ANCHOR, (5, -3), width=width),
+        ]
+        if kind == "pad":
+            chains = on_pad(segments, (box(4.8, 0.7, 5.2, 1.1), CORNER_ANCHOR))
+        else:
+            chains = beside_via(segments, ("v", *CORNER_ANCHOR, 0.6))
+
+        pins = {p for c in chains for p in pinned_points(c)}
+        assert pins == {(0, 0), (10, 0), (5, -3), CORNER_ANCHOR}
+
+    def test_an_end_on_an_anchor_off_the_pad_pins_its_own_route(self) -> None:
+        # The pad is anchored 0.7 mm off its copper, so a's end on the anchor
+        # is no part of it; that end's copper reaches the corner of c, a
+        # branch of the same junction, which it pins there.
+        segments = [
+            seg("a", (0, 1), (2, 1)),
+            seg("b", (0, 1), (-3, 1)),
+            seg("c", (0, 1), (0, 3)),
+            seg("d", (0, 3), (2, 1.2)),
+            seg("e", (2, 1.2), (4, 1.2)),
+        ]
+
+        chains = on_pad(segments, (box(1.8, -0.3, 2.2, 0.3), (2.0, 1.0)))
+
+        (branch,) = [ch for ch in chains if (4, 1.2) in ch.points]
+        ends = (branch.points[0], branch.points[-1])
+        inner = [p for p in pinned_points(branch) if p not in ends]
+        assert inner
+        assert all(math.dist(p, (2, 1)) < WIDTH_MM for p in inner)
