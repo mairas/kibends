@@ -46,7 +46,9 @@ selected vias that may move, and one is free when no copper of its net but
 a zone touches it and a zone of its net reaches it (`_free_vias`); the
 rest are dropped before the chains are extracted. A free via touches no
 track, so adding it changes no chain, and it moves as a selected stitching
-via does. `Scope.added_vias` counts them. A whole-board run adds none.
+via does. `Scope.added_vias` counts them. One that starts inside a
+clearance refuses the run as selected copper does, named as added
+(`inside.InsideClearanceError.places`). A whole-board run adds none.
 
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
@@ -396,6 +398,8 @@ class _Read:
     pair_gaps: Mapping[str, float]
     """By net, the gap it keeps from the other net of its diff pair
     (`BoardSnapshot.pair_gaps`)."""
+    added: frozenset[str]
+    """The ids of the free vias the run added (`_free_vias`)."""
 
 
 @dataclass(frozen=True)
@@ -709,6 +713,7 @@ def _read(
         read_scope,
         clearances,
         whole.pair_gaps,
+        frozenset(v.id for v in free),
     )
 
 
@@ -919,7 +924,7 @@ def _optimize(
             arc_chords=arc_chords(read.arcs),
         )
     except InsideClearanceError as e:
-        raise e.in_frame(read.frame) from None
+        raise e.in_frame(read.frame, read.added) from None
     except StoppedInSetupError:
         return None
     _log_gave_up(run.gave_up)

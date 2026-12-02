@@ -1518,6 +1518,20 @@ class TestErrors:
         assert c.run_enabled and not c.stop_enabled
         assert c.editable
 
+    def test_a_via_the_run_added_is_named_as_added_by_the_checkbox(self) -> None:
+        places = (
+            Violation("via g", "via h", (1.0, 2.0), 0.1, 0.2),
+            Violation("via v", "track t", (3.0, 4.0), 0.1, 0.2),
+        )
+        error = InsideClearanceError(places, UserFrame(), added=("g", "h"))
+
+        assert failure(error).detail == (
+            "at (1.000, 2.000) mm: via g (added by Add free vias) is 0.100 mm "
+            "from via h (added by Add free vias), 0.200 mm required\n"
+            "at (3.000, 4.000) mm: via v is 0.100 mm from track t, "
+            "0.200 mm required"
+        )
+
     def test_every_mapped_error_a_run_can_raise_is_sampled(self) -> None:
         sampled = {type(e) for e in PANEL_FAILURES}
 

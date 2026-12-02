@@ -453,6 +453,8 @@ def error_message(error: BaseException) -> str:
         case KeyboardInterrupt():
             # The push maps its own interrupt to CommitUncertainError.
             return "Interrupted: nothing committed"
+        case InsideClearanceError():
+            return error.message("--add-free-vias")
         case _ if isinstance(error, EXPECTED_ERRORS):
             return str(error)
         case ApiError() if error.code == ApiStatusCode.AS_BUSY:

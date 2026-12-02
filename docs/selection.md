@@ -229,7 +229,9 @@ widen the range. Locked vias, vias on a net of a differential pair, and
 vias of a group or tuning pattern are never added. The option does
 nothing while Attraction is 0 and in a whole-board run. The run's summary
 and the panel's Scope row count the vias added, and `--verbose` names
-each with its position.
+each with its position. An added via that starts inside a clearance
+refuses the run, as selected copper does, and the refusal names it as
+added by the option.
 
 ### Vias in zones
 

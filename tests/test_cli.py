@@ -5672,6 +5672,21 @@ class TestFreeVias:
         assert "g" not in {v.id for v in report.vias}
         assert group_reads(board) == 0
 
+    def test_an_added_via_inside_a_clearance_fails_the_run_named_as_added(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # An unselected track of another net passes within the GND via's
+        # clearance, which the run without the option never judges.
+        board = free_via_board()
+        board.tracks.append(kipy_track("o", "OTHER", (4.0, 2.95), (6.0, 2.95)))
+        connect.to(board)
+
+        run("--dry-run")
+        message = exit_message(log, "--dry-run", ADD)
+
+        assert "starts inside the clearance" in message
+        assert f"via g (added by {ADD})" in message
+
     def test_a_whole_board_run_adds_nothing_and_reads_the_groups_once(
         self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:

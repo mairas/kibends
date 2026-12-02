@@ -1031,7 +1031,7 @@ def failure(error: BaseException) -> Outcome:
                 NOTHING_COMMITTED,
                 "Move the copper apart or relax the rules, then Run again. "
                 f"{counted(len(places), 'place')}:",
-                detail="\n".join(v.describe(error.frame) for v in places),
+                detail="\n".join(error.places("Add free vias")),
             )
         case BoardChangedError():
             return Outcome(
