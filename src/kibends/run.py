@@ -731,10 +731,9 @@ def _free_candidates(
     its diff pairs: the selection's, else read when some via is in range.
     The groups are read only when some via is left to judge."""
     chosen = {v.id for v in selection.vias}
+    in_range = _in_range(selection, within)
     near = [
-        v
-        for v in board_vias
-        if v.id not in chosen and not v.locked and _in_range(v, selection, within)
+        v for v in board_vias if v.id not in chosen and not v.locked and in_range(v)
     ]
     if not near:
         return [], selection.nets
@@ -744,19 +743,40 @@ def _free_candidates(
     return [v for v in near if v.id not in grouped], nets
 
 
-def _in_range(via: Via, selection: Selection, within: float) -> bool:
-    """Whether `via`'s centre lies within `within` of the centre of a
+def _in_range(selection: Selection, within: float) -> Callable[[Via], bool]:
+    """Whether a via's centre lies within `within` of the centre of a
     selected via, as attraction measures, or of a selected track's copper
-    edge, mm."""
-    x, y = via.position
-    centre = Point(x * NM_PER_MM, y * NM_PER_MM)
-    return any(
-        math.dist(via.position, v.position) <= within for v in selection.vias
-    ) or any(
-        LineString([s.start, s.end]).distance(centre) - s.width / 2
-        <= within * NM_PER_MM
-        for s in selection.segments
-    )
+    edge, mm. A track is measured only when the via lies in its box grown
+    by its half width and `within`, so a via far from the selection costs
+    comparisons of numbers alone."""
+    reach = within * NM_PER_MM
+    # A nanometre of slack keeps rounding from losing a via the distance
+    # would count.
+    boxes = [(s, s.width / 2 + reach + 1) for s in selection.segments]
+    boxed = [
+        (
+            s,
+            min(s.start[0], s.end[0]) - grow,
+            min(s.start[1], s.end[1]) - grow,
+            max(s.start[0], s.end[0]) + grow,
+            max(s.start[1], s.end[1]) + grow,
+        )
+        for s, grow in boxes
+    ]
+
+    def near(via: Via) -> bool:
+        if any(math.dist(via.position, v.position) <= within for v in selection.vias):
+            return True
+        x, y = via.position[0] * NM_PER_MM, via.position[1] * NM_PER_MM
+        centre = Point(x, y)
+        return any(
+            x0 <= x <= x1
+            and y0 <= y <= y1
+            and LineString([s.start, s.end]).distance(centre) - s.width / 2 <= reach
+            for s, x0, y0, x1, y1 in boxed
+        )
+
+    return near
 
 
 def _free_vias(
