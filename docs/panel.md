@@ -43,6 +43,7 @@ value disables Run and shows a message under its field.
 | Ground nets | detected | The nets whose vias and through-hole pads are returns for the others ([Return vias](return-vias.md)). |
 | Time limit | none | Seconds each spacing level may optimize. At the last level, the run stops and commits the best result so far. |
 | Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
+| Add free vias | on | Also move the unselected stitching vias within Attraction's range of a selected via or a selected track's copper ([Stitching vias](selection.md#stitching-vias)). Ignored, and disabled, while Attraction is 0, and in a whole-board run. |
 
 The caption under Ground nets says how the nets were found. Typing in the
 field makes the list yours; Use detected, or emptying the field, goes back
@@ -61,7 +62,7 @@ Under Advanced:
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
 
 Restore defaults resets the fields under Advanced, and leaves Ground
-nets, Time limit and Weight by width as they are.
+nets, Time limit, Weight by width and Add free vias as they are.
 
 With the defaults, a 90° corner around a pad gets a bend radius of about
 1.3 mm. More Repulsion or a longer range widens bends and spreads tracks
@@ -125,7 +126,8 @@ When a run ends, the report says how it ended and what it committed:
   that would have entered a clearance.
 - **Note**: for a run stopped before the last spacing level, that the
   result is laid out at the last spacing but less refined.
-- **Scope**: the selection or whole board it read.
+- **Scope**: the selection or whole board it read, and the free vias it
+  added, if any.
 - **Warnings**: the warnings the run logged, if any, behind a show link.
 
 The headline names the ending:

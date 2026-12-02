@@ -68,6 +68,7 @@ each.
 | `--time-limit SECONDS` | none | Time limit |
 | `--equal-weight` | off: tracks weigh by width | Weight by width, unchecked |
 | `--allow-via-in-pad` | off | Allow via in pad |
+| `--add-free-vias` | off (on in the panel) | Add free vias |
 
 ### Clearances
 
