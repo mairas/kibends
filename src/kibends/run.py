@@ -48,7 +48,9 @@ rest are dropped before the chains are extracted. A free via touches no
 track, so adding it changes no chain, and it moves as a selected stitching
 via does. `Scope.added_vias` counts them. One that starts inside a
 clearance refuses the run as selected copper does, named as added
-(`inside.InsideClearanceError.places`). A whole-board run adds none.
+(`inside.InsideClearanceError.places`). The commit leaves them out of
+KiCad's selection, so a second run measures the range from what the user
+selected. A whole-board run adds none.
 
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
@@ -468,8 +470,8 @@ def run_smooth(
 ) -> RunReport:
     """Smooth the chains selected in KiCad, or the whole board's as
     `options.scope` asks, and, unless dry-running, commit them; a selection's
-    run adds what it created to KiCad's selection, a whole-board run adds
-    nothing.
+    run adds what it created to KiCad's selection, but for the free vias it
+    added, a whole-board run adds nothing.
 
     `on_optimized` gets the optimizer's report before the commit, which may
     raise. Raises on failures that leave nothing to report (no board, a bad
@@ -1041,6 +1043,7 @@ def _commit(
         read.arcs,
         moves,
         select=read.scope.kind is ScopeKind.SELECTION,
+        unselected=read.added,
     )
     return report(committed=True)
 

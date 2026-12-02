@@ -5687,6 +5687,24 @@ class TestFreeVias:
         assert "starts inside the clearance" in message
         assert f"via g (added by {ADD})" in message
 
+    def test_added_vias_are_left_out_of_the_selection_after_the_commit(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = connect.to(free_via_board())
+
+        run(ADD)
+
+        (report,) = reports
+        assert {v.id for v in report.vias if v.moved} == {"g", "v"}
+        (added,) = (
+            v.id.value
+            for v in board.created
+            if isinstance(v, kbt.Via) and v.net.name == "GND"
+        )
+        assert sorted(board.selected_ids()) == sorted(
+            i for i in board.assigned_ids if i != added
+        )
+
     def test_a_whole_board_run_adds_nothing_and_reads_the_groups_once(
         self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:

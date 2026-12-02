@@ -95,7 +95,8 @@ Without the `gui` extra you get only the [command line](#command-line).
 
 To change a smoothed route, edit it by hand or with the router, select it
 again and run again. After a run on a selection, the new tracks and moved
-vias are selected, so a second run needs no new selection.
+vias are selected, so a second run needs no new selection. Free vias the
+run added (Add free vias) are left out of the selection.
 
 [The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md) describes its fields and report, and
 [What gets smoothed](https://github.com/mairas/kibends/blob/main/docs/selection.md) how kibends reads a selection.

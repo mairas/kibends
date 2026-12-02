@@ -231,7 +231,8 @@ nothing while Attraction is 0 and in a whole-board run. The run's summary
 and the panel's Scope row count the vias added, and `--verbose` names
 each with its position. An added via that starts inside a clearance
 refuses the run, as selected copper does, and the refusal names it as
-added by the option.
+added by the option. After a run the added vias are left out of the
+selection, so a second run adds from what you selected, not from them.
 
 ### Vias in zones
 
