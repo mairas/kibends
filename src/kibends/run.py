@@ -35,6 +35,19 @@ its pinned end (`commit.collapsed_merged`). A selected arc thus stays an
 arc only in a chain left exactly as drawn; simplification merges its
 pieces and the optimizer shortens it, so it is nearly always replaced.
 
+With `SmoothOptions.add_free_vias` and attraction on, a selection's run adds
+to its vias the free vias within the attraction range of the selection:
+centre to centre from a selected via, or from a selected track's copper
+edge, only what the user selected counting (`_in_range`). Selected, locked
+and diff-pair vias, and those of a group or tuning pattern at any depth,
+are never added; the groups are read only when some via is left to judge
+(`_free_candidates`). The candidates go into the board's read with the
+selected vias that may move, and one is free when no copper of its net but
+a zone touches it and a zone of its net reaches it (`_free_vias`); the
+rest are dropped before the chains are extracted. A free via touches no
+track, so adding it changes no chain, and it moves as a selected stitching
+via does. `Scope.added_vias` counts them. A whole-board run adds none.
+
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
 The run checks no clearance of its own after optimizing: what the
@@ -56,6 +69,7 @@ in.
 """
 
 import importlib
+import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -70,9 +84,11 @@ import numpy as np
 from kipy.errors import ApiError
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from loguru import logger
+from shapely.geometry import LineString, Point
 
 from kibends.bursts import DEFAULT_SETTINGS, OptimizerSettings
 from kibends.chain import (
+    NM_PER_MM,
     Chain,
     Point2,
     SameNetCopper,
@@ -130,8 +146,10 @@ from kibends.snapshot import (
     GroundSource,
     LayerSnapshot,
     PadKind,
+    Selection,
     Via,
     ViaZone,
+    grouped_ids,
     read_board,
     read_selection,
     read_user_frame,
@@ -204,6 +222,10 @@ class SmoothOptions:
     allow_via_in_pad: bool = False
     """Let a moving via settle inside a pad of its net, which KiCad's DRC
     cannot flag."""
+    add_free_vias: bool = False
+    """Add the free vias within the attraction range of the selection to
+    it (`_free_vias`); ignored with attraction off and in a whole-board
+    run."""
     settings: OptimizerSettings = DEFAULT_SETTINGS
     """Its time limit counts from the start of the optimize stage, and
     again each time it ends a coarse level; the final level's covers the
@@ -247,6 +269,10 @@ class Scope:
     tracks: int
     """Tracks and arcs, those of groups included."""
     vias: int
+    """The vias selected, those of groups included, the free ones added
+    left out."""
+    added_vias: int = 0
+    """The free vias added to the selection (`SmoothOptions.add_free_vias`)."""
 
 
 @dataclass(frozen=True)
@@ -477,6 +503,9 @@ def run_smooth(
         scope=options.scope,
         ground_nets=options.ground_nets,
         paired=options.params.attraction > 0.0,
+        free_within=(
+            options.params.attraction_range if options.add_free_vias else None
+        ),
     )
     if stop is not None and stop():
         return _stopped(read)
@@ -537,12 +566,15 @@ def _read(
     scope: ScopeOption = ScopeOption.SELECTION,
     ground_nets: Collection[str] = (),
     paired: bool = True,
+    free_within: float | None = None,
 ) -> _Read:
     """Read the selection, or the whole board as `scope` asks, and the
     copper it needs, split it into chains, its tracks split at the vias on
     their centrelines, and judge which of its vias move, giving positions in
     `frame`. When such a via may move and vias are `paired`, find the ground
-    nets, `ground_nets` if given, and name them."""
+    nets, `ground_nets` if given, and name them. With `free_within` and
+    `paired`, a selection's run adds the free vias within that distance of
+    it, mm, to its vias (`_free_vias`)."""
     match scope:
         case ScopeOption.SELECTION:
             selection = read_selection(board)
@@ -560,6 +592,11 @@ def _read(
     # the same tracks, so the board's vias are read here, ahead of the rest of
     # the board, and handed to its read.
     board_vias = read_vias(board)
+    candidates, nets = (
+        _free_candidates(board, selection, board_vias, free_within)
+        if free_within is not None and paired and not selection.whole_board
+        else ([], selection.nets)
+    )
     # Selected vias without tracks that can be modified leave no chains: only
     # the stitching vias among them move.
     chained = bool(kept) or not selection.vias
@@ -584,18 +621,24 @@ def _read(
         else [],
     )
     # A moving via meets the copper of every layer it spans, so a selection
-    # holding one reads them all.
-    grounded = bool(may) and paired
+    # holding one, or a candidate that may be added, reads them all. The
+    # candidates' contacts and zones come from the same read.
+    moves = bool(may or candidates)
     whole = BoardSnapshot.read(
         board,
         {s.layer for s in selected if not s.locked},
-        may,
+        [*may, *candidates],
         board_vias=board_vias,
         carried=carried,
-        every_copper_layer=bool(may),
-        with_pad_connections=grounded,
+        every_copper_layer=moves,
+        with_pad_connections=moves and paired,
     )
+    free = _free_vias(candidates, whole, frame)
+    # A free via touches no track, so adding it changes no chain.
+    selection = replace(selection, vias=(*selection.vias, *free), nets=nets)
+    may += free
     snapshots = _slices(whole, replaced)
+    grounded = bool(may) and paired
     ground = _ground_nets(whole, ground_nets) if grounded else frozenset[str]()
     # A moving via's copper must not hold the chains it carries where they
     # leave it, and the chains through it end there. Only the last extraction
@@ -651,7 +694,8 @@ def _read(
     read_scope = Scope(
         ScopeKind.BOARD if selection.whole_board else ScopeKind.SELECTION,
         len({s.id for s in selected}),
-        len(selection.vias),
+        len(selection.vias) - len(free),
+        len(free),
     )
     return _Read(
         selected,
@@ -666,6 +710,60 @@ def _read(
         clearances,
         whole.pair_gaps,
     )
+
+
+def _free_candidates(
+    board: kipy.board.Board,
+    selection: Selection,
+    board_vias: Sequence[Via],
+    within: float,
+) -> tuple[list[Via], frozenset[str]]:
+    """The vias of `board_vias` within `within` of `selection` (`_in_range`),
+    mm, that may move and are neither selected nor in a group or tuning
+    pattern (`snapshot.grouped_ids`), and the board's net names, which tell
+    its diff pairs: the selection's, else read when some via is in range.
+    The groups are read only when some via is left to judge."""
+    chosen = {v.id for v in selection.vias}
+    near = [
+        v
+        for v in board_vias
+        if v.id not in chosen and not v.locked and _in_range(v, selection, within)
+    ]
+    if not near:
+        return [], selection.nets
+    nets = selection.nets or frozenset(n.name for n in board.get_nets())
+    near = [v for v in near if may_move(v, nets)]
+    grouped = grouped_ids(board) if near else frozenset[str]()
+    return [v for v in near if v.id not in grouped], nets
+
+
+def _in_range(via: Via, selection: Selection, within: float) -> bool:
+    """Whether `via`'s centre lies within `within` of the centre of a
+    selected via, as attraction measures, or of a selected track's copper
+    edge, mm."""
+    x, y = via.position
+    centre = Point(x * NM_PER_MM, y * NM_PER_MM)
+    return any(
+        math.dist(via.position, v.position) <= within for v in selection.vias
+    ) or any(
+        LineString([s.start, s.end]).distance(centre) - s.width / 2
+        <= within * NM_PER_MM
+        for s in selection.segments
+    )
+
+
+def _free_vias(
+    candidates: Sequence[Via], whole: BoardSnapshot, frame: UserFrame
+) -> list[Via]:
+    """The `candidates` that are free: no copper of their net but a zone
+    touches them, and some zone of their net reaches them, by `whole`'s read
+    of them. Each is logged at its position in `frame`."""
+    free = [
+        v for v in candidates if not whole.via_contacts[v.id] and whole.via_zones[v.id]
+    ]
+    for via in free:
+        logger.debug(f"Added free via {via.id} at {frame.point(via.position)}")
+    return free
 
 
 def _slices(

@@ -126,6 +126,7 @@ class SmoothValues:
     dry_run: bool = False
     plot: Path | None = None
     allow_via_in_pad: bool = False
+    add_free_vias: bool = False
     ground_nets: tuple[str, ...] = ()
 
 
@@ -151,6 +152,7 @@ def smooth_options(values: SmoothValues) -> SmoothOptions:
         dry_run=values.dry_run,
         plot=values.plot,
         allow_via_in_pad=values.allow_via_in_pad,
+        add_free_vias=values.add_free_vias,
         ground_nets=values.ground_nets,
         scope=values.scope,
         settings=replace(
@@ -238,6 +240,8 @@ class PanelFields:
     spacing: str = listed(DEFAULT_SCHEDULE)
     """Values separated by commas or spaces, coarsest first."""
     allow_via_in_pad: bool = False
+    add_free_vias: bool = True
+    """On in the panel, off on the command line (`SmoothValues`)."""
 
 
 @dataclass(frozen=True)
@@ -342,6 +346,7 @@ def read_panel(fields: PanelFields) -> SmoothValues | Invalid:
             Field.SPACING, lambda: _schedule(fields.spacing), DEFAULT_SCHEDULE
         ),
         allow_via_in_pad=fields.allow_via_in_pad,
+        add_free_vias=fields.add_free_vias,
         scope=ScopeOption.SELECTION_ELSE_BOARD,
     )
     return Invalid(messages) if messages else values
@@ -366,6 +371,15 @@ def _ending(termination: Termination) -> str:
 def counted(n: int, noun: str) -> str:
     """`n` and `noun`, plural unless `n` is one."""
     return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def scope_counts(scope: Scope) -> str:
+    """The tracks and vias `scope` read, and the free vias it added unless
+    none."""
+    added = (
+        f", {counted(scope.added_vias, 'free via')} added" if scope.added_vias else ""
+    )
+    return f"{counted(scope.tracks, 'track')}, {counted(scope.vias, 'via')}{added}"
 
 
 @dataclass(frozen=True)
@@ -410,7 +424,8 @@ def figures(report: RunReport) -> RunFigures:
 def summary(report: RunReport) -> str:
     """How a run ended, in one line: its ending,
     iterations and time, the chains and vias it changed, their summed
-    length change, the edge moves it rejected and its scope; "Nothing to
+    length change, the edge moves it rejected and its scope, with the free
+    vias it added (`scope_counts`); "Nothing to
     do" or, for a stop, "Stopped; nothing changed" when nothing changed."""
     if not report.changes:
         return (
@@ -426,8 +441,7 @@ def summary(report: RunReport) -> str:
         f"{counted(f.chains, 'chain')}, {counted(f.vias, 'via')} changed; "
         f"length {change:{'+' if change else ''}.2f} mm; "
         f"{counted(f.rejected, 'rejected edge move')}; "
-        f"{kind} of {counted(f.scope.tracks, 'track')}, "
-        f"{counted(f.scope.vias, 'via')}"
+        f"{kind} of {scope_counts(f.scope)}"
     )
 
 

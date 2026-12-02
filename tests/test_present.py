@@ -99,6 +99,17 @@ class TestSummary:
         assert text.endswith("; whole board of 1567 tracks, 210 vias")
 
     @pytest.mark.parametrize(
+        ("added", "ending"),
+        [(4, ", 2 vias, 4 free vias added"), (1, ", 2 vias, 1 free via added")],
+    )
+    def test_counts_the_free_vias_added(self, added: int, ending: str) -> None:
+        scope = Scope(ScopeKind.SELECTION, 5, 2, added_vias=added)
+
+        text = present.summary(report((chain(1.0, 0.5),), scope=scope))
+
+        assert text.endswith(f"selection of 5 tracks{ending}")
+
+    @pytest.mark.parametrize(
         ("termination", "ending"),
         [
             (Termination.CONVERGED, "Settled"),
@@ -263,13 +274,18 @@ class TestReadPanel:
     def test_the_defaults_give_the_command_lines_options_on_the_panels_scope(
         self,
     ) -> None:
+        # The panel adds free vias by default; the command line does not.
         from_cli = cli.smooth_options(cli.parse_args(["smooth"]))
 
         options = present.smooth_options(read())
 
         assert options == replace(
-            from_cli, scope=ScopeOption.SELECTION_ELSE_BOARD, override_names={}
+            from_cli,
+            scope=ScopeOption.SELECTION_ELSE_BOARD,
+            override_names={},
+            add_free_vias=True,
         )
+        assert not from_cli.add_free_vias
 
     def test_reads_every_field(self) -> None:
         fields = PanelFields(
@@ -282,6 +298,7 @@ class TestReadPanel:
             attraction_range="1.5",
             spacing="0.4 0.05",
             allow_via_in_pad=True,
+            add_free_vias=False,
         )
 
         values = present.read_panel(fields)
@@ -296,6 +313,7 @@ class TestReadPanel:
             attraction_range=1.5,
             spacing=(0.4, 0.05),
             allow_via_in_pad=True,
+            add_free_vias=False,
             scope=ScopeOption.SELECTION_ELSE_BOARD,
         )
 
