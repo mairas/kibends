@@ -5488,6 +5488,7 @@ NotFree = Literal[
     "pattern",
     "nested group",
     "diff pair",
+    "diff pair, tracks only",
 ]
 
 
@@ -5595,7 +5596,9 @@ class TestFreeVias:
     def test_a_via_that_is_not_free_or_may_not_move_is_not_added(
         self, connect: Connector, reports: list[pipeline.RunReport], change: NotFree
     ) -> None:
-        board = free_via_board()
+        # Without a selected via the run reads the board's nets to tell a
+        # diff pair.
+        board = free_via_board(signal_selected=change != "diff pair, tracks only")
         ground = ground_via(board)
         match change:
             case "track":
@@ -5616,7 +5619,7 @@ class TestFreeVias:
                 inner = kipy_group("Inner", [ground])
                 board.groups = [inner]
                 board.top_groups = [kipy_group("Outer", [inner])]
-            case "diff pair":
+            case "diff pair" | "diff pair, tracks only":
                 ground.net = kbt.Net(name="USB_P")
                 board.zones = [
                     kipy_copper_zone(
