@@ -110,7 +110,7 @@ function typecheck {
 }
 
 function check {
-  #@ Run lint, typecheck and every test, as CI does (before committing)
+  #@ Run lint, typecheck and every test, as CI does (once before pushing)
   #@ Category: Development
   lint
   typecheck
