@@ -14,7 +14,8 @@ cd kibends
 ```
 
 Run `./run sync` in every fresh checkout or worktree before testing. Run
-`./run check` before committing.
+`./run check` once before pushing; while iterating, run the tests a change
+touches.
 
 ## Commands
 
