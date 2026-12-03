@@ -264,7 +264,7 @@ class TestFind:
 
         assert sorted(found.layers) == ["B.Cu", "F.Cu"]
         assert [v.id for v in found.vias] == ["h.v1", "h.v2"]
-        assert found.moved_tracks == {"h.p0": "F.Cu"}
+        assert found.moved_tracks == ["h.p0"]
 
 
 class TestJudge:

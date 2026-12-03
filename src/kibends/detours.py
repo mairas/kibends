@@ -160,10 +160,10 @@ class Found:
         return sorted({layer for d in every for layer in (d.layer, d.to_layer)})
 
     @property
-    def moved_tracks(self) -> dict[str, str]:
-        """By id of each path track to judge, the layer it moves to, for
-        the read's `moved_zones`."""
-        return {p.id: d.to_layer for d in self.detours for p in d.path}
+    def moved_tracks(self) -> list[str]:
+        """The ids of each path track to judge, for the read's
+        `moved_zones`."""
+        return [p.id for d in self.detours for p in d.path]
 
 
 class Judged(NamedTuple):
@@ -417,8 +417,9 @@ def _reason(
         return Reason.LOCKED
     if in_diff_pair(detour.net, nets):
         return Reason.DIFF_PAIR
-    zones = [snapshot.moved_zones[p.id] for p in detour.path]
-    if any(snapshot.via_zones[v] for v in vias) or any(z.own for z in zones):
+    if any(snapshot.via_zones[v] for v in vias) or any(
+        snapshot.moved_zones[p.id] for p in detour.path
+    ):
         return Reason.ZONE
     return None
 

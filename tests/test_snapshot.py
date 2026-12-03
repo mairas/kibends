@@ -61,7 +61,6 @@ from kibends.snapshot import (
     GroundNets,
     GroundSource,
     LayerSnapshot,
-    MovedZones,
     PadKind,
     SelectionError,
     Via,
@@ -1791,10 +1790,10 @@ MOVED = kipy_track("t", "SIG", (2, 5), (8, 5), layer=BL.BL_B_Cu)
 """A B.Cu track that a run would move to F.Cu, 0.25 mm wide."""
 
 
-def moved_zones(*zones: kbt.Zone) -> Mapping[str, MovedZones]:
+def moved_zones(*zones: kbt.Zone) -> Mapping[str, bool]:
     fake = FakeBoard(tracks=[MOVED], zones=list(zones))
     return BoardSnapshot.read(
-        board(fake), ["F.Cu", "B.Cu"], moved_tracks={"t": "F.Cu"}
+        board(fake), ["F.Cu", "B.Cu"], moved_tracks=["t"]
     ).moved_zones
 
 
@@ -1802,10 +1801,10 @@ class TestMovedZones:
     @pytest.mark.parametrize(
         ("net", "layer", "found"),
         [
-            ("SIG", BL.BL_B_Cu, MovedZones(own=True, other=False)),
-            ("SIG", BL.BL_F_Cu, MovedZones(own=False, other=False)),
-            ("PWR", BL.BL_F_Cu, MovedZones(own=False, other=True)),
-            ("PWR", BL.BL_B_Cu, MovedZones(own=False, other=False)),
+            ("SIG", BL.BL_B_Cu, True),
+            ("SIG", BL.BL_F_Cu, False),
+            ("PWR", BL.BL_F_Cu, False),
+            ("PWR", BL.BL_B_Cu, False),
         ],
         ids=[
             "its net on its layer",
@@ -1815,7 +1814,7 @@ class TestMovedZones:
         ],
     )
     def test_a_zone_counts_by_net_and_layer(
-        self, net: str, layer: BL.ValueType, found: MovedZones
+        self, net: str, layer: BL.ValueType, found: bool
     ) -> None:
         zone = kipy_copper_zone("plane", net, PLANE, [layer])
 
@@ -1832,14 +1831,14 @@ class TestMovedZones:
     ) -> None:
         zone = kipy_copper_zone("plane", "SIG", kipy_rect(0, top, 10, 10), [BL.BL_B_Cu])
 
-        assert moved_zones(zone)["t"].own is found
+        assert moved_zones(zone)["t"] is found
 
     def test_a_region_another_zone_fills_first_does_not_count(self) -> None:
         own = kipy_copper_zone("plane", "SIG", PLANE, [BL.BL_B_Cu])
         first = kipy_copper_zone("first", "PWR", kipy_rect(1, 4, 9, 6), [BL.BL_B_Cu])
         first.proto.priority = 1
 
-        assert moved_zones(own, first)["t"].own is False
+        assert moved_zones(own, first)["t"] is False
 
     def test_only_the_tracks_asked_for_are_judged(self) -> None:
         fake = FakeBoard(tracks=[MOVED], zones=[plane("SIG", BL.BL_B_Cu)])
