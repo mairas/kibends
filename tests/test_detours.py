@@ -436,6 +436,26 @@ class TestJudge:
         assert {reason for _, reason in judged.left} == {Reason.OVERLAPPING}
         assert len(judged.left) == 3
 
+    def test_a_selected_hop_moves_beside_an_unselected_one_it_shares_a_via_with(
+        self,
+    ) -> None:
+        judged = judge(two_hops(), {"v0", "v1", "p0"})
+
+        assert moved(judged) == [("v0", "v1")]
+        assert [(pair(d), reason) for d, reason in judged.left] == [
+            (("v1", "v2"), Reason.PARTLY_SELECTED)
+        ]
+
+    def test_two_selected_hops_in_a_row_are_left_overlapping(self) -> None:
+        judged = judge(two_hops(), {"v0", "v1", "v2", "p0", "p1"})
+
+        assert moved(judged) == []
+        assert sorted((pair(d), reason.value) for d, reason in judged.left) == [
+            (("v0", "v1"), "overlapping"),
+            (("v1", "v2"), "overlapping"),
+            (("v2", "v3"), "partly selected"),
+        ]
+
 
 class TestClearance:
     def test_another_nets_track_where_the_path_lands_leaves_it(self) -> None:

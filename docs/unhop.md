@@ -73,8 +73,10 @@ of these reasons:
 
 A route that hops twice, F.Cu → B.Cu → F.Cu → B.Cu → F.Cu, holds three
 overlapping detours that share their vias. unhop leaves all three, with
-reason "overlapping", and a second run finds them again. Remove one hop by
-hand, or reroute, and run again for the other.
+reason "overlapping", and a second run finds them again. Select one of
+them whole, its two vias and its path, and run unhop on the selection: a
+selection run counts only the detours it selects whole, so the selected
+one moves and the others are left as partly selected.
 
 ## One pass
 

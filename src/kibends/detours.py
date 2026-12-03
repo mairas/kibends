@@ -18,7 +18,9 @@ layer A and is not the start's A track. A detour found from both of its
 vias is kept once. Detours that share a via, or where one's path is
 another's A track, as two hops in a row give, are all left
 ("overlapping"): moving them would delete a via twice or leave a path end
-on the wrong layer.
+on the wrong layer. A selection run counts only the detours it selects
+whole, so a selected detour moves beside an unselected one it shares a via
+with, which is left as partly selected.
 
 `judge` works on the board as read for the found detours' layers and vias
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`). It first drops what
@@ -259,7 +261,11 @@ def find(
             if start.layer in OUTER_COPPER and (d := walk(via, start, join)):
                 found.setdefault((*d.order, d.layer), d)
     detours = sorted(found.values(), key=lambda d: d.order)
-    over = _overlapping(detours)
+    over = _overlapping(
+        detours
+        if chosen is None
+        else [d for d in detours if {v.id for v in d.vias} | d.path_ids <= chosen]
+    )
     return Found(
         tuple(d for d in detours if d not in over),
         tuple(d for d in detours if d in over),
