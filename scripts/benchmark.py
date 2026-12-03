@@ -725,7 +725,8 @@ def crossed_grid(count: int, pitch: float, routes: int) -> ViasScenario:
                     zones=(zone,),
                     own_vias=(),
                 )
-                vias.append(replace(stitching, ground=bool(params.attraction)))
+                grounded = bool(params.attraction)
+                vias.append(replace(stitching, ground=grounded, spreads=grounded))
     return ViasScenario("crossed", tuple(chains), tuple(vias), params)
 
 

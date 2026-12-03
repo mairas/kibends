@@ -18,7 +18,9 @@ paired chain. Selected tracks that form no chain, stray zero-length
 tracks, stay on the board as unselected copper, and the chains are
 extracted again with them pinning. When a selected via may move and
 attraction is on, it finds the ground nets, logs them and classes every via
-by them, and hands the pairwise term the plated through-hole pads with a
+by them, spreads each moving via from the vias and pads of its net when its
+net is a ground net or has a copper zone (`vias.ViaInput.spreads`), and
+hands the pairwise term the plated through-hole pads with a
 net that take part: every pad of a ground net, and each other one its
 net's tracks or zones connect on at least MIN_CONNECTED_LAYERS layers
 (`_static_pads`). With attraction off nothing is classed, no pad is handed
@@ -389,6 +391,10 @@ class _Read:
     ground_nets: frozenset[str]
     """Empty when no selected via may move or vias are not paired, as they
     are then not looked for."""
+    spreading: frozenset[str]
+    """The nets whose moving vias spread (`vias.ViaInput.spreads`): the
+    ground nets and every net with a copper zone; empty with no ground
+    nets."""
     pad_connections: Mapping[str, frozenset[str]]
     """By pad id, the layers each plated through-hole pad connects on
     (`BoardSnapshot.pad_connections`); read only when the ground nets
@@ -646,6 +652,7 @@ def _read(
     snapshots = _slices(whole, replaced)
     grounded = bool(may) and paired
     ground = _ground_nets(whole, ground_nets) if grounded else frozenset[str]()
+    spreading = ground.union(whole.zone_layers) if ground else ground
     # A moving via's copper must not hold the chains it carries where they
     # leave it, and the chains through it end there. Only the last extraction
     # before the copper is final says what it leaves out.
@@ -710,6 +717,7 @@ def _read(
         movable,
         frame,
         ground,
+        spreading,
         whole.pad_connections,
         selection.arcs,
         read_scope,
@@ -906,7 +914,13 @@ def _build(read: _Read, options: SmoothOptions) -> _Built:
     # fields and gives the pairwise term its vias.
     static = _static_vias(read.snapshots, moving, read.ground_nets)
     via_inputs = _via_inputs(
-        read.movable, board, options, clearances, read.ground_nets, static
+        read.movable,
+        board,
+        options,
+        clearances,
+        read.ground_nets,
+        read.spreading,
+        static,
     )
     pads = _static_pads(read.snapshots, read.pad_connections, read.ground_nets)
     return _Built(whole, parts, pairs, layout, via_inputs, static, pads)
@@ -1179,13 +1193,15 @@ def _via_inputs(
     options: SmoothOptions,
     clearances: Clearances,
     ground: Collection[str],
+    spreading: Collection[str],
     static: Mapping[str, StaticVia],
 ) -> list[ViaInput]:
     """One optimizer input per movable via, its field over every layer of
     `board`, without the board's moving vias, which the optimizer adds
     where they are, and without the vias of `static`, by id, that it pairs
     with among the `ground` nets (`vias.pairs_with`), which are its
-    `static_vias`."""
+    `static_vias`; it spreads when its net is among the `spreading`
+    nets."""
     moving = board.moving
     layers = board.snapshots
     inputs: list[ViaInput] = []
@@ -1216,6 +1232,7 @@ def _via_inputs(
                     allow_via_in_pad=options.allow_via_in_pad,
                 ),
                 ground=grounded,
+                spreads=m.via.net in spreading,
                 static_vias=static_vias,
                 own_vias=own_net_vias(layers, m.via, moving=moving),
                 build_rules_copper=build_rules,

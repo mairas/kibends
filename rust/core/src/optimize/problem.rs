@@ -616,6 +616,7 @@ mod tests {
                 span: Span { low: 0, high: 2 },
             },
             ground,
+            spreads: ground,
             clearance: 0.2,
             zones: vec![],
         }

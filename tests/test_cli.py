@@ -4883,6 +4883,16 @@ def classes(vias: Sequence[ViaInput | StaticVia]) -> dict[str, bool]:
     return {v.via.id: v.ground for v in vias}
 
 
+def spreading(vias: Sequence[ViaInput]) -> dict[str, bool]:
+    return {v.via.id: v.spreads for v in vias}
+
+
+def plane_far_off(net: str) -> kbt.Zone:
+    """A copper zone of `net` on In1.Cu, out of reach of
+    `moving_via_board`'s via."""
+    return kipy_copper_zone("far", net, kipy_rect(20, 20, 24, 24), [BL.BL_In1_Cu])
+
+
 def pad_classes(pads: Sequence[StaticPad]) -> dict[Point2, bool]:
     return {p.position: p.ground for p in pads}
 
@@ -4990,7 +5000,37 @@ class TestViaClasses:
         run("--dry-run", "--ground-nets", "SIG", "RET")
 
         assert classes(optimized.vias) == {"v": True}
+        assert spreading(optimized.vias) == {"v": True}
         assert classes(optimized.static_vias) == {"g": False, "r": True}
+
+    @pytest.mark.parametrize(("zoned", "spreads"), [("SIG", True), ("PWR", False)])
+    def test_a_regular_via_spreads_when_its_net_has_a_zone(
+        self, connect: Connector, optimized: Optimized, zoned: str, spreads: bool
+    ) -> None:
+        # GND, with copper and no zone on two inner layers, is the ground
+        # net; a zone on one inner layer makes no ground net.
+        board = moving_via_board()
+        board.vias.append(kipy_via("g", "GND", 6, 6))
+        board.zones.append(plane_far_off(zoned))
+        board.enabled_layers = [BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_B_Cu]
+        connect.to(board)
+
+        run("--dry-run")
+
+        assert classes(optimized.vias) == {"v": False}
+        assert spreading(optimized.vias) == {"v": spreads}
+
+    def test_without_ground_nets_a_via_with_a_zone_does_not_spread(
+        self, connect: Connector, optimized: Optimized
+    ) -> None:
+        board = moving_via_board()
+        board.zones.append(plane_far_off("SIG"))
+        board.enabled_layers = [BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_B_Cu]
+        connect.to(board)
+
+        run("--dry-run")
+
+        assert spreading(optimized.vias) == {"v": False}
 
     def test_without_ground_nets_nothing_is_static_or_split(
         self, connect: Connector, optimized: Optimized
@@ -5017,7 +5057,7 @@ class TestViaClasses:
         assert ground_lines(log) == []
         assert optimized.static_vias == ()
         (given,) = optimized.vias
-        assert (given.ground, given.static_vias) == (False, None)
+        assert (given.ground, given.spreads, given.static_vias) == (False, False, None)
 
     def test_plated_through_hole_pads_with_a_net_are_static_with_their_class(
         self, connect: Connector, optimized: Optimized, pad_reads: list[bool]

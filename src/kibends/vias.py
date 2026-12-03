@@ -64,12 +64,13 @@ one, on any other net (`ViaInput.ground`, `StaticVia`). One rule,
 optimizer's pairwise term (`via_pairs`). A ground via and a regular one, or
 two ground vias of different ground nets, are a pair of two nets
 (`pairs_with`); the vias standing still that a moving via so pairs with
-are held apart from its field (`ViaInput.static_vias`). Ground vias of one
-net stay in its stops, which keep hole-to-hole, and the pairwise term also
-has them repel each other. A plated through-hole pad standing still is a
-ground pad or a regular one by the same rule (`StaticPad`); the pairwise
-term takes it for attraction and spread alone, and it stays in a moving
-via's field.
+are held apart from its field (`ViaInput.static_vias`). Vias of one net
+stay in its stops, which keep hole-to-hole, and when their net is a ground
+net or has a copper zone (`ViaInput.spreads`) the pairwise term also has
+them repel each other, so that a power plane's stitching vias spread as a
+ground plane's do. A plated through-hole pad standing still is a ground pad
+or a regular one by the same rule (`StaticPad`); the pairwise term takes it
+for attraction and spread alone, and it stays in a moving via's field.
 """
 
 import dataclasses
@@ -147,6 +148,9 @@ class ViaInput:
     pads."""
     ground: bool = False
     """Whether it is on a ground net."""
+    spreads: bool = False
+    """Whether the pairwise term spreads it from the vias and pads of its
+    net: its net is a ground net or has a copper zone."""
     static_vias: ObstacleField | None = None
     """The vias standing still that it pairs with (`pairs_with`), split out of
     `field` as `static_via_obstacles` gives them: they limit where it may
@@ -233,17 +237,20 @@ class PairKind(enum.IntEnum):
     GROUNDS = 1
     """Ground vias of two ground nets: the full obstacle term."""
     SPREAD = 2
-    """Ground vias of one ground net: the repulsion alone, beyond their
-    rings and clearance."""
+    """Vias of one net that spreads (`ViaInput.spreads`): the repulsion
+    alone, beyond their rings and clearance."""
 
 
 def pair_kind(
-    via: Via, ground: bool, other: Via, other_ground: bool
+    via: Via, ground: bool, spreads: bool, other: Via, other_ground: bool
 ) -> PairKind | None:
     """How `via` and `other`, each a ground via or not, interact in the
-    pairwise term; None if they do not
+    pairwise term, with `spreads` telling whether `via`'s net spreads
+    (`ViaInput.spreads`); None if they do not
     (`kibends_core::vias::pairs::pair_kind`)."""
-    kind = _core.pair_kind(core_via(via), ground, core_via(other), other_ground)
+    kind = _core.pair_kind(
+        core_via(via), ground, spreads, core_via(other), other_ground
+    )
     return None if kind is None else PairKind(kind)
 
 
@@ -251,7 +258,8 @@ def pairs_with(via: Via, ground: bool, other: StaticVia) -> bool:
     """Whether `via`, a ground via or not, pairs with `other`, standing
     still, as two vias of other nets (`pair_kind`): the pairwise term then
     gives their whole obstacle term, so `other` leaves `via`'s field."""
-    kind = pair_kind(via, ground, other.via, other.ground)
+    # Vias of one net never pair so, whether their net spreads or not.
+    kind = pair_kind(via, ground, False, other.via, other.ground)
     return kind is not None and kind is not PairKind.SPREAD
 
 

@@ -4,7 +4,11 @@
 //! range.
 //!
 //! A ground via is on one of the run's ground nets, a regular one on any
-//! other net. Two vias interact here as `pair_kind` says, only where their
+//! other net. A moving via spreads from the vias and pads of its own net
+//! when its net is a ground net or has a copper zone (`PairVia::spreads`),
+//! so that the stitching vias of a power plane spread as a ground plane's
+//! do; toward other nets such a via stays a regular one. Two vias
+//! interact here as `pair_kind` says, only where their
 //! layer spans overlap, and each pair is counted from the side of each
 //! moving via in it, weighted by that via's diameter, as the optimizer's
 //! other via terms are; a via or pad standing still has no side of its
@@ -16,7 +20,7 @@
 //!   plus the attraction (`Attraction`), continued linearly below that
 //!   distance. Together they give each pair a neutral distance.
 //! - Ground vias of two ground nets: the full obstacle term alone.
-//! - Ground vias of one ground net: the repulsion alone
+//! - Vias of one net that spreads: the repulsion alone
 //!   (`Integrand::repulsion`), beyond their rings and the netclass
 //!   clearance, so that stitching vias drawn toward a signal via spread
 //!   around it. It has no clearance hinge: their only limit stays
@@ -33,10 +37,11 @@
 //!   moving via's static field, which keeps clearance from its copper, so
 //!   a via drawn to a pad settles where the field's repulsion balances the
 //!   pull, or against its clearance hinge.
-//! - A ground via and a pad of its ground net: the repulsion alone, beyond
+//! - A via that spreads and a pad of its net: the repulsion alone, beyond
 //!   the via's ring and the larger netclass clearance, as two vias of one
-//!   ground net spread, with the barrel in place of the pad's ring.
-//! - Anything else, two ground nets or two regular ones: nothing.
+//!   net spread, with the barrel in place of the pad's ring.
+//! - Anything else, two ground nets, two regular ones of two nets, or one
+//!   net that does not spread: nothing.
 //!
 //! Summed over pairs rather than taken for the nearest only: against
 //! summed attraction, nearest-only repulsion has no neutral distance once
@@ -81,19 +86,26 @@ pub enum PairKind {
     Return = 0,
     /// Ground vias of two ground nets: the full obstacle term.
     Grounds = 1,
-    /// Ground vias of one ground net: the repulsion alone, beyond their
+    /// Vias of one net that spreads: the repulsion alone, beyond their
     /// rings and clearance.
     Spread = 2,
 }
 
 /// How `via` and `other`, each a ground via or not, interact in the
-/// pairwise term; None if they do not.
-pub fn pair_kind(via: &Via, ground: bool, other: &Via, other_ground: bool) -> Option<PairKind> {
+/// pairwise term, with `spreads` telling whether `via`'s net spreads
+/// (`PairVia::spreads`); None if they do not.
+pub fn pair_kind(
+    via: &Via,
+    ground: bool,
+    spreads: bool,
+    other: &Via,
+    other_ground: bool,
+) -> Option<PairKind> {
     if !via.shares_layer(other) {
         return None;
     }
     if via.net == other.net {
-        return ground.then_some(PairKind::Spread);
+        return spreads.then_some(PairKind::Spread);
     }
     match (ground, other_ground) {
         (true, true) => Some(PairKind::Grounds),
@@ -102,12 +114,17 @@ pub fn pair_kind(via: &Via, ground: bool, other: &Via, other_ground: bool) -> Op
     }
 }
 
-/// A via of the pairwise term: whether it is a ground via, its netclass
-/// clearance, and for a moving via the zones it stays inside.
+/// A via of the pairwise term: whether it is a ground via, whether it
+/// spreads, its netclass clearance, and for a moving via the zones it
+/// stays inside.
 #[derive(Clone, Debug)]
 pub struct PairVia {
     pub via: Via,
     pub ground: bool,
+    /// Whether it spreads from the vias and pads of its net: its net is a
+    /// ground net or has a copper zone. Read for a moving via only, as two
+    /// vias of one net answer alike.
+    pub spreads: bool,
     pub clearance: f64,
     pub zones: Vec<Zone>,
 }
@@ -129,8 +146,8 @@ pub struct PairPad {
 pub enum PadKind {
     /// A ground side and a regular one: the attraction alone.
     Attract,
-    /// A ground via and a pad of its net: the repulsion alone, beyond the
-    /// via's ring and the larger netclass clearance.
+    /// A via that spreads and a pad of its net: the repulsion alone,
+    /// beyond the via's ring and the larger netclass clearance.
     Spread,
 }
 
@@ -138,7 +155,7 @@ pub enum PadKind {
 /// they do not.
 pub fn pad_kind(given: &PairVia, pad: &PairPad) -> Option<PadKind> {
     if given.via.net == pad.net {
-        return given.ground.then_some(PadKind::Spread);
+        return given.spreads.then_some(PadKind::Spread);
     }
     (given.ground != pad.ground).then_some(PadKind::Attract)
 }
@@ -160,14 +177,14 @@ fn barrel_limit(via: &Via, holes: HoleRules) -> f64 {
 struct Pair {
     first: usize,
     second: usize,
-    /// The distance their centres keep, or for vias of one ground net the
-    /// distance beyond which they repel.
+    /// The distance their centres keep, or for vias of one net that
+    /// spreads the distance beyond which they repel.
     apart: f64,
     kind: PairKind,
 }
 
-/// The centre distance beyond which `given` and `other`, ground vias of
-/// one net, repel each other: their rings and the larger of their
+/// The centre distance beyond which `given` and `other`, vias of one net
+/// that spreads, repel each other: their rings and the larger of their
 /// clearances.
 fn spread(given: &PairVia, other: &PairVia) -> f64 {
     let rings = (given.via.diameter + other.via.diameter) / 2.0;
@@ -284,8 +301,13 @@ impl ViaPairs {
         let mut pairs = Vec::new();
         for (k, given) in vias.iter().enumerate() {
             for (u, other) in vias.iter().enumerate() {
-                let Some(kind) = pair_kind(&given.via, given.ground, &other.via, other.ground)
-                else {
+                let Some(kind) = pair_kind(
+                    &given.via,
+                    given.ground,
+                    given.spreads,
+                    &other.via,
+                    other.ground,
+                ) else {
                     continue;
                 };
                 if u == k {
@@ -330,7 +352,7 @@ impl ViaPairs {
             .map(|v| {
                 statics
                     .iter()
-                    .map(|s| pair_kind(&v.via, v.ground, &s.via, s.ground))
+                    .map(|s| pair_kind(&v.via, v.ground, v.spreads, &s.via, s.ground))
                     .collect()
             })
             .collect();
@@ -595,8 +617,17 @@ mod tests {
                 span: Span { low: 0, high: 2 },
             },
             ground,
+            spreads: ground,
             clearance: 0.2,
             zones: Vec::new(),
+        }
+    }
+
+    /// A via of `net`, which is no ground net but has a zone, at (x, 0).
+    fn zoned(id: &str, net: &str, x: f64) -> PairVia {
+        PairVia {
+            spreads: true,
+            ..via(id, net, false, x)
         }
     }
 
@@ -616,24 +647,67 @@ mod tests {
         let s = via("s", "SIG", false, 1.0);
         let t = via("t", "SIG2", false, 1.0);
         assert_eq!(
-            pair_kind(&g.via, true, &h.via, true),
+            pair_kind(&g.via, true, true, &h.via, true),
             Some(PairKind::Spread)
         );
-        assert_eq!(pair_kind(&s.via, false, &s.via, false), None);
+        assert_eq!(pair_kind(&s.via, false, false, &s.via, false), None);
         assert_eq!(
-            pair_kind(&g.via, true, &p.via, true),
+            pair_kind(&g.via, true, true, &p.via, true),
             Some(PairKind::Grounds)
         );
         assert_eq!(
-            pair_kind(&g.via, true, &s.via, false),
+            pair_kind(&g.via, true, true, &s.via, false),
             Some(PairKind::Return)
         );
-        assert_eq!(pair_kind(&s.via, false, &t.via, false), None);
+        assert_eq!(pair_kind(&s.via, false, false, &t.via, false), None);
         let far = Via {
             span: Span { low: 3, high: 4 },
             ..t.via.clone()
         };
-        assert_eq!(pair_kind(&g.via, true, &far, false), None);
+        assert_eq!(pair_kind(&g.via, true, true, &far, false), None);
+    }
+
+    #[test]
+    fn a_via_that_spreads_pairs_with_its_net_alone_beyond_ground() {
+        let w = zoned("w", "PWR", 0.0);
+        let x = zoned("x", "PWR", 1.0);
+        let g = via("g", "GND", true, 1.0);
+        let s = via("s", "SIG", false, 1.0);
+        assert_eq!(
+            pair_kind(&w.via, false, true, &x.via, false),
+            Some(PairKind::Spread)
+        );
+        assert_eq!(pair_kind(&w.via, false, false, &x.via, false), None);
+        // Toward other nets it stays a regular via.
+        assert_eq!(
+            pair_kind(&w.via, false, true, &g.via, true),
+            Some(PairKind::Return)
+        );
+        assert_eq!(pair_kind(&w.via, false, true, &s.via, false), None);
+    }
+
+    /// The pairwise term of `vias`, moving, at their positions: its value
+    /// and gradient, or None without a pair.
+    fn moving(vias: Vec<PairVia>) -> Option<(f64, Vec<V2>)> {
+        let at: Vec<V2> = vias.iter().map(|v| v.via.position).collect();
+        let apart = vec![HashMap::new(); vias.len()];
+        let pairs = ViaPairs::new(vias, &apart, Vec::new(), Vec::new(), &attracting(), HOLES);
+        (!pairs.is_empty()).then(|| pairs.energy(&at))
+    }
+
+    #[test]
+    fn vias_of_a_net_that_spreads_push_apart_as_ground_vias_do() {
+        let (value, gradient) =
+            moving(vec![zoned("w", "PWR", 0.0), zoned("x", "PWR", 0.9)]).unwrap();
+        assert!(value > 0.0);
+        assert!(gradient[0].x > 0.0 && gradient[1].x < 0.0, "{gradient:?}");
+        let grounds = moving(vec![via("g", "GND", true, 0.0), via("h", "GND", true, 0.9)]);
+        assert_eq!(Some((value, gradient)), grounds);
+        let regular = moving(vec![
+            via("w", "PWR", false, 0.0),
+            via("x", "PWR", false, 0.9),
+        ]);
+        assert_eq!(regular, None);
     }
 
     fn pulled(at: f64) -> V2 {
@@ -759,6 +833,30 @@ mod tests {
         // The barrel distance less the via's ring radius and the clearance.
         let (want, _) = Integrand::repulsion(&params()).at(1.0 - 0.3 - 0.2);
         assert!((value - 0.6 * want).abs() < 1e-12, "{value} {want}");
+    }
+
+    #[test]
+    fn a_pad_of_its_net_pushes_a_via_that_spreads_away_as_a_ground_via() {
+        let p = pad("PWR", false, 1.0 + DRILL / 2.0, DRILL);
+        let (value, gradient) = with_pads(zoned("w", "PWR", 0.0), vec![p], &attracting(), 0.0);
+        assert!(value > 0.0);
+        assert!(gradient.x > 0.0, "{gradient:?}");
+        let g = pad("GND", true, 1.0 + DRILL / 2.0, DRILL);
+        let grounded = with_pads(via("g", "GND", true, 0.0), vec![g], &attracting(), 0.0);
+        assert_eq!((value, gradient), grounded);
+        let p = pad("PWR", false, 1.0 + DRILL / 2.0, DRILL);
+        let regular = with_pads(via("w", "PWR", false, 0.0), vec![p], &attracting(), 0.0);
+        assert_eq!(regular, (0.0, V2::default()));
+    }
+
+    #[test]
+    fn a_via_that_spreads_is_regular_toward_pads_of_other_nets() {
+        let w = zoned("w", "PWR", 0.0);
+        assert_eq!(
+            pad_kind(&w, &pad("GND", true, 1.0, DRILL)),
+            Some(PadKind::Attract)
+        );
+        assert_eq!(pad_kind(&w, &pad("SIG", false, 1.0, DRILL)), None);
     }
 
     #[test]

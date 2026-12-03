@@ -1603,8 +1603,15 @@ def grounded(via_id: str, at: tuple[float, float], net: str = "GND") -> ViaInput
         FreeSpace(),
         scenarios.PAIR_CLEARANCE,
         ground=True,
+        spreads=True,
         own_vias=(),
     )
+
+
+def power_stitching(via_id: str, at: tuple[float, float]) -> ViaInput:
+    """A stitching via of PWR, no ground net but one with a zone, which
+    spreads, in free space."""
+    return replace(grounded(via_id, at, "PWR"), ground=False)
 
 
 def static_ground(via_id: str, at: tuple[float, float], net: str = "GND") -> StaticVia:
@@ -2383,7 +2390,7 @@ def reference_pair_energy(
             delta = positions[k] - at
             r = float(np.linalg.norm(delta))
             if other.via.net == given.via.net:
-                if not given.ground:
+                if not given.spreads:
                     continue
                 rings = (given.via.diameter + other.via.diameter) / 2
                 kept = rings + max(given.clearance, other.clearance)
@@ -2466,7 +2473,10 @@ def far_spread() -> ViasScenario:
 def grounded_grid() -> ViasScenario:
     """`stitched_grid` with its G vias on a ground net and attraction."""
     scenario = stitched_grid()
-    vias = tuple(replace(v, ground=v.via.net == "G") for v in scenario.vias)
+    vias = tuple(
+        replace(v, ground=v.via.net == "G", spreads=v.via.net == "G")
+        for v in scenario.vias
+    )
     return replace(scenario, vias=vias, params=RETURN_PARAMS)
 
 
@@ -2561,10 +2571,13 @@ BELOW = box(-5.0, -8.0, 5.0, 2.6)
 
 def stitching(via_id: str, net: str, at: tuple[float, float]) -> ViaInput:
     """A stitching via in free space, inside a zone of its net, on a ground
-    net if `net` is GND."""
+    net, which spreads, if `net` is GND."""
     region = ABOVE if net == "GND" else BELOW
     zone = ViaZone(net, {layer: region for layer in ("F.Cu", "B.Cu")}, 0.2, 0.0)
-    return replace(grounded(via_id, at, net), ground=net == "GND", zones=(zone,))
+    ground = net == "GND"
+    return replace(
+        grounded(via_id, at, net), ground=ground, spreads=ground, zones=(zone,)
+    )
 
 
 def static_of(given: ViaInput) -> StaticVia:
@@ -2708,7 +2721,7 @@ class TestReturnVia:
             scenario.chains,
             RETURN_PARAMS,
             COARSE,
-            [replace(given, ground=True)],
+            [replace(given, ground=True, spreads=True)],
             static_vias=[beyond],
             pair_gaps={},
         )
@@ -2753,6 +2766,14 @@ class TestGroundVias:
         low, high = (0.0, 2.0), (0.0, 2.0 + HOLES_APART + 0.05)
 
         result = ground_run([stitching("a", "GND", low), stitching("b", "GND", high)])
+
+        a, b = (v.position for v in result.vias)
+        assert math.dist(a, b) > GROUND_RINGS
+
+    def test_two_of_a_net_with_a_zone_move_apart_as_ground_vias_do(self) -> None:
+        low, high = (0.0, 2.0), (0.0, 2.0 + HOLES_APART + 0.05)
+
+        result = ground_run([power_stitching("a", low), power_stitching("b", high)])
 
         a, b = (v.position for v in result.vias)
         assert math.dist(a, b) > GROUND_RINGS
@@ -2835,7 +2856,7 @@ class TestGroundVias:
             scenarios.route(net, scenarios.DETOUR_VIA),
             replace(RETURN_PARAMS, repulsion=0.0),
             COARSE,
-            [replace(scenarios.joining(via, 0), ground=True)],
+            [replace(scenarios.joining(via, 0), ground=True, spreads=True)],
             static_vias=[under],
             pair_gaps={},
         )
@@ -2939,6 +2960,16 @@ class TestStaticPads:
         (via,) = result.vias
         assert math.dist(via.position, pad.position) > math.dist(start, pad.position)
 
+    def test_a_pad_of_its_net_pushes_a_via_with_a_zone_away(self) -> None:
+        pad = pth("p", "PWR", (0.0, 2.0))
+        apart = PTH_DRILL / 2 + scenarios.VIA_DIAMETER / 2 + scenarios.PAIR_CLEARANCE
+        start = (0.0, 2.0 + apart + 0.1)
+
+        result = ground_run([power_stitching("w", start)], pads=[standing(pad, False)])
+
+        (via,) = result.vias
+        assert math.dist(via.position, pad.position) > math.dist(start, pad.position)
+
 
 STITCHING_PITCH = 1.27
 STITCHING_COUNT = 3
@@ -2980,6 +3011,7 @@ def crossed_stitching() -> tuple[list[ChainInput], list[ViaInput]]:
                         scenarios.PAIR_CLEARANCE,
                         zones=(zone,),
                         ground=True,
+                        spreads=True,
                         own_vias=(),
                     )
                 )
