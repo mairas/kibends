@@ -1,6 +1,5 @@
-import math
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from itertools import pairwise
 from typing import cast
 
@@ -9,6 +8,8 @@ import kipy.board_types as kbt
 import pytest
 from conftest import (
     FakeBoard,
+    Hop,
+    hop,
     kipy_arc,
     kipy_copper_zone,
     kipy_pad,
@@ -21,7 +22,6 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
 from kibends import detours
-from kibends.chain import Point2
 from kibends.detours import Detour, Found, Judged, Reason
 from kibends.obstacles import EDGE_CLEARANCE, HOLE_CLEARANCE, HOLE_TO_HOLE
 from kibends.rules import Clearances
@@ -37,55 +37,7 @@ FOUR_LAYERS = [F, IN1, IN2, B]
 WIDTH = 0.25
 CLEARANCE = 0.2
 """FakeBoard's Default netclass clearance, mm."""
-JOIN = 5.0
-"""How far each A track runs from its via, mm."""
 CLEARANCES = Clearances(EDGE_CLEARANCE, HOLE_CLEARANCE, HOLE_TO_HOLE)
-
-
-@dataclass
-class Hop:
-    """A net that leaves layer `to` at via `.v1`, runs on `layer` through
-    the path tracks `.p0`, `.p1`, ... and comes back to `to` at via `.v2`,
-    each via joined by an A track `.a1` or `.a2` that runs on straight
-    ahead."""
-
-    tracks: list[kbt.Track | kbt.ArcTrack] = field(
-        default_factory=list[kbt.Track | kbt.ArcTrack]
-    )
-    vias: list[kbt.Via] = field(default_factory=list[kbt.Via])
-
-
-def hop(
-    name: str,
-    points: Sequence[Point2],
-    net: str = "SIG",
-    *,
-    layer: BL.ValueType = B,
-    to: BL.ValueType = F,
-    widths: Sequence[float] = (WIDTH,),
-    join_width: float = WIDTH,
-    diameter: float = 0.6,
-) -> Hop:
-    """A hop on `points`, the first and the last the vias' centres."""
-
-    def ahead(a: Point2, b: Point2) -> Point2:
-        d = math.dist(a, b)
-        return (b[0] + (b[0] - a[0]) / d * JOIN, b[1] + (b[1] - a[1]) / d * JOIN)
-
-    first, last = points[0], points[-1]
-    path: list[kbt.Track | kbt.ArcTrack] = [
-        kipy_track(f"{name}.p{k}", net, a, b, widths[k % len(widths)], layer)
-        for k, (a, b) in enumerate(pairwise(points))
-    ]
-    joins: list[kbt.Track | kbt.ArcTrack] = [
-        kipy_track(f"{name}.a1", net, ahead(points[1], first), first, join_width, to),
-        kipy_track(f"{name}.a2", net, last, ahead(points[-2], last), join_width, to),
-    ]
-    vias = [
-        kipy_via(f"{name}.v1", net, *first, diameter),
-        kipy_via(f"{name}.v2", net, *last, diameter),
-    ]
-    return Hop([*joins, *path], vias)
 
 
 def straight(name: str = "h", y: float = 5.0, net: str = "SIG") -> Hop:

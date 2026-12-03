@@ -16,6 +16,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import NamedTuple, cast
 
 import kipy.board
@@ -64,6 +65,7 @@ from kibends.chain import (
     NO_CUTS,
     Chain,
     Cuts,
+    Point2,
     SameNetCopper,
     Segment,
     split_chains,
@@ -1290,6 +1292,59 @@ def return_via_board(ground: tuple[float, float], *, stitching: bool) -> CommitB
         zones=[plane] if stitching else [],
         enabled_layers=[BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In2_Cu, BL.BL_B_Cu],
     )
+
+
+HOP_WIDTH = 0.25
+"""A `hop`'s track width by default, mm."""
+HOP_JOIN = 5.0
+"""How far each of a `hop`'s A tracks runs from its via, mm."""
+
+
+@dataclass
+class Hop:
+    """A net that leaves layer `to` at via `.v1`, runs on `layer` through
+    the path tracks `.p0`, `.p1`, ... and comes back to `to` at via `.v2`,
+    each via joined by an A track `.a1` or `.a2` that runs on straight
+    ahead."""
+
+    tracks: list[kbt.Track | kbt.ArcTrack] = field(
+        default_factory=list[kbt.Track | kbt.ArcTrack]
+    )
+    vias: list[kbt.Via] = field(default_factory=list[kbt.Via])
+
+
+def hop(
+    name: str,
+    points: Sequence[Point2],
+    net: str = "SIG",
+    *,
+    layer: BL.ValueType = BL.BL_B_Cu,
+    to: BL.ValueType = BL.BL_F_Cu,
+    widths: Sequence[float] = (HOP_WIDTH,),
+    join_width: float = HOP_WIDTH,
+    diameter: float = 0.6,
+) -> Hop:
+    """A hop on `points`, the first and the last the vias' centres."""
+
+    def ahead(a: Point2, b: Point2) -> Point2:
+        d = math.dist(a, b)
+        step = HOP_JOIN / d
+        return b[0] + (b[0] - a[0]) * step, b[1] + (b[1] - a[1]) * step
+
+    first, last = points[0], points[-1]
+    path: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"{name}.p{k}", net, a, b, widths[k % len(widths)], layer)
+        for k, (a, b) in enumerate(pairwise(points))
+    ]
+    joins: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"{name}.a1", net, ahead(points[1], first), first, join_width, to),
+        kipy_track(f"{name}.a2", net, last, ahead(points[-2], last), join_width, to),
+    ]
+    vias = [
+        kipy_via(f"{name}.v1", net, *first, diameter),
+        kipy_via(f"{name}.v2", net, *last, diameter),
+    ]
+    return Hop([*joins, *path], vias)
 
 
 NEUTRAL_TOLERANCE = 1e-12
