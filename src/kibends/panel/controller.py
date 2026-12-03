@@ -102,12 +102,12 @@ ADVANCED = frozenset(
 )
 """The fields behind the Advanced disclosure."""
 
-IDLE_HINT = "Select tracks in KiCad, or nothing for the whole board, then Run."
+IDLE_HINT = "Select tracks in KiCad, or nothing for the whole board, then Smooth."
 STOP_HINT = "Stop (Esc) ends optimizing and commits the best result so far."
 TOO_LATE_HINT = "Too late to stop: the result is being simplified and committed."
 STOPPING_HINT = "Will commit the best result so far."
 COMMITTING_HINT = "Committing as one undo step…"
-RUN_TIP = "Run on the scope shown at the top (Return)"
+RUN_TIP = "Smooth the scope shown at the top"
 STOP = "Stop"
 STOPPING = "Stopping…"
 

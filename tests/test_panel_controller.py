@@ -268,7 +268,7 @@ class TestOpening:
         assert c.scope_line == WHOLE_BOARD
         assert c.progress_line == Line("", "Ready")
         assert c.run_enabled and not c.stop_enabled
-        assert c.run_tip == "Run on the scope shown at the top (Return)"
+        assert c.run_tip == "Smooth the scope shown at the top"
         assert c.report == IDLE_HINT
         assert c.graph.points == () and c.graph.placeholder == NO_RUN_YET
         assert c.editable
