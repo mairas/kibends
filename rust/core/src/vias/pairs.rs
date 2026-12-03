@@ -710,6 +710,34 @@ mod tests {
         assert_eq!(regular, None);
     }
 
+    /// The pairwise term of `given`, moving at its position, beside
+    /// `still`, standing still: its value and gradient, or None without a
+    /// pair.
+    fn beside_still(given: PairVia, still: PairVia) -> Option<(f64, Vec<V2>)> {
+        let at = [given.via.position];
+        let pairs = ViaPairs::new(
+            vec![given],
+            &[HashMap::new()],
+            vec![still],
+            Vec::new(),
+            &attracting(),
+            HOLES,
+        );
+        (!pairs.is_empty()).then(|| pairs.energy(&at))
+    }
+
+    #[test]
+    fn a_still_via_of_its_net_pushes_a_via_that_spreads_as_a_ground_via() {
+        let (value, gradient) =
+            beside_still(zoned("w", "PWR", 0.0), via("x", "PWR", false, 0.9)).unwrap();
+        assert!(value > 0.0);
+        assert!(gradient[0].x > 0.0, "{gradient:?}");
+        let grounds = beside_still(via("g", "GND", true, 0.0), via("h", "GND", true, 0.9));
+        assert_eq!(Some((value, gradient)), grounds);
+        let regular = beside_still(via("w", "PWR", false, 0.0), via("x", "PWR", false, 0.9));
+        assert_eq!(regular, None);
+    }
+
     fn pulled(at: f64) -> V2 {
         let ground = via("g", "GND", true, 0.0);
         let signal = via("s", "SIG", false, at);
