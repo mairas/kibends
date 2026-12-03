@@ -1055,6 +1055,17 @@ class TestBoardSnapshot:
         assert {n for kind, n in fake.reads.items() if kind != by_layer} == {1}
         assert fake.client.renders == len(fake.texts)
 
+    def test_tracks_given_are_not_fetched_again(self) -> None:
+        fake = two_layer_board()
+        given = fake.get_tracks()
+
+        snap = BoardSnapshot.read(board(fake), self.LAYERS, board_tracks=given)
+
+        assert fake.reads["get_tracks"] == 1
+        assert plain(snap.slice("F.Cu", self.REPLACED)) == plain(
+            layer_snapshot(fake, "F.Cu", self.REPLACED)
+        )
+
     def test_layer_without_copper_gives_an_empty_slice(self) -> None:
         fake = FakeBoard(
             tracks=[kipy_track("t", "SIG", (0, 0), (1, 0))],

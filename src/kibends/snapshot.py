@@ -542,6 +542,7 @@ class BoardSnapshot:
         selected_vias: Sequence[Via] = (),
         *,
         board_vias: Sequence[Via] | None = None,
+        board_tracks: Sequence[kbt.Track | kbt.ArcTrack] | None = None,
         carried: Mapping[str, Sequence[Disc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
@@ -554,8 +555,9 @@ class BoardSnapshot:
         plated through-hole pad connects, from what the read already holds,
         without a further request. Pads are judged on the layers read only,
         so a caller judging them on every layer asks for every copper
-        layer. `board_vias` are every via of the board (`read_vias`), when
-        the caller has read them already. `moved_tracks` gives, by track
+        layer. `board_vias` are every via of the board (`read_vias`), and
+        `board_tracks` every track and arc (`get_tracks`), when the caller
+        has read them already. `moved_tracks` gives, by track
         id, the copper layer a run would move each track to, for
         `moved_zones`."""
         enabled = set(board.get_enabled_layers()) if every_copper_layer else None
@@ -563,7 +565,7 @@ class BoardSnapshot:
             {*layers, *(canonical_name(L) for L in enabled or () if is_copper_layer(L))}
         )
         footprints = board.get_footprints()
-        all_tracks = board.get_tracks()
+        all_tracks = board.get_tracks() if board_tracks is None else board_tracks
         kipy_pads = board.get_pads()
         vias = read_vias(board) if board_vias is None else tuple(board_vias)
         shapes = [
