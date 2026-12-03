@@ -252,11 +252,12 @@ class TestFind:
             (("v2", "v3"), "B.Cu"),
         ]
 
-    def test_a_selection_run_starts_only_from_selected_vias(self) -> None:
+    def test_a_selection_run_starts_from_selected_vias_and_tracks(self) -> None:
         fake = board_of(straight())
 
-        assert find(fake, {"h.p0"}).detours == ()
+        assert find(fake, {"other"}).detours == ()
         assert [pair(d) for d in find(fake, {"h.v2"}).detours] == [HOP]
+        assert [pair(d) for d in find(fake, {"h.p0"}).detours] == [HOP]
 
     def test_the_read_covers_both_layers_the_vias_and_the_path(self) -> None:
         found = find(board_of(straight()))
@@ -408,8 +409,8 @@ class TestJudge:
 
     @pytest.mark.parametrize(
         "selected",
-        [{"h.v1", "h.p0", "h.p1"}, {"h.v1", "h.v2", "h.p0"}],
-        ids=["one via", "part of the path"],
+        [{"h.v1", "h.p0", "h.p1"}, {"h.v1", "h.v2", "h.p0"}, {"h.p0", "h.p1"}],
+        ids=["one via", "part of the path", "the path without its vias"],
     )
     def test_a_partly_selected_detour_is_left(self, selected: set[str]) -> None:
         bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])

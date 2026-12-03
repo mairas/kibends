@@ -11,13 +11,14 @@ end to end at the former via centres.
 integer nanometres, so that ends match exactly; it does not go through
 `chain.split_chains`, which cuts at vias and splits at width changes. A
 via qualifies by its topology alone (`find`'s `hop_tracks`); the walk
-starts from qualifying vias only, from selected ones in a selection run,
-and goes along each of their tracks on an outer layer to a qualifying via
-whose other track is on the start's layer A and is not the start's A
-track. A detour found from both of its vias is kept once. Detours that
-share a via, or where one's path is another's A track, as two hops in a
-row give, are all left ("overlapping"): moving them would delete a via
-twice or leave a path end on the wrong layer.
+starts from qualifying vias only, in a selection run from those that
+are selected or whose tracks are, and goes along each of their tracks on
+an outer layer to a qualifying via whose other track is on the start's
+layer A and is not the start's A track. A detour found from both of its
+vias is kept once. Detours that share a via, or where one's path is
+another's A track, as two hops in a row give, are all left
+("overlapping"): moving them would delete a via twice or leave a path end
+on the wrong layer.
 
 `judge` works on the board as read for the found detours' layers and vias
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`). It first drops what
@@ -182,8 +183,8 @@ def find(
     selected: Collection[str] | None = None,
 ) -> Found:
     """The detours among the board's straight `tracks`, `arcs` and `vias`,
-    walked from the vias among the ids `selected`, or from every via for
-    None."""
+    walked from the vias among the ids `selected` or with a track among
+    them, or from every via for None."""
     ends: dict[tuple[str, NmPoint], list[Piece]] = defaultdict(list)
     for p in (*tracks, *arcs):
         ends[p.net, p.start].append(p)
@@ -245,10 +246,16 @@ def find(
     chosen = None if selected is None else frozenset(selected)
     found: dict[tuple[str, str, str], Detour] = {}
     for via in vias:
-        if chosen is not None and via.id not in chosen:
-            continue
         pair = hop_tracks(via)
         if pair is None:
+            continue
+        # A path selected without its vias is found too, so it is left as
+        # partly selected rather than not found.
+        if (
+            chosen is not None
+            and via.id not in chosen
+            and not any(p.id in chosen for p in pair)
+        ):
             continue
         for start, join in (pair, (pair[1], pair[0])):
             if start.layer in OUTER_COPPER and (d := walk(via, start, join)):
