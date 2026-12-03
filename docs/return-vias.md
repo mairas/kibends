@@ -76,6 +76,7 @@ each other like other copper.
 ## Turning it off
 
 Attraction 0 turns off both the pull and the push between vias, and the
-pads' pull and push with them. So does a board with no ground nets. Ground nets are then not looked
-for, and the Ground nets field (`--ground-nets`) and Add free vias
-(`--add-free-vias`) are ignored.
+pads' pull and push with them. Ground nets are then not looked for, and
+the Ground nets field (`--ground-nets`) and Add free vias
+(`--add-free-vias`) are ignored. A board where no ground net is found has
+no pull or push either.
