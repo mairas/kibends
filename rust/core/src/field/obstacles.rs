@@ -327,6 +327,7 @@ pub fn obstacle_ids(items: &[(ItemIds, f64)]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::TOUCH_TOLERANCE;
 
     fn line(points: &[(f64, f64)], inflation: f64) -> Item {
         Item {
@@ -396,6 +397,84 @@ mod tests {
         assert!((d[1] + 0.25).abs() < 1e-12);
         let (smooth, _) = field.smooth_distance(&[V2::new(0.5, 1.0)], f64::INFINITY);
         assert!((smooth[0] + 0.75).abs() < 1e-12);
+    }
+
+    fn copper(shape: Shape, net: &str, extent: f64) -> Item {
+        Item {
+            shape,
+            inflation: extent + 0.2,
+            net: Some(net.into()),
+            extent,
+            layer: Some("F.Cu".into()),
+        }
+    }
+
+    fn centreline(points: &[(f64, f64)]) -> Shape {
+        Shape::line(points.iter().map(|&(x, y)| V2::new(x, y)).collect())
+    }
+
+    /// The items' clearance obstacles, asserting that the join measuring
+    /// every candidate pair gives the same.
+    fn joined(items: Vec<Item>) -> Vec<u32> {
+        let field = Obstacles::new(items, None, 0.0);
+        let edges = field.edges();
+        assert_eq!(
+            edges.clearance_obstacles(),
+            edges.unfiltered_clearance_obstacles()
+        );
+        edges.clearance_obstacles().to_vec()
+    }
+
+    #[test]
+    fn net_less_pads_join_only_where_they_touch() {
+        // A proto grid, 1.6 mm pads at a 2.54 mm pitch, beside a wide track
+        // that must not widen the pads' search.
+        const SIDE: usize = 4;
+        let mut items: Vec<Item> = (0..SIDE * SIDE)
+            .map(|k| {
+                let (i, j) = ((k / SIDE) as f64, (k % SIDE) as f64);
+                copper(square(2.54 * i, 2.54 * j, 1.6), "", 0.0)
+            })
+            .collect();
+        items.push(copper(centreline(&[(0.0, -4.0), (10.0, -4.0)]), "", 2.0));
+        // Inside the first pad.
+        items.push(copper(square(0.5, 0.5, 1.0), "", 0.0));
+        let obstacles = joined(items);
+        let mut grid = obstacles[..SIDE * SIDE].to_vec();
+        grid.sort_unstable();
+        grid.dedup();
+        assert_eq!(grid.len(), SIDE * SIDE);
+        assert_ne!(obstacles[SIDE * SIDE], obstacles[0]);
+        assert_eq!(obstacles[SIDE * SIDE + 1], obstacles[0]);
+    }
+
+    #[test]
+    fn same_net_tracks_join_within_the_touch_tolerance() {
+        let half = 0.125;
+        let reach = half + half + TOUCH_TOLERANCE;
+        for (gap, join) in [(reach, true), (reach + TOUCH_TOLERANCE / 2.0, false)] {
+            // Beside the first, then end to end with it.
+            for second in [[(-1.0, gap), (0.0, gap)], [(gap, 0.0), (1.0 + gap, 0.0)]] {
+                let obstacles = joined(vec![
+                    copper(centreline(&[(-1.0, 0.0), (0.0, 0.0)]), "N", half),
+                    copper(centreline(&second), "N", half),
+                ]);
+                assert_eq!(obstacles[0] == obstacles[1], join, "{second:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_diagonal_track_past_a_pad_s_corner_stays_apart() {
+        let obstacles = joined(vec![
+            copper(centreline(&[(0.0, 0.0), (2.0, 2.0)]), "N", 0.1),
+            // Within the track's box, 0.85 mm from its centreline.
+            copper(square(1.6, 0.0, 0.4), "N", 0.0),
+            // On it.
+            copper(square(0.9, 0.9, 0.2), "N", 0.0),
+        ]);
+        assert_ne!(obstacles[0], obstacles[1]);
+        assert_eq!(obstacles[0], obstacles[2]);
     }
 
     #[test]

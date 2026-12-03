@@ -9,6 +9,11 @@
 //! extent. What differs between fields, the inflation and the obstacle of
 //! each item and which items are there, is the field's own.
 //!
+//! A set also remembers, for the joins of every field that takes it,
+//! whether two items' geometries lie within a reach (`ItemSet::touch`):
+//! a moving via's field spans the board, so the fields of a run's moving
+//! vias measure the same pairs of items, and each is measured once.
+//!
 //! The ids under which items are one obstacle (`ItemIds`) are interned
 //! (`Interner`): equal exactly when the geometry, or the end of a
 //! centreline, is equal to the bit, so that a field numbers its obstacles
@@ -18,8 +23,8 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use super::pairs::{BoxTree, PointTree};
 use super::{Kind, MAX_EDGE_LENGTH};
@@ -184,6 +189,13 @@ pub struct Pieces {
     pub half_piece: f64,
 }
 
+static SETS: AtomicU64 = AtomicU64::new(1);
+
+/// Two items as `ItemSet::touch` measures them, the first of the set that
+/// remembers the pair: the first's index, the second's set and index, and
+/// the reach's bits.
+type TouchKey = (u32, u64, u32, u64);
+
 /// Items, each a geometry of a kind, as several fields share them.
 pub struct ItemSet {
     shapes: Vec<Shape>,
@@ -200,6 +212,10 @@ pub struct ItemSet {
     ids: Option<Vec<ItemIds>>,
     /// The interner of `ids` and of `copper`'s numbers, 0 for none.
     token: u64,
+    /// Unique among the sets of a process, so that a pair's key never
+    /// names a dropped set's successor, as an address could.
+    id: u64,
+    touches: Mutex<HashMap<TouchKey, bool>>,
 }
 
 impl ItemSet {
@@ -254,6 +270,8 @@ impl ItemSet {
             records: None,
             ids,
             token,
+            id: SETS.fetch_add(1, Ordering::Relaxed),
+            touches: Mutex::new(HashMap::new()),
         }
     }
 
@@ -325,6 +343,39 @@ impl ItemSet {
         self.token
     }
 
+    /// Whether the geometry of `item` lies within `reach` of that of item
+    /// `other` of set `of`, measured from `item`'s as `Shape::shape_distance`
+    /// measures, the first time this pair, in this order, and reach is
+    /// asked of this set. The key holds what the measure depends on, so a
+    /// remembered answer is the measured one to the bit. The lock is not
+    /// held while measuring: two threads may both measure a pair, and get
+    /// the same answer.
+    pub fn touch(&self, item: usize, of: &ItemSet, other: usize, reach: f64) -> bool {
+        let index = |k: usize| u32::try_from(k).expect("fewer than 2³² items");
+        let key = (index(item), of.id, index(other), reach.to_bits());
+        let known = self
+            .touches
+            .lock()
+            .expect("no panic while held")
+            .get(&key)
+            .copied();
+        if let Some(touch) = known {
+            return touch;
+        }
+        let touch = self.shapes[item].shape_distance(of.shape(other)) <= reach;
+        self.touches
+            .lock()
+            .expect("no panic while held")
+            .insert(key, touch);
+        touch
+    }
+
+    /// How many pairs the set remembers.
+    #[cfg(test)]
+    pub fn touches_known(&self) -> usize {
+        self.touches.lock().expect("no panic while held").len()
+    }
+
     /// The item's pieces, built when first asked.
     pub fn pieces(&self, item: usize) -> &Pieces {
         self.pieces[item].get_or_init(|| {
@@ -376,6 +427,23 @@ mod tests {
         // -0.0 equals 0.0 but has other bits.
         let [negative, _] = ends(&mut interner, (-0.0, 0.0), (1.0, 0.0));
         assert_ne!(negative, origin);
+    }
+
+    fn upright(x: f64) -> ItemSet {
+        let line = Shape::line(vec![V2::new(x, 0.0), V2::new(x, 1.0)]);
+        ItemSet::new(vec![line], vec![Kind::Line], None, None)
+    }
+
+    #[test]
+    fn a_touch_is_remembered_per_other_set_and_reach() {
+        let (here, near, far) = (upright(0.0), upright(1.0), upright(3.0));
+        for _ in 0..2 {
+            assert!(here.touch(0, &near, 0, 1.0));
+            assert!(!here.touch(0, &far, 0, 1.0));
+            assert!(here.touch(0, &far, 0, 3.0));
+        }
+        assert_eq!(here.touches_known(), 3);
+        assert_eq!(near.touches_known(), 0);
     }
 
     #[test]

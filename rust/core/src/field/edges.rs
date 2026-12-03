@@ -120,6 +120,28 @@ pub enum Override {
 /// A set's item that is not the field's.
 const ABSENT: u32 = u32::MAX;
 
+/// Far above the round-off in a measured distance between two items of a
+/// board, so that two boxes this much farther apart than a reach hold no
+/// copper the measure would find within it.
+const BOX_ROUND_OFF: f64 = 1e-9;
+
+/// Copper as `StaticEdges::clearance_obstacles` joins it: its net, the
+/// layer it counts on and how far it reaches beyond its geometry, mm.
+#[derive(Clone, Copy)]
+struct Piece {
+    net: u32,
+    layer: u32,
+    extent: f64,
+}
+
+impl Piece {
+    /// How far apart two pieces' geometries may lie and their copper
+    /// still touch.
+    fn reach(self, other: Piece) -> f64 {
+        self.extent + other.extent + TOUCH_TOLERANCE
+    }
+}
+
 /// A static field's items, each a member of one of its sets, with the
 /// field's own inflation and obstacle of each.
 pub struct StaticEdges {
@@ -372,56 +394,127 @@ impl StaticEdges {
     /// enters new copper. Taken only when a moving via's clearance asks.
     pub fn clearance_obstacles(&self) -> &[u32] {
         self.clearance.get_or_init(|| {
-            if self.parts.iter().any(|p| p.copper().is_none()) {
-                self.obstacles.clone()
-            } else {
+            if self.has_copper() {
                 self.joined_copper()
+            } else {
+                self.obstacles.clone()
             }
         })
     }
 
-    fn joined_copper(&self) -> Vec<u32> {
-        let mut nets = Vec::with_capacity(self.len());
-        let mut layers = Vec::with_capacity(self.len());
-        let mut extents = Vec::with_capacity(self.len());
-        for item in 0..self.len() {
-            let (set, k) = self.at(item);
-            let copper = set.copper().expect("every part has copper");
-            nets.push(copper.net[k]);
-            layers.push(copper.layer[k]);
-            extents.push(copper.extent[k]);
+    /// `clearance_obstacles` measuring every pair of pieces of one net and
+    /// layer, the reference the searches and box tests must agree with.
+    #[cfg(test)]
+    pub fn unfiltered_clearance_obstacles(&self) -> Vec<u32> {
+        if !self.has_copper() {
+            return self.obstacles.clone();
         }
+        let pieces = self.pieces();
+        let mut sets = UnionFind::new(self.obstacle_count);
+        for a in 0..self.len() {
+            for b in a + 1..self.len() {
+                let (Some(p), Some(q)) = (pieces[a], pieces[b]) else {
+                    continue;
+                };
+                if p.net == q.net && p.layer == q.layer && self.touch(a, b, p.reach(q)) {
+                    sets.join(self.obstacles[a] as usize, self.obstacles[b] as usize);
+                }
+            }
+        }
+        self.numbered(&mut sets)
+    }
+
+    fn has_copper(&self) -> bool {
+        self.parts.iter().all(|p| p.copper().is_some())
+    }
+
+    /// Each item as copper to join, None for what is not.
+    fn pieces(&self) -> Vec<Option<Piece>> {
+        let mut layers: Vec<Option<u32>> = (0..self.len())
+            .map(|item| {
+                let (set, k) = self.at(item);
+                set.copper().expect("every part has copper").layer[k]
+            })
+            .collect();
         for &(item, how) in &self.overrides {
             layers[item as usize] = match how {
                 Override::Layer(layer) => Some(layer),
                 Override::Stop => None,
             };
         }
-        let is_copper = |k: usize| nets[k].is_some() && layers[k].is_some();
-        let widest = (0..self.len())
-            .filter(|&k| is_copper(k))
-            .map(|k| extents[k])
-            .fold(0.0, f64::max);
+        layers
+            .into_iter()
+            .enumerate()
+            .map(|(item, layer)| {
+                let (set, k) = self.at(item);
+                let copper = set.copper().expect("every part has copper");
+                Some(Piece {
+                    net: copper.net[k]?,
+                    layer: layer?,
+                    extent: copper.extent[k],
+                })
+            })
+            .collect()
+    }
+
+    /// Whether items `a` and `b`, a below b, lie within `reach`, measured.
+    #[cfg(test)]
+    fn touch(&self, a: usize, b: usize, reach: f64) -> bool {
+        self.shape(a).shape_distance(self.shape(b)) <= reach
+    }
+
+    /// `touch` as a's set remembers it, shared by every field of the set.
+    fn remembered_touch(&self, a: usize, b: usize, reach: f64) -> bool {
+        let (set, k) = self.at(a);
+        let (of, other) = self.at(b);
+        set.touch(k, of, other, reach)
+    }
+
+    /// Each pair of pieces is looked for from the wider, or of two as wide
+    /// from the first: its search, twice its extent, reaches as far as both
+    /// extents. A pair whose boxes lie farther apart than both extents, by
+    /// more than BOX_ROUND_OFF, is left apart unmeasured, since copper lies
+    /// in its box grown by its extent. Among many close pads, such as a
+    /// proto area, a wide piece elsewhere so widens no pad's search, and
+    /// what a wide piece's search finds is mostly such a pair. The pairs
+    /// left are measured once per set they are asked of
+    /// (`ItemSet::touch`), not once per field: the fields of a run's
+    /// moving vias each span the board and ask the same pairs.
+    fn joined_copper(&self) -> Vec<u32> {
+        let pieces = self.pieces();
+        let bounds = |item: usize| {
+            let (set, k) = self.at(item);
+            set.bounds(k)
+        };
         let mut sets = UnionFind::new(self.obstacle_count);
-        for a in (0..self.len()).filter(|&k| is_copper(k)) {
-            let (set, k) = self.at(a);
-            let Some([x0, y0, x1, y1]) = set.bounds(k) else {
+        for (a, piece) in pieces.iter().enumerate() {
+            let (Some(p), Some([x0, y0, x1, y1])) = (piece, bounds(a)) else {
                 continue;
             };
-            // Two pieces overlap within both their extents; the box reaches
-            // as far as the widest piece could.
-            let r = extents[a] + widest + TOUCH_TOLERANCE;
+            let r = 2.0 * p.extent + TOUCH_TOLERANCE + BOX_ROUND_OFF;
             let meeting = self.mapped(|s| s.tree().meeting(V2::new(x0, y0), V2::new(x1, y1), r));
             for b in meeting {
-                if b <= a || !is_copper(b) || nets[a] != nets[b] || layers[a] != layers[b] {
+                let (Some(q), Some([u0, v0, u1, v1])) = (pieces[b], bounds(b)) else {
+                    continue;
+                };
+                let first = q.extent < p.extent || q.extent == p.extent && a < b;
+                if b == a || !first || q.net != p.net || q.layer != p.layer {
                     continue;
                 }
-                let gap = self.shape(a).shape_distance(self.shape(b));
-                if gap <= extents[a] + extents[b] + TOUCH_TOLERANCE {
+                let reach = p.reach(q);
+                let apart = (u0 - x1).max(x0 - u1).max(v0 - y1).max(y0 - v1);
+                if apart <= reach + BOX_ROUND_OFF
+                    && self.remembered_touch(a.min(b), a.max(b), reach)
+                {
                     sets.join(self.obstacles[a] as usize, self.obstacles[b] as usize);
                 }
             }
         }
+        self.numbered(&mut sets)
+    }
+
+    /// Each item's obstacle, numbered as the lowest obstacle joined to it.
+    fn numbered(&self, sets: &mut UnionFind) -> Vec<u32> {
         let mut lowest: HashMap<usize, u32> = HashMap::new();
         for o in 0..self.obstacle_count {
             let root = sets.root(o);

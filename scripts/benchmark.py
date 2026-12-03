@@ -4,16 +4,17 @@ times a layer's neighbour list found its pairs (`seen.NeighbourList`), the
 bursts L-BFGS ended abnormally, the line searches that failed and the
 trials the bursts' checks rejected, all from the Rust statistics
 (`kibends._core.statistics`), and
-the farthest move in one burst on stitched ground planes, on the synthetic
+the farthest move in one burst on stitched ground planes, on such a plane
+beside a proto area of pads, on the synthetic
 scenarios and on buses of parallel tracks, how a lone track settles in one
 problem with a cluster of others, and where return vias settle.
 
 Usage: ./run bench [--tree TREE]
-                   [--only grid|crossed|scenarios|bus|return|joint]
+                   [--only grid|proto|crossed|scenarios|bus|return|joint]
                    [--case TEXT] [--plot DIR]
                    [-- SMOOTH_ARGS]
 
-`--case` runs only the planes, grids, buses and joint cases whose names
+`--case` runs only the planes, proto, grids, buses and joint cases whose names
 contain TEXT. `--plot` saves each joint case's per-chain length against
 outer iteration as a PNG in DIR.
 Arguments after `--` go to `kibends smooth` for the runs through a fake
@@ -61,6 +62,15 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   through a fake KiCad as `kibends smooth --dry-run` runs, setup included,
   each stopped after TIME_LIMIT seconds at each spacing unless it
   converges first.
+- proto: a GND plane as in grid, with 29 and with 130 stitching vias, all
+  selected, and one route, beside a proto area of 3136 pads at 2.54 mm
+  pitch that do not touch: round plated through-hole pads and square SMD
+  pads, most on no net, some on GND and some on small nets, as on a board
+  with a proto area; with a few vias of other nets touching their tracks
+  and a 2 mm power track. Each moving via's field spans the whole board, so
+  each holds every pad, and setup grows with the number of moving vias.
+  Each runs end to end through a fake KiCad for one outer iteration, so
+  that its row times setup.
 - crossed: GND stitching grids in a GND zone that signal routes cross,
   each through the optimizer at default settings, stopped after TIME_LIMIT
   seconds at each spacing unless it converges first.
@@ -112,7 +122,8 @@ def parse_args(args: list[str]) -> argparse.Namespace:
         "--tree", type=Path, help="another checkout to compare this one with"
     )
     parser.add_argument(
-        "--only", choices=("grid", "crossed", "scenarios", "bus", "return", "joint")
+        "--only",
+        choices=("grid", "proto", "crossed", "scenarios", "bus", "return", "joint"),
     )
     parser.add_argument("--case", default="", help="run only the cases naming this")
     parser.add_argument(
@@ -235,6 +246,7 @@ import scenarios  # noqa: E402
 from conftest import (  # noqa: E402
     CommitBoard,
     FakeKiCad,
+    kipy_circular_outline,
     kipy_copper_zone,
     kipy_pad,
     kipy_rect,
@@ -242,8 +254,9 @@ from conftest import (  # noqa: E402
     kipy_via,
 )
 from distance_fields import Box, FreeSpace  # noqa: E402
-from kipy.board_types import Track, Via  # noqa: E402
-from kipy.proto.board.board_types_pb2 import BoardLayer  # noqa: E402
+from kipy.board_types import Pad, Track, Via  # noqa: E402
+from kipy.geometry import PolygonWithHoles  # noqa: E402
+from kipy.proto.board.board_types_pb2 import BoardLayer, PadType  # noqa: E402
 from loguru import logger  # noqa: E402
 from scenarios import ChainsScenario, PairsScenario, ViasScenario  # noqa: E402
 from shapely.geometry import LineString, Point, box  # noqa: E402
@@ -555,6 +568,162 @@ def grid() -> None:
 
 Case = Callable[[], tuple[int, str]]
 """A run to measure, which returns its outer iterations and outcome."""
+
+
+PROTO_SIDE = 56
+"""Pads to a side of the proto area's square grid."""
+PROTO_PITCH = 2.54
+"""The proto grid's pitch, mm."""
+PROTO_PAD = 1.7
+"""Each proto pad's diameter or side, mm, so that neighbours stay 0.84 mm
+apart."""
+PROTO_GAP = 3.0
+"""How far the proto area lies beyond the plane's zone, mm."""
+PROTO_DRILL = 1.0
+"""A plated through-hole pad's drill, mm."""
+PROTO_GROUND = 16
+"""One pad in this many is on GND, as about one in twenty is on the board
+it stands for."""
+PROTO_NETS = 64
+"""Each run of this many pads has two on a net of their own and the rest
+on none, as most of that board's proto pads are."""
+PROTO_VIAS = 5
+"""Through vias of other nets below the proto area, each with an unselected
+track of its net ending on its centre."""
+PROTO_VIA_PITCH = 4.0
+"""Between those vias, mm."""
+PROTO_TRACK = 2.0
+"""The length of each one's track, mm."""
+POWER_WIDTH = 2.0
+"""The width of an unselected power track below the vias, mm: wide copper
+that must not widen the pads' search for copper that touches them."""
+
+
+class ProtoBoard(CommitBoard):
+    """A board whose plated through-hole pads are round and whose other pads
+    are square, PROTO_PAD across, as KiCad gives their shapes."""
+
+    def get_pad_shapes_as_polygons(
+        self, pads: Pad | Sequence[Pad], layer: int
+    ) -> PolygonWithHoles | list[PolygonWithHoles] | None:
+        def shape(p: Pad) -> PolygonWithHoles | None:
+            if layer not in p.padstack.layers:
+                return None
+            x, y = p.position.x / NM_PER_MM, p.position.y / NM_PER_MM
+            h = PROTO_PAD / 2
+            if p.pad_type == PadType.PT_PTH:
+                return kipy_circular_outline((x, y), h)
+            return kipy_rect(x - h, y - h, x + h, y + h)
+
+        if isinstance(pads, Pad):
+            return shape(pads)
+        return [s for p in pads if (s := shape(p)) is not None]
+
+
+@dataclass(frozen=True)
+class Proto:
+    """`plane` with all its stitching vias and its routes selected, and beyond
+    its zone a square proto area of pads close together that do not touch:
+    columns of round plated through-hole pads on both layers alternating
+    with columns of square SMD pads on F.Cu, mostly on no net, some on GND
+    and some on small nets; below them a few vias of other nets, each
+    touching a track of its net, and a wide power track. Each moving via's
+    field spans the whole board, so it holds every proto pad."""
+
+    plane: Plane
+
+    def board(self) -> ProtoBoard:
+        board = self.plane.board()
+        left = self.plane.size + 1 + PROTO_GAP
+        pads: list[Pad] = []
+        for i, j in itertools.product(range(PROTO_SIDE), repeat=2):
+            k = i * PROTO_SIDE + j
+            net = (
+                "GND"
+                if k % PROTO_GROUND == 0
+                else f"P{k // PROTO_NETS}"
+                if k % PROTO_NETS in (1, 2)
+                else ""
+            )
+            x, y = left + i * PROTO_PITCH, j * PROTO_PITCH
+            pads.append(
+                kipy_pad(
+                    f"proto{i}_{j}",
+                    net,
+                    x,
+                    y,
+                    layers=(BoardLayer.BL_F_Cu, B_CU),
+                    pad_type=PadType.PT_PTH,
+                    drill=PROTO_DRILL,
+                )
+                if i % 2 == 0
+                else kipy_pad(f"proto{i}_{j}", net, x, y)
+            )
+        below = PROTO_SIDE * PROTO_PITCH + PROTO_GAP
+        vias = [
+            kipy_via(f"pv{k}", f"PV{k}", left + k * PROTO_VIA_PITCH, below)
+            for k in range(PROTO_VIAS)
+        ]
+        tracks = [
+            kipy_track(
+                f"pt{k}",
+                f"PV{k}",
+                (left + k * PROTO_VIA_PITCH, below),
+                (left + k * PROTO_VIA_PITCH + PROTO_TRACK, below),
+            )
+            for k in range(PROTO_VIAS)
+        ]
+        power = below + PROTO_GAP
+        tracks.append(
+            kipy_track(
+                "power",
+                "POWER",
+                (left, power),
+                (left + PROTO_SIDE * PROTO_PITCH, power),
+                width=POWER_WIDTH,
+            )
+        )
+        return ProtoBoard(
+            selection=board.selection,
+            pads=pads,
+            vias=[*board.vias, *vias],
+            tracks=[*board.tracks, *tracks],
+            zones=board.zones,
+        )
+
+
+PROTOS = {
+    "29 vias among 3136 pads": Proto(Plane(6, 1.27, 1, 8.9)),
+    "130 vias among 3136 pads": Proto(Plane(12, 1.27, 1, 17.8)),
+}
+
+
+def proto_run(proto: Proto) -> Case:
+    """`proto` through a fake KiCad for one outer iteration, so that its
+    row times setup rather than optimizing."""
+    board = proto.board()
+    options = smooth_options()
+    options = replace(
+        options, dry_run=True, settings=replace(options.settings, max_iterations=1)
+    )
+
+    def go() -> tuple[int, str]:
+        report = smooth_board(board, options)
+        moved = sum(math.dist(v.start, v.end) > 0 for v in report.vias)
+        return report.iterations, (
+            f"{report.termination.value}; {moved} of {len(report.vias)} vias moved"
+        )
+
+    return go
+
+
+def proto() -> None:
+    print(HEADER)
+    for name, case in PROTOS.items():
+        if ARGS.case in name:
+            measure(name, proto_run(case))
+
+
 Several = ChainsScenario | ViasScenario | PairsScenario
 
 
@@ -1215,6 +1384,9 @@ def main() -> None:
     print(f"Source: {ROOT}\n")
     if ARGS.only in (None, "grid"):
         grid()
+        print()
+    if ARGS.only in (None, "proto"):
+        proto()
         print()
     if ARGS.only in (None, "crossed"):
         crossed()
