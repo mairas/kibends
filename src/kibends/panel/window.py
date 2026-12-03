@@ -543,7 +543,7 @@ class PanelWindow(QWidget):
             post=self.poster.post,
             spawn=spawn,
             probe=probe,
-            run=run,
+            smooth=run,
             notify=self.refresh,
             closable=self._closable,
         )
@@ -885,8 +885,8 @@ class PanelWindow(QWidget):
         self.report.set_outcome(c.report)
         label = c.stop_label
         self.stop_button.setText(f"&{label}" if label == STOP else label)
-        self._enable_buttons(c.run_enabled, c.stop_enabled)
-        self.smooth_button.setToolTip(c.run_tip)
+        self._enable_buttons(c.smooth_enabled, c.stop_enabled)
+        self.smooth_button.setToolTip(c.smooth_tip)
 
     def _enable_buttons(self, run: bool, stop: bool) -> None:
         """Enable Smooth and Stop as given. Focus on a button that turns
@@ -954,7 +954,7 @@ class PanelWindow(QWidget):
                 self.controller.leave(f)
         if focus is self.nets:
             self.controller.leave(Field.GROUND_NETS)
-        if self.controller.run():
+        if self.controller.smooth():
             return
         first = self.controller.first_invalid
         if first is None:

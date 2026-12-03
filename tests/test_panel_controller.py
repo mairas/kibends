@@ -218,7 +218,7 @@ def panel(
         post=lambda call: call(),
         spawn=spawn,
         probe=probe or prober(board or ten_tracks_four_vias()),
-        run=run or scripted,
+        smooth=run or scripted,
         clock=clock or Ticking(),
         notify=notify,
         closable=lambda: panels[0].closed.append(True),
@@ -256,7 +256,7 @@ class TestOpening:
         assert c.scope_line == Line("", "Connecting to KiCad…")
         assert c.progress_line == Line("", "Waiting for the board")
         assert c.report == IDLE_HINT
-        assert not c.run_enabled and not c.stop_enabled
+        assert not c.smooth_enabled and not c.stop_enabled
         assert c.title == "kibends"
         assert c.elapsed == ""
 
@@ -267,8 +267,8 @@ class TestOpening:
         assert c.title == f"kibends — {BOARD_FILE}"
         assert c.scope_line == WHOLE_BOARD
         assert c.progress_line == Line("", "Ready")
-        assert c.run_enabled and not c.stop_enabled
-        assert c.run_tip == "Smooth the scope shown at the top"
+        assert c.smooth_enabled and not c.stop_enabled
+        assert c.smooth_tip == "Smooth the scope shown at the top"
         assert c.report == IDLE_HINT
         assert c.graph.points == () and c.graph.placeholder == NO_RUN_YET
         assert c.editable
@@ -313,7 +313,7 @@ class TestScopeLine:
             f": 0 of {TRACKS} tracks, 0 of {VIAS} vias — select tracks or vias, "
             "or nothing for the whole board",
         )
-        assert c.run_enabled
+        assert c.smooth_enabled
 
     def test_counts_one_in_the_singular(self) -> None:
         board = ten_tracks_four_vias()
@@ -335,7 +335,7 @@ class TestScopeLine:
         assert c.scope_line == replace(
             WHOLE_BOARD, rest=f"{WHOLE_BOARD.rest} (KiCad is busy)"
         )
-        assert c.run_enabled
+        assert c.smooth_enabled
 
     def test_kicad_unreachable_says_so_and_disables_run(self) -> None:
         lost = KiCadConnectionError("no socket")
@@ -346,7 +346,7 @@ class TestScopeLine:
 
         c = p.controller
         assert c.scope_line == Line("", UNREACHABLE)
-        assert not c.run_enabled
+        assert not c.smooth_enabled
         assert c.state is State.IDLE
 
     def test_kicad_unreachable_at_open_keeps_waiting(self) -> None:
@@ -357,7 +357,7 @@ class TestScopeLine:
         c = p.controller
         assert c.state is State.READING_BOARD
         assert c.scope_line == Line("", UNREACHABLE)
-        assert not c.run_enabled
+        assert not c.smooth_enabled
 
     def test_no_board_open_says_so_and_disables_run(self) -> None:
         none = NoBoardError("No board is open in KiCad's PCB editor (none)")
@@ -369,7 +369,7 @@ class TestScopeLine:
         c = p.controller
         assert c.scope_line == Line("", NO_BOARD)
         assert c.title == "kibends"
-        assert not c.run_enabled
+        assert not c.smooth_enabled
 
     def test_kicad_busy_at_open_keeps_reading(self) -> None:
         busy = ApiError("busy", code=ApiStatusCode.AS_BUSY)
@@ -389,7 +389,7 @@ class TestScopeLine:
             p.controller.tick()
 
         assert p.controller.scope_line == WHOLE_BOARD
-        assert p.controller.run_enabled
+        assert p.controller.smooth_enabled
 
 
 class Answers:
@@ -442,7 +442,7 @@ class TestProbing:
             calls.append(probes.calls)
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert calls == [1] * len(STAGES)
 
@@ -454,7 +454,7 @@ class TestProbing:
         spawned.finish()
         p.controller.tick()  # in flight
         board.selection = [board.vias[0]]
-        p.controller.run()
+        p.controller.smooth()
         line = p.controller.scope_line
 
         spawned.waiting[0]()  # the probe answers, mid-run
@@ -472,7 +472,7 @@ class TestProbing:
         spawned.finish()
         p.controller.tick()  # in flight
         seen: list[tuple[int, str, str]] = []
-        p.controller.run()
+        p.controller.smooth()
         probe, run = spawned.waiting
         spawned.waiting.clear()
 
@@ -498,10 +498,10 @@ class TestProbing:
         p = panel(probe=probes, spawn=spawned, clock=Ticking(step=2.0))
         p.controller.tick()
         spawned.finish()
-        p.controller.run()
+        p.controller.smooth()
         spawned.finish()
         p.controller.tick()  # the reread after the run, in flight
-        p.controller.run()
+        p.controller.smooth()
         stale, run = spawned.waiting
         spawned.waiting.clear()
         run()
@@ -533,7 +533,7 @@ class TestProbing:
         p.controller.tick()
         spawned.finish()
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert spawned.daemons == [True, False]
 
@@ -543,7 +543,7 @@ class TestProbing:
         p.controller.tick()
         p.controller.tick()
 
-        p.controller.run()
+        p.controller.smooth()
         p.controller.tick()
 
         assert probes.known[1] is not None
@@ -559,7 +559,7 @@ class TestBoardSwitch:
         if typed is not None:
             p.controller.type_ground_nets(typed)
         if ran:
-            p.controller.run()
+            p.controller.smooth()
         board.document = DocumentSpecifier(board_filename="other.kicad_pcb")
         board.tracks = board.tracks[:3]
         p.controller.tick()
@@ -615,7 +615,7 @@ class TestBoardSwitch:
                 p.controller.tick()
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.controller.title == f"kibends — {BOARD_FILE}"
 
@@ -675,7 +675,7 @@ class TestGroundNets:
         run = Scripted()
         c = opened(run=run).controller
 
-        c.run()
+        c.smooth()
 
         assert c.fields.ground_nets == ""
         assert run.options[0].ground_nets == ()
@@ -685,7 +685,7 @@ class TestGroundNets:
         c = opened(run=run).controller
 
         c.type_ground_nets("GND, AGND")
-        c.run()
+        c.smooth()
 
         assert (c.ground.text, c.ground.caption, c.ground.use_detected) == (
             "GND, AGND",
@@ -752,7 +752,7 @@ class TestGroundNets:
         p = opened()
         p.scripted.during = lambda _stage: p.controller.type_ground_nets("AGND")
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.controller.fields.ground_nets == ""
 
@@ -762,7 +762,7 @@ class TestFreeVias:
         run = Scripted()
         c = opened(run=run).controller
 
-        c.run()
+        c.smooth()
 
         assert c.fields.add_free_vias
         assert c.free_vias == FreeVias(True, FREE_VIAS_CAPTION)
@@ -773,7 +773,7 @@ class TestFreeVias:
         c = opened(run=run).controller
         c.edit(PanelFields(add_free_vias=False))
 
-        c.run()
+        c.smooth()
 
         assert not run.options[0].add_free_vias
 
@@ -802,9 +802,9 @@ class TestValidation:
 
         c.edit(PanelFields(repulsion="-1"))
 
-        assert not c.run_enabled
+        assert not c.smooth_enabled
         assert c.invalid == {Field.REPULSION: "Repulsion: must not be negative"}
-        assert c.run_tip == "Repulsion: must not be negative"
+        assert c.smooth_tip == "Repulsion: must not be negative"
         assert c.progress_line == Line("", "Ready — fix the marked field to run")
 
     def test_its_message_shows_once_the_field_is_left(self) -> None:
@@ -821,7 +821,7 @@ class TestValidation:
         c = opened(run=run).controller
         c.edit(PanelFields(time_limit="0", falloff_range="x"))
 
-        assert not c.run()
+        assert not c.smooth()
 
         assert set(c.shown_invalid) == {Field.TIME_LIMIT, Field.RANGE}
         assert c.first_invalid is Field.TIME_LIMIT
@@ -834,7 +834,7 @@ class TestValidation:
         c.leave(Field.REPULSION)
 
         c.edit(PanelFields(repulsion="1"))
-        assert c.run_enabled and c.shown_invalid == {}
+        assert c.smooth_enabled and c.shown_invalid == {}
         c.edit(PanelFields(repulsion="-"))
 
         assert c.shown_invalid == {}
@@ -884,14 +884,14 @@ class TestValidation:
             allow_via_in_pad=True,
             add_free_vias=False,
         )
-        assert c.run_enabled
+        assert c.smooth_enabled
 
 
 class TestRun:
     def test_goes_through_its_stages_to_done(self) -> None:
         p = opened()
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.seen == [
             (State.RUNNING, "Reading the board"),
@@ -914,7 +914,7 @@ class TestRun:
         p.scripted.stages = ()
         p.watchers.append(lambda: lines.append(p.controller.progress_line))
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert lines[0] == Line("Reading the selection")
 
@@ -923,7 +923,7 @@ class TestRun:
         c = opened(run=run).controller
         c.edit(EDITED)
 
-        c.run()
+        c.smooth()
 
         options = run.options[0]
         assert options.scope is ScopeOption.SELECTION_ELSE_BOARD
@@ -936,14 +936,14 @@ class TestRun:
         p.scripted.progress = ()
         p.scripted.during = lambda _stage: lines.append(p.controller.progress_line)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert lines[2] == Line("Optimizing", " · setting up")
 
     def test_graphs_the_length_change_from_the_start(self) -> None:
         c = opened().controller
 
-        c.run()
+        c.smooth()
 
         graph = c.graph
         assert graph.start == 10.0
@@ -956,7 +956,7 @@ class TestRun:
         p.scripted.progress = LEVELLED
         p.scripted.during = lambda _stage: lines.append(p.controller.progress_line)
 
-        p.controller.run()
+        p.controller.smooth()
 
         c = p.controller
         assert c.graph.levels == ((0, 1.6), (3, 0.4), (5, 0.1))
@@ -968,7 +968,7 @@ class TestRun:
         p.scripted.progress = LEVELLED[:5]
         p.scripted.during = lambda _stage: lines.append(p.controller.progress_line)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert lines[2] == Line("Optimizing", " · level 2 of 3, 0.4 mm · iteration 4")
 
@@ -983,7 +983,7 @@ class TestRun:
             headers.append((c.graph_title, c.graph_figure))
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         live = "Length change, mm, by iteration"
         later = "Length change before simplifying, mm"
@@ -1005,7 +1005,7 @@ class TestRun:
             Progress(0.5, 1, 2.0, 0.0, 0, 1),
         )
 
-        p.controller.run()
+        p.controller.smooth()
 
         c = p.controller
         assert c.graph_figure == "vias only: no track length change"
@@ -1015,7 +1015,7 @@ class TestRun:
         p = opened()
         p.scripted.progress = LEVELLED
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.controller.graph_description == (
             f"Length change {MINUS}2.20 mm ({MINUS}22.0 %) after 6 iterations; "
@@ -1027,7 +1027,7 @@ class TestRun:
         p = opened()
         p.scripted.during = lambda _stage: reports.append(p.controller.report)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert reports == [STOP_HINT] * 3 + [TOO_LATE_HINT, COMMITTING_HINT]
 
@@ -1037,14 +1037,14 @@ class TestRun:
 
         def during(_stage: Stage) -> None:
             c = p.controller
-            buttons.append((c.stop_enabled, c.run_enabled))
+            buttons.append((c.stop_enabled, c.smooth_enabled))
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert buttons == [(True, False)] * 3 + [(False, False)] * 2
         c = p.controller
-        assert (c.state, c.stop_enabled, c.run_enabled) == (State.DONE, False, True)
+        assert (c.state, c.stop_enabled, c.smooth_enabled) == (State.DONE, False, True)
 
     def test_elapsed_counts_from_run_and_stops_at_the_end(self) -> None:
         times: list[str] = []
@@ -1061,7 +1061,7 @@ class TestRun:
 
         p.scripted.during = during
         clock.now = 10.0
-        p.controller.run()
+        p.controller.smooth()
         clock.now += 5.0
 
         assert times == ["1.5 s"]
@@ -1077,7 +1077,7 @@ class TestRun:
             p.controller.restore_defaults()
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert editable == [False] * len(STAGES)
         assert p.controller.fields == PanelFields()
@@ -1095,7 +1095,7 @@ class TestRun:
             lines.append(p.controller.scope_line)
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert set(lines) == {WHOLE_BOARD}
 
@@ -1105,7 +1105,7 @@ class TestRun:
         p.controller.tick()
         p.scripted.during = lambda _stage: setattr(clock, "now", clock.now + 2.0)
 
-        p.controller.run()
+        p.controller.smooth()
 
         o = outcome(p.controller)
         assert (o.icon, o.title, o.rest) == (
@@ -1126,7 +1126,7 @@ class TestRun:
         moved = replace(report((), (via(moved=True),), scope=whole), iterations=1)
         c = opened(run=Scripted(outcome=moved)).controller
 
-        c.run()
+        c.smooth()
 
         assert rows(c)["Scope"] == "Whole board of 1567 tracks, 210 vias"
         assert rows(c)["Changed"] == "0 chains, 1 via"
@@ -1168,7 +1168,7 @@ class TestRun:
         ended = replace(CHANGED, termination=termination)
         c = opened(run=Scripted(outcome=ended)).controller
 
-        c.run()
+        c.smooth()
 
         o = outcome(c)
         assert (o.icon, o.title, o.rest) == (icon, title, rest)
@@ -1177,7 +1177,7 @@ class TestRun:
         early = replace(STOPPED, before_final_spacing=True)
         c = opened(run=Scripted(outcome=early)).controller
 
-        c.run()
+        c.smooth()
 
         keys = [key for key, _ in outcome(c).rows]
         assert keys == ["Length", "Changed", "Optimized", "Note", "Rejected", "Scope"]
@@ -1187,7 +1187,7 @@ class TestRun:
         idle = replace(report(), termination=Termination.NOTHING_TO_DO, iterations=0)
         p = opened(run=Scripted(outcome=idle, stages=STAGES[:-1], progress=()))
 
-        p.controller.run()
+        p.controller.smooth()
 
         c = p.controller
         o = outcome(c)
@@ -1217,7 +1217,7 @@ class TestRun:
         unchanged = report(termination=termination)
         c = opened(run=Scripted(outcome=unchanged)).controller
 
-        c.run()
+        c.smooth()
 
         o = outcome(c)
         assert o.title == title
@@ -1236,7 +1236,7 @@ class TestRun:
                 logger.info("not a warning")
 
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert outcome(p.controller).warnings == ("No copper on net GND3",)
 
@@ -1265,7 +1265,7 @@ class TestRun:
         monkeypatch.setattr(logger, "add", adding)
         monkeypatch.setattr(logger, "remove", removing)
 
-        c.run()
+        c.smooth()
 
         assert c.state in (State.DONE, State.FAILED)
         assert live == []
@@ -1274,13 +1274,13 @@ class TestRun:
         seen: list[tuple[int, Outcome | str]] = []
         p = opened()
         p.scripted.progress = LEVELLED
-        p.controller.run()
+        p.controller.smooth()
         p.scripted.during = lambda _stage: seen.append(
             (len(p.controller.graph.levels), p.controller.report)
         )
         p.scripted.progress = PROGRESS
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert seen[0] == (0, STOP_HINT)
         assert p.controller.graph.levels == ()
@@ -1288,9 +1288,9 @@ class TestRun:
     def test_runs_again_from_done(self) -> None:
         run = Scripted()
         c = opened(run=run).controller
-        c.run()
+        c.smooth()
 
-        c.run()
+        c.smooth()
 
         assert len(run.options) == 2
         assert c.state is State.DONE
@@ -1307,7 +1307,7 @@ class TestStop:
         run = p.scripted
         run.outcome = STOPPED
         run.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert run.stop is not None and run.stop()
         assert [s for s, _ in p.seen][-4:] == [
@@ -1330,7 +1330,7 @@ class TestStop:
 
         p.scripted.outcome = STOPPED
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert seen[2:] == [
             (
@@ -1352,7 +1352,7 @@ class TestStop:
 
         p.scripted.outcome = STOPPED
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert len(p.controller.graph.points) == len(PROGRESS)
 
@@ -1366,7 +1366,7 @@ class TestStop:
         p.scripted.outcome = UNCHANGED_STOP
         p.scripted.stages = STAGES[:2]
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         c = p.controller
         o = outcome(c)
@@ -1386,7 +1386,7 @@ class TestStop:
 
         run = p.scripted
         run.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert states == [State.RUNNING]
         assert run.stop is not None and not run.stop()
@@ -1509,14 +1509,14 @@ class TestErrors:
         c = opened(run=Scripted(outcome=error)).controller
         c.edit(EDITED)
 
-        c.run()
+        c.smooth()
 
         assert c.state is State.FAILED
         assert outcome(c) == Outcome(
             icon, title, " — nothing committed", body, (), detail
         )
         assert c.fields == EDITED
-        assert c.run_enabled and not c.stop_enabled
+        assert c.smooth_enabled and not c.stop_enabled
         assert c.editable
 
     def test_a_via_the_run_added_is_named_as_added_by_the_checkbox(self) -> None:
@@ -1550,7 +1550,7 @@ class TestErrors:
         lost = CommitUncertainError("Lost the connection; it may have landed")
         c = opened(run=Scripted(outcome=lost)).controller
 
-        c.run()
+        c.smooth()
 
         o = outcome(c)
         assert (o.icon, o.title, o.rest, o.detail) == (
@@ -1575,14 +1575,14 @@ class TestErrors:
     ) -> None:
         p = opened(run=Scripted(outcome=SelectionError("bad"), stages=stages))
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.controller.progress_line == Line("Failed", f" while {doing}")
 
     def test_a_failure_before_optimizing_leaves_the_graph_saying_so(self) -> None:
         p = opened(run=Scripted(outcome=SelectionError("bad"), stages=STAGES[:2]))
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.controller.graph.placeholder == NO_OPTIMIZATION
 
@@ -1591,7 +1591,7 @@ class TestErrors:
     ) -> None:
         p = opened(run=Scripted(outcome=SelectionError("bad"), stages=STAGES[:3]))
 
-        p.controller.run()
+        p.controller.smooth()
 
         c = p.controller
         assert len(c.graph.points) == len(PROGRESS)
@@ -1602,7 +1602,7 @@ class TestErrors:
     ) -> None:
         c = opened(run=Scripted(outcome=RuntimeError("boom"))).controller
 
-        c.run()
+        c.smooth()
 
         o = outcome(c)
         assert (o.icon, o.title) == (Icon.CRITICAL, "Unexpected error")
@@ -1613,7 +1613,7 @@ class TestErrors:
     def test_a_panic_fails_the_run_and_is_logged(self, log: list[str]) -> None:
         c = opened(run=Scripted(outcome=Panic("boom"))).controller
 
-        c.run()
+        c.smooth()
 
         assert c.state is State.FAILED
         assert outcome(c).detail.startswith("Panic: boom")
@@ -1646,7 +1646,7 @@ class TestErrors:
         run = Scripted(outcome=ending, stages=STAGES[:3], during=during)
         c = opened(run=run).controller
 
-        c.run()
+        c.smooth()
 
         assert c.state is State.FAILED
         assert outcome(c).warnings == ("Cannot read the project file",)
@@ -1664,7 +1664,7 @@ class TestClose:
         p = opened()
         p.scripted.during = lambda _stage: asks.append(p.controller.close_asks)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert asks == [True] * 3 + [False] * 2
 
@@ -1681,7 +1681,7 @@ class TestClose:
         run = p.scripted
         run.outcome = STOPPED
         run.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert answers == [False]
         assert lines == [Line("Closing", " after the commit…")]
@@ -1703,7 +1703,7 @@ class TestClose:
 
         run = p.scripted
         run.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert answers == [False, False]
         assert stops == [False]
@@ -1718,7 +1718,7 @@ class TestClose:
 
         p.scripted.outcome = KiCadConnectionError("gone")
         p.scripted.during = during
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.closed == [True]
 
@@ -1786,7 +1786,7 @@ class TestPipeline:
         board = l_board()
         p = connected(board)
 
-        p.controller.run()
+        p.controller.smooth()
 
         c = p.controller
         assert board.calls == COMMIT_CALLS
@@ -1812,7 +1812,7 @@ class TestPipeline:
                 c.stop()
 
         p.watchers.append(notify)
-        p.controller.run()
+        p.controller.smooth()
 
         assert board.calls == COMMIT_CALLS
         assert outcome(p.controller).title == "Stopped"
@@ -1829,7 +1829,7 @@ class TestPipeline:
                 c.stop()
 
         p.watchers.append(notify)
-        p.controller.run()
+        p.controller.smooth()
 
         assert board.calls == []
         assert outcome(p.controller).title == "Stopped; nothing changed"
@@ -1840,7 +1840,7 @@ class TestPipeline:
         board = l_board(push_error=KiCadConnectionError("gone"))
         p = connected(board)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert p.controller.state is State.FAILED
         assert outcome(p.controller).title == "The commit may have landed"
@@ -1851,7 +1851,7 @@ class TestPipeline:
         board = free_via_board()
         p = connected(board)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert outcome(p.controller).title == "Settled"
         assert rows(p.controller)["Scope"] == (
@@ -1866,6 +1866,6 @@ class TestPipeline:
         board.selection = []
         p = connected(board)
 
-        p.controller.run()
+        p.controller.smooth()
 
         assert rows(p.controller)["Scope"] == "Whole board of 2 tracks, 0 vias"

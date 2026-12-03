@@ -107,7 +107,7 @@ STOP_HINT = "Stop (Esc) ends optimizing and commits the best result so far."
 TOO_LATE_HINT = "Too late to stop: the result is being simplified and committed."
 STOPPING_HINT = "Will commit the best result so far."
 COMMITTING_HINT = "Committing as one undo step…"
-RUN_TIP = "Smooth the scope shown at the top"
+SMOOTH_TIP = "Smooth the scope shown at the top"
 STOP = "Stop"
 STOPPING = "Stopping…"
 
@@ -253,7 +253,7 @@ class Controller:
         post: Post,
         spawn: Spawn,
         probe: Callable[[BoardId | None], Probe],
-        run: RunSmooth = run_smooth,
+        smooth: RunSmooth = run_smooth,
         clock: Callable[[], float] = monotonic,
         notify: Callable[[], None] = lambda: None,
         closable: Callable[[], None] = lambda: None,
@@ -261,7 +261,7 @@ class Controller:
         self._post = post
         self._spawn = spawn
         self._probe = probe
-        self._run = run
+        self._smooth = smooth
         self._clock = clock
         self._notify = notify
         self._closable = closable
@@ -426,7 +426,7 @@ class Controller:
             return False
 
     @property
-    def run_enabled(self) -> bool:
+    def smooth_enabled(self) -> bool:
         return (
             self._state in _SETTLED
             and not self.invalid
@@ -434,8 +434,8 @@ class Controller:
         )
 
     @property
-    def run_tip(self) -> str:
-        return "\n".join(self.invalid.values()) or RUN_TIP
+    def smooth_tip(self) -> str:
+        return "\n".join(self.invalid.values()) or SMOOTH_TIP
 
     @property
     def stop_enabled(self) -> bool:
@@ -659,8 +659,8 @@ class Controller:
         self._revealed &= self.invalid.keys()
         self._notify()
 
-    def run(self) -> bool:
-        """Start a run, if Run is enabled; with an invalid field, show
+    def smooth(self) -> bool:
+        """Start a smooth, if Smooth is enabled; with an invalid field, show
         every field's message instead. Whether it started."""
         values = self._read
         if isinstance(values, Invalid):
@@ -668,7 +668,7 @@ class Controller:
                 self._revealed |= values.messages.keys()
                 self._notify()
             return False
-        if not self.run_enabled:
+        if not self.smooth_enabled:
             return False
         options = smooth_options(values)
         self._run_scope = self.scope_line
@@ -690,7 +690,7 @@ class Controller:
         self._failed_optimizing = False
         self._notify()
         stop = self._stop
-        run = self._run
+        run = self._smooth
         post = self._post
 
         def work() -> None:
