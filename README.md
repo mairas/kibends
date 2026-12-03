@@ -156,7 +156,7 @@ the panel, or pass `--equal-weight`, so that every track weighs the same
 
 ## Command line
 
-`kibends smooth` does the same as the panel's Run. It needs a
+`kibends smooth` does the same as the panel's Smooth. It needs a
 selection; `--all` smooths the whole board:
 
 ```sh
