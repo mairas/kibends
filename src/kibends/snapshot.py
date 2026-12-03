@@ -453,7 +453,7 @@ class LayerSnapshot:
                 if v.net == net
             ),
             *(
-                SameNetTrack(_touching(t.centreline), t.width)
+                SameNetTrack(touching_line(t.centreline), t.width)
                 for t in self.tracks
                 if t.net == net
             ),
@@ -481,7 +481,7 @@ def _drill_filled(pad: Pad) -> BaseGeometry:
     )
 
 
-def _touching(centreline: LineString) -> LineString | Point:
+def touching_line(centreline: LineString) -> LineString | Point:
     """A track's centreline as copper it touches: a zero-length one is its
     point, as shapely's empty-length line meets nothing."""
     if centreline.length == 0.0:
@@ -1501,7 +1501,7 @@ def _tracks_meet(shape: BaseGeometry, tracks: Sequence[Track]) -> bool:
     """Whether the copper of any of `tracks` meets `shape`."""
     if not tracks:
         return False
-    lines = [_touching(t.centreline) for t in tracks]
+    lines = [touching_line(t.centreline) for t in tracks]
     reach = [t.width / 2 for t in tracks]
     gaps = shapely.distance(lines, shape)  # pyright: ignore[reportUnknownMemberType]
     return bool((gaps <= reach).any())
