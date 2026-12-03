@@ -512,6 +512,14 @@ class TestClearance:
             [(HOP, Reason.CONFLICT), (("k.v1", "k.v2"), Reason.CONFLICT)],
         )
 
+    def test_crossing_paths_moved_to_different_layers_both_move(self) -> None:
+        across = hop("h", [(5, 5), (10, 5)], layer=F, to=IN1)
+        down = hop("k", [(7.5, 2.5), (7.5, 7.5)], "PWR", layer=B, to=IN2)
+
+        judged = judge(board_of(across, down, layers=FOUR_LAYERS))
+
+        assert moved(judged) == [HOP, ("k.v1", "k.v2")]
+
     def test_two_moved_paths_of_one_net_crossing_both_move(self) -> None:
         across = hop("h", [(5, 5), (10, 5)], layer=F, to=IN1)
         down = hop("k", [(7.5, 2.5), (7.5, 7.5)], layer=B, to=IN1)
