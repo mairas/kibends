@@ -120,6 +120,11 @@ pub enum Override {
 /// A set's item that is not the field's.
 const ABSENT: u32 = u32::MAX;
 
+/// Far above the round-off in a measured distance between two items of a
+/// board, so that two boxes this much farther apart than a reach hold no
+/// copper the measure would find within it.
+const BOX_ROUND_OFF: f64 = 1e-9;
+
 /// Copper as `StaticEdges::clearance_obstacles` joins it: its net, the
 /// layer it counts on and how far it reaches beyond its geometry, mm.
 #[derive(Clone, Copy)]
@@ -457,34 +462,37 @@ impl StaticEdges {
         self.shape(a).shape_distance(self.shape(b)) <= reach
     }
 
+    /// Each pair of pieces is looked for from the wider, or of two as wide
+    /// from the first: its search, twice its extent, reaches as far as both
+    /// extents. A pair whose boxes lie farther apart than both extents, by
+    /// more than BOX_ROUND_OFF, is left apart unmeasured, since copper lies
+    /// in its box grown by its extent. Among many close pads, such as a
+    /// proto area, a wide piece elsewhere so widens no pad's search, and
+    /// what a wide piece's search finds is mostly such a pair.
     fn joined_copper(&self) -> Vec<u32> {
         let pieces = self.pieces();
-        let widest = pieces
-            .iter()
-            .flatten()
-            .map(|p| p.extent)
-            .fold(0.0, f64::max);
+        let bounds = |item: usize| {
+            let (set, k) = self.at(item);
+            set.bounds(k)
+        };
         let mut sets = UnionFind::new(self.obstacle_count);
         for (a, piece) in pieces.iter().enumerate() {
-            let Some(p) = piece else {
+            let (Some(p), Some([x0, y0, x1, y1])) = (piece, bounds(a)) else {
                 continue;
             };
-            let (set, k) = self.at(a);
-            let Some([x0, y0, x1, y1]) = set.bounds(k) else {
-                continue;
-            };
-            // Two pieces overlap within both their extents; the box reaches
-            // as far as the widest piece could.
-            let r = p.extent + widest + TOUCH_TOLERANCE;
+            let r = 2.0 * p.extent + TOUCH_TOLERANCE + BOX_ROUND_OFF;
             let meeting = self.mapped(|s| s.tree().meeting(V2::new(x0, y0), V2::new(x1, y1), r));
             for b in meeting {
-                let Some(q) = pieces[b] else {
+                let (Some(q), Some([u0, v0, u1, v1])) = (pieces[b], bounds(b)) else {
                     continue;
                 };
-                if b <= a || q.net != p.net || q.layer != p.layer {
+                let first = q.extent < p.extent || q.extent == p.extent && a < b;
+                if b == a || !first || q.net != p.net || q.layer != p.layer {
                     continue;
                 }
-                if self.touch(a, b, p.reach(q)) {
+                let reach = p.reach(q);
+                let apart = (u0 - x1).max(x0 - u1).max(v0 - y1).max(y0 - v1);
+                if apart <= reach + BOX_ROUND_OFF && self.touch(a.min(b), a.max(b), reach) {
                     sets.join(self.obstacles[a] as usize, self.obstacles[b] as usize);
                 }
             }
