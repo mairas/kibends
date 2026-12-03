@@ -3,7 +3,9 @@ and the `SmoothOptions` they give (`SmoothValues`, `smooth_options`), the
 checks on the fields the panel edits (`PanelFields`, `read_panel`) and on
 the command line's numbers (`finite_problem` and its kin,
 `schedule_problem`), a finished run's figures and summary (`figures`,
-`summary`) and the message for a failure (`error_message`).
+`summary`) and the message for a failure (`error_message`); and an unhop
+run's headline, removed detours and failures (`unhop_headline`,
+`removed_detours`, `unhop_error_message`).
 
 The failure messages follow kistitch's cli.py error mapping (MIT,
 Copyright (c) 2025 Hat Labs Oy).
@@ -48,6 +50,7 @@ from kibends.run import (
     SmoothOptions,
 )
 from kibends.snapshot import SelectionError
+from kibends.unhop import UnhopReport
 
 DEFAULT_REPULSION = 0.5
 DEFAULT_RANGE = 1.0
@@ -74,6 +77,8 @@ MAX_SPACING = 0.1
 obstacle fields' MAX_EDGE_LENGTH are tuned to it."""
 DEFAULT_SCHEDULE = (*DEFAULT_SETTINGS.coarse_spacings, DEFAULT_SETTINGS.spacing)
 
+UNHOP_REASONS = "`kibends unhop -v` gives reasons"
+STOPPED_MESSAGE = "Stopped: nothing committed"
 BUSY_MESSAGE = (
     "KiCad is busy — close any open tool or dialog in the PCB editor and retry"
 )
@@ -470,3 +475,48 @@ def error_message(error: BaseException) -> str:
             )
         case _:
             return f"Unexpected error: {type(error).__name__}: {error}"
+
+
+def unhop_headline(report: UnhopReport) -> str:
+    """An unhop run's outcome in one line: what it removed, else how many
+    detours it left, else that it found none; or that it stopped."""
+    if report.stopped:
+        return STOPPED_MESSAGE
+    if report.removed:
+        return (
+            f"Removed {counted(len(report.removed), 'detour')} "
+            f"({counted(report.vias, 'via')}) on {counted(report.nets, 'net')}"
+        )
+    if report.left:
+        return f"No detours removed; {report.left} left ({UNHOP_REASONS})"
+    return "No detours found"
+
+
+def removed_detours(report: UnhopReport) -> list[str]:
+    """Each detour an unhop run removed, one line each, with its net, its
+    layers and its vias' positions in the run's frame."""
+    return [
+        f"{r.net}: moved {counted(r.tracks, 'track')} from {r.layer} to "
+        f"{r.to_layer} and deleted the vias at {report.frame.point(r.vias[0])} "
+        f"and {report.frame.point(r.vias[1])}"
+        for r in report.removed
+    ]
+
+
+def unhop_error_message(error: BaseException) -> str:
+    """`error_message`, worded for unhop where smooth's wording would not
+    fit: a selection unhop cannot use, and items changed since the read,
+    which need not be selected."""
+    match error:
+        case SelectionError():
+            return (
+                f"Nothing to unhop: {error}; select both vias of a detour and "
+                "the tracks between them, or nothing for the whole board"
+            )
+        case BoardChangedError():
+            return (
+                "Tracks or vias changed in KiCad since they were read: "
+                f"{', '.join(error.changed)}; run again"
+            )
+        case _:
+            return error_message(error)

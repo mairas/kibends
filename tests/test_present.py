@@ -29,6 +29,7 @@ from kibends.run import (
     ViaReport,
 )
 from kibends.snapshot import SelectionError
+from kibends.unhop import RemovedDetour, UnhopReport
 
 SELECTION = Scope(ScopeKind.SELECTION, 12, 3)
 
@@ -393,3 +394,76 @@ class TestReadPanel:
 
     def test_spacing_values_may_be_separated_by_commas(self) -> None:
         assert read(spacing="0.4, 0.2,0.05").spacing == (0.4, 0.2, 0.05)
+
+
+FRAME = UserFrame((1.0, 2.0))
+
+
+def removed(net: str, x: float = 5.0) -> RemovedDetour:
+    return RemovedDetour(net, ((x, 5.0), (x + 5, 5.0)), "B.Cu", "F.Cu", 3)
+
+
+def unhopped(*detours: RemovedDetour, left: int = 0) -> UnhopReport:
+    return UnhopReport(detours, left, ScopeKind.SELECTION, FRAME)
+
+
+class TestUnhopHeadline:
+    @pytest.mark.parametrize(
+        ("report", "headline"),
+        [
+            (unhopped(removed("SIG")), "Removed 1 detour (2 vias) on 1 net"),
+            (
+                unhopped(removed("SIG"), removed("SIG", 20), removed("CLK"), left=4),
+                "Removed 3 detours (6 vias) on 2 nets",
+            ),
+            (
+                unhopped(left=1),
+                "No detours removed; 1 left (`kibends unhop -v` gives reasons)",
+            ),
+            (
+                unhopped(left=3),
+                "No detours removed; 3 left (`kibends unhop -v` gives reasons)",
+            ),
+            (unhopped(), "No detours found"),
+            (
+                UnhopReport((), 0, ScopeKind.BOARD, FRAME, stopped=True),
+                "Stopped: nothing committed",
+            ),
+        ],
+        ids=["one", "several", "one left", "several left", "none", "stopped"],
+    )
+    def test_words_each_outcome(self, report: UnhopReport, headline: str) -> None:
+        assert present.unhop_headline(report) == headline
+
+    def test_names_each_removed_detour_in_the_user_frame(self) -> None:
+        report = unhopped(removed("SIG"), removed("CLK", 20))
+
+        assert present.removed_detours(report) == [
+            "SIG: moved 3 tracks from B.Cu to F.Cu and deleted the vias at "
+            "(4.000, 3.000) and (9.000, 3.000)",
+            "CLK: moved 3 tracks from B.Cu to F.Cu and deleted the vias at "
+            "(19.000, 3.000) and (24.000, 3.000)",
+        ]
+
+
+class TestUnhopErrorMessage:
+    def test_an_empty_selection_names_unhop(self) -> None:
+        message = present.unhop_error_message(
+            SelectionError("selection has no tracks or vias")
+        )
+
+        assert message.startswith("Nothing to unhop: selection has no tracks or vias")
+        assert "smooth" not in message.lower()
+        assert "nothing for the whole board" in message
+
+    def test_a_changed_item_is_not_called_selected(self) -> None:
+        message = present.unhop_error_message(BoardChangedError(["t1", "v2"]))
+
+        assert message == (
+            "Tracks or vias changed in KiCad since they were read: t1, v2; run again"
+        )
+
+    def test_other_errors_are_worded_as_for_smooth(self) -> None:
+        busy = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+
+        assert present.unhop_error_message(busy) == present.error_message(busy)
