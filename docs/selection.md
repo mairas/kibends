@@ -5,6 +5,11 @@ when the panel runs with nothing selected (or the command line runs with
 `--all`). This page describes how it turns that selection into routes and
 which selected vias move with them.
 
+`kibends unhop` reads the selection, or the whole board when nothing is
+selected, in its own way: a detour counts only when both its vias and
+every track between them are selected
+([Removing layer-change detours](unhop.md#selection)).
+
 ## Chains
 
 kibends works on chains. A chain is a connected piece of selected tracks

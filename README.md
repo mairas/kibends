@@ -82,10 +82,10 @@ Without the `gui` extra you get only the [command line](#command-line).
    `kibends-panel`. A small window opens and stays open between runs.
 3. Select the tracks to smooth, on any copper layers, with the vias that
    may move with them. Select nothing to smooth the whole board. The top
-   line of the panel says what Run will touch.
-4. Press Run. The panel shows the progress and a graph of how much shorter
-   the tracks get. Stop ends optimizing and commits the best result so
-   far.
+   line of the panel says what Smooth will touch.
+4. Press Smooth. The panel shows the progress and a graph of how much
+   shorter the tracks get. Stop ends optimizing and commits the best result
+   so far.
 5. Look at the result in KiCad. The report in the panel says how much
    length the run saved, how many chains and vias it changed, and any
    warnings. One Ctrl+Z in KiCad undoes the whole run.
@@ -98,7 +98,9 @@ again and run again. After a run on a selection, the new tracks and moved
 vias are selected, so a second run needs no new selection. Free vias the
 run added (Add free vias) are left out of the selection.
 
-[The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md) describes its fields and report, and
+The panel's Unhop card removes layer-change detours, a track that hops to the other outer layer and straight back; smooth the changed nets afterwards ([Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md)).
+
+[The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md) describes its cards, fields and reports, and
 [What gets smoothed](https://github.com/mairas/kibends/blob/main/docs/selection.md) how kibends reads a selection.
 
 ## What it changes and what it does not
@@ -154,7 +156,7 @@ the panel, or pass `--equal-weight`, so that every track weighs the same
 
 ## Command line
 
-`kibends smooth` does the same as the panel's Run. It needs a
+`kibends smooth` does the same as the panel's Smooth. It needs a
 selection; `--all` smooths the whole board:
 
 ```sh
@@ -166,12 +168,20 @@ kibends smooth --all       # the whole board, whatever is selected
 Ctrl-C stops a run and commits the best result so far.
 [Command line](https://github.com/mairas/kibends/blob/main/docs/cli.md) lists every option.
 
+`kibends unhop` removes layer-change detours: a track that drops to the
+other outer layer through a via and comes straight back through another
+moves back onto the layer it left, as drawn, and both vias go. It covers
+the selection, or the whole board when nothing is selected; smooth the
+changed nets afterwards. See
+[Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md).
+
 ## Documentation
 
 - [The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md)
 - [What gets smoothed](https://github.com/mairas/kibends/blob/main/docs/selection.md)
 - [Differential pairs](https://github.com/mairas/kibends/blob/main/docs/differential-pairs.md)
 - [Return vias](https://github.com/mairas/kibends/blob/main/docs/return-vias.md)
+- [Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md)
 - [Clearances](https://github.com/mairas/kibends/blob/main/docs/clearances.md)
 - [Command line](https://github.com/mairas/kibends/blob/main/docs/cli.md)
 - [Development](https://github.com/mairas/kibends/blob/main/docs/development.md)

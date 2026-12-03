@@ -2,24 +2,33 @@
 `main` brings an open panel for the same KiCad forward instead of opening
 another, and brings its own window forward at start (`instance`).
 
-`PanelWindow` lays out one column: the scope line (what Run touches),
-the settings (Ground nets, Time limit, Weight by width, Add free vias and
-Allow via in pad, then the rest behind an Advanced disclosure, collapsed
-at launch), the activity area
-(the progress line with the elapsed time, the graph's header, the graph
-(`curve`) and the report area), then Run and Stop. It mirrors its `Controller` on every
-change and keeps no state of its own beyond what the widgets hold and
-whether the run's warnings are shown: each edit hands the controller the
-fields as typed, each field the user leaves is reported (`leave`), and
-each refresh sets the widgets from the controller. A timer ticks the
-controller ten times a second, which sends the probe and keeps the
-elapsed time moving.
+`PanelWindow` lays out one column: the scope line (what an operation
+touches), one card per operation (`card`), then the activity area (the
+progress line with the elapsed time, the report area and Stop), which
+shows the latest run of either operation. The Smooth card, open at
+launch, holds the settings (Ground nets, Time limit, Weight by width, Add
+free vias and Allow via in pad, then the rest behind an Advanced fold,
+folded at launch) and, outside its fold, its status line and the graph's
+header and graph (`curve`), which appear when the first smooth starts and
+then stay. The Unhop card, folded at launch, holds what Unhop does and,
+outside its fold, its status line. Unhop is enabled whenever the panel
+can run, whatever Smooth's fields hold. It mirrors its `Controller` on
+every change and keeps no state of its own beyond what the widgets hold,
+which parts are open and whether the run's warnings are shown: each edit
+hands the controller the fields as typed, each field the user leaves is
+reported (`leave`), and each refresh sets the widgets from the
+controller. A timer
+ticks the controller ten times a second, which sends the probe and keeps
+the elapsed time and the status lines' ages moving.
 
-Return runs from anywhere, unless a button other than Stop or a
-checkbox has focus, which it then activates; it never stops a run. Esc
-stops and never closes the window. Closing
-while the run can still stop asks first; later in a run the window waits
-for the run to end (`Controller.close`).
+Return activates the focused button or checkbox and otherwise does
+nothing, as in kistitch; it never activates Stop, so it never stops a
+run. Focus moves to Stop as a run starts and back to the button of the
+operation that ran as it ends. Esc stops and never closes the window.
+Closing while the run can still stop asks first, in the running
+operation's words; later in a run the window waits for the run to end
+(`Controller.close`). A question still open when the run can no longer
+stop goes away unanswered, and the window stays open on the outcome.
 
 The panel draws in Qt's Fusion style (`STYLE`) on every platform, as
 kistitch's does: macOS's native style draws the Advanced disclosure as a
@@ -42,19 +51,25 @@ from functools import partial
 from itertools import pairwise
 from typing import cast
 
-from PySide6.QtCore import QEvent, QMimeData, QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QMimeData,
+    QObject,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
     QFocusEvent,
     QFont,
     QGuiApplication,
-    QIcon,
     QKeyEvent,
     QKeySequence,
-    QPainter,
     QPalette,
-    QPixmap,
     QResizeEvent,
     QShortcut,
     QShowEvent,
@@ -74,22 +89,25 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStyle,
-    QStyleOption,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from kibends.panel.card import Card, fixes_text, fold_button, fold_icon
 from kibends.panel.controller import (
     ADVANCED,
     STOP,
     STOPPING,
+    UNHOP_TIP,
     Controller,
     Icon,
     Line,
+    Operation,
     Outcome,
     RunSmooth,
+    RunUnhop,
     Spawn,
+    State,
 )
 from kibends.panel.curve import LengthGraph, secondary, small
 from kibends.panel.instance import (
@@ -104,6 +122,7 @@ from kibends.panel.instance import (
 from kibends.panel.probe import BoardId, Probe, Prober
 from kibends.present import Field, PanelFields
 from kibends.run import run_smooth
+from kibends.unhop import run_unhop
 
 TICK_MS = 100
 """How often the window ticks its controller and the elapsed time."""
@@ -119,6 +138,8 @@ DETAIL_LINES = 4
 NET_LINES = 3
 """The ground net list's most lines before it scrolls."""
 BUTTON_WIDTH = 88
+STOPPING_PAD = 24
+"""px a button needs beyond its text's width."""
 ERROR_LIGHT = "#C4161C"
 ERROR_DARK = "#FF6B62"
 DARK = 0.5
@@ -127,11 +148,14 @@ STYLE = "Fusion"
 """Qt's style for the panel, the same on every platform."""
 KICAD_PANEL = QColor("#ECECEC")
 """The background of KiCad's own panels in its light theme."""
-WARNING_ICON = 14
 MESSAGE_ICON = 12
 HEADLINE_ICON = 16
-ARROW = 10
 GRID_GAP = 12
+UNHOP_TEXT = (
+    "Moves a track that hops to the other outer layer and straight back, and "
+    "deletes both vias. In a selection, select both vias and the whole hop. "
+    "Refill zones afterwards."
+)
 
 ATTRIBUTES = {
     Field.GROUND_NETS: "ground_nets",
@@ -446,6 +470,8 @@ class ReportArea(QWidget):
             widget.setVisible(not is_hint)
         for label in (*self.keys, *self.values):
             self.grid.removeWidget(label)
+            # Hidden now: deleteLater waits for the event loop.
+            label.hide()
             label.deleteLater()
         self.keys, self.values = [], []
         if isinstance(outcome, str):
@@ -493,7 +519,9 @@ class ReportArea(QWidget):
     def toggle_warnings(self) -> None:
         self.warnings_shown = not self.warnings_shown
         self._label_warnings()
-        self._show_detail("\n".join(self.warnings) if self.warnings_shown else "")
+        outcome = self.outcome
+        detail = outcome.detail if isinstance(outcome, Outcome) else ""
+        self._show_detail("\n".join(self.warnings) if self.warnings_shown else detail)
         self.updateGeometry()
 
     def _label_warnings(self) -> None:
@@ -517,6 +545,7 @@ class PanelWindow(QWidget):
         probe: Callable[[BoardId | None], Probe],
         run: RunSmooth,
         *,
+        unhop: RunUnhop,
         spawn: Spawn,
     ) -> None:
         super().__init__()
@@ -529,7 +558,8 @@ class PanelWindow(QWidget):
             post=self.poster.post,
             spawn=spawn,
             probe=probe,
-            run=run,
+            smooth=run,
+            unhop=unhop,
             notify=self.refresh,
             closable=self._closable,
         )
@@ -555,10 +585,13 @@ class PanelWindow(QWidget):
         self.free_vias = QCheckBox("Add free vias")
         self.free_vias_caption = QLabel()
         self.restore = QPushButton("Restore defaults")
-        self.disclosure = QToolButton()
-        self.disclosure.setAutoRaise(True)
-        self.disclosure.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.disclosure = fold_button()
         self.advanced = QWidget()
+        self.smooth_card = Card("Smooth", "S&mooth")
+        self.smooth_button = self.smooth_card.button
+        self.unhop_card = Card("Unhop", "&Unhop")
+        self.unhop_button = self.unhop_card.button
+        self.unhop_button.setToolTip(UNHOP_TIP)
         self.progress = QLabel()
         self.progress.setTextFormat(Qt.TextFormat.RichText)
         self.progress.setWordWrap(True)
@@ -571,13 +604,9 @@ class PanelWindow(QWidget):
         self.graph_figure = QLabel()
         self.graph_figure.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.graph = LengthGraph()
+        self.graph_box = QWidget()
         self.report = ReportArea()
         self.stop_button = QPushButton(f"&{STOP}")
-        self.run_button = QPushButton("&Run")
-        self.run_button.setDefault(True)
-        self.stop_button.setToolTip(
-            "Stop optimizing and commit the best result so far (Esc)"
-        )
         self.captions: list[QLabel] = [
             self.ground_caption,
             self.free_vias_caption,
@@ -605,7 +634,10 @@ class PanelWindow(QWidget):
         self.disclosure.clicked.connect(
             lambda: self._disclose(not self.advanced.isVisible())
         )
-        self.run_button.clicked.connect(self.attempt_run)
+        self.smooth_button.clicked.connect(self.attempt_run)
+        self.unhop_button.clicked.connect(self.controller.unhop)
+        for card in (self.smooth_card, self.unhop_card):
+            card.folded.connect(self._fit)
         self.stop_button.clicked.connect(self.controller.stop)
         QShortcut(QKeySequence.StandardKey.Close, self).activated.connect(self.close)
         self._timer = QTimer(self)
@@ -614,6 +646,8 @@ class PanelWindow(QWidget):
         self._timer.start()
         self._backdrop()
         self._recolour()
+        self.unhop_card.set_open(False)
+        self.graph_box.hide()
         self._disclose(False)
         self.setFocus()
         self.refresh()
@@ -628,6 +662,8 @@ class PanelWindow(QWidget):
         top = rule()
         top.setMinimumWidth(MIN_WIDTH - MARGINS[0] - MARGINS[2])
         column.addWidget(top)
+        column.addWidget(self.smooth_card)
+        column.addWidget(self.unhop_card)
 
         settings = QGridLayout()
         settings.setHorizontalSpacing(8)
@@ -665,9 +701,9 @@ class PanelWindow(QWidget):
         settings.addWidget(self.free_vias_caption, 6, 1)
         settings.addWidget(self.via_in_pad, 7, 1)
         settings.addWidget(self.via_in_pad_caption, 8, 1)
-        column.addLayout(settings)
-
-        column.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
+        smooth = self.smooth_card.body
+        smooth.addLayout(settings)
+        smooth.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
         advanced = QGridLayout(self.advanced)
         advanced.setContentsMargins(0, 0, 0, 4)
         advanced.setHorizontalSpacing(8)
@@ -712,33 +748,48 @@ class PanelWindow(QWidget):
             "fast, the last adds detail.",
         )
         advanced.addWidget(self.restore, line, 0, 1, 2, Qt.AlignmentFlag.AlignRight)
-        column.addWidget(self.advanced)
+        smooth.addWidget(self.advanced)
+
+        graph = QVBoxLayout(self.graph_box)
+        graph.setContentsMargins(0, 0, 0, 0)
+        graph.setSpacing(0)
+        header = QHBoxLayout()
+        header.addWidget(self.graph_title, 1)
+        header.addWidget(self.graph_figure)
+        self.captions += [self.graph_title, self.graph_figure]
+        graph.addLayout(header)
+        graph.addWidget(self.graph)
+        self.smooth_card.add_below(self.graph_box)
+
+        description = QLabel(UNHOP_TEXT)
+        description.setWordWrap(True)
+        self.captions.append(description)
+        self.unhop_card.body.addWidget(description)
         column.addWidget(rule())
 
         progress = QHBoxLayout()
         progress.addWidget(self.progress, 1)
         progress.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignTop)
         column.addLayout(progress)
-        header = QHBoxLayout()
-        header.addWidget(self.graph_title, 1)
-        header.addWidget(self.graph_figure)
-        self.captions += [self.graph_title, self.graph_figure]
-        column.addLayout(header)
-        column.addWidget(self.graph)
         column.addWidget(self.report, 1)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        for button in (self.run_button, self.stop_button):
-            width = max(
-                BUTTON_WIDTH, button.sizeHint().width(), self._stopping_width(button)
-            )
-            button.setMinimumWidth(width)
-            buttons.addWidget(button)
+        buttons.addWidget(self.stop_button)
         column.addLayout(buttons)
+        actions = (self.smooth_button, self.unhop_button, self.stop_button)
+        width = max(
+            BUTTON_WIDTH,
+            *(b.sizeHint().width() for b in actions),
+            self.stop_button.fontMetrics().horizontalAdvance(STOPPING) + STOPPING_PAD,
+        )
+        for button in actions:
+            button.setMinimumWidth(width)
         for label in self.captions:
             label.setFont(small(label.font()))
 
         order: list[QWidget] = [
+            self.smooth_card.fold,
+            self.smooth_button,
             self.nets,
             self.use_detected,
             self.edits[Field.TIME_LIMIT],
@@ -749,16 +800,12 @@ class PanelWindow(QWidget):
             *(self.edits[f] for f in Field if f in ADVANCED and f is not Field.SPACING),
             self.edits[Field.SPACING],
             self.restore,
-            self.run_button,
+            self.unhop_card.fold,
+            self.unhop_button,
             self.stop_button,
         ]
         for first, second in pairwise(order):
             QWidget.setTabOrder(first, second)
-
-    def _stopping_width(self, button: QPushButton) -> int:
-        if button is not self.stop_button:
-            return 0
-        return button.fontMetrics().horizontalAdvance(STOPPING) + 24
 
     def _caption_rows(
         self, grid: QGridLayout, line: int, fields: tuple[Field, ...], text: str
@@ -831,6 +878,15 @@ class PanelWindow(QWidget):
         self.free_vias_caption.setText(free.caption)
         self.restore.setEnabled(editable)
         self._label_disclosure()
+        self.smooth_card.set_fixes(len(c.invalid))
+        self._show_status()
+        if (
+            c.state is State.RUNNING
+            and c.operation is Operation.SMOOTH
+            and self.graph_box.isHidden()
+        ):
+            self.graph_box.show()
+            self._fit()
 
         line = c.progress_line
         self.progress.setText(rich(line))
@@ -847,65 +903,66 @@ class PanelWindow(QWidget):
         self.report.set_outcome(c.report)
         label = c.stop_label
         self.stop_button.setText(f"&{label}" if label == STOP else label)
-        self._enable_buttons(c.run_enabled, c.stop_enabled)
-        self.run_button.setToolTip(c.run_tip)
+        self.stop_button.setToolTip(c.stop_tip)
+        self._enable_buttons(
+            {
+                self.smooth_button: c.smooth_enabled,
+                self.unhop_button: c.unhop_enabled,
+                self.stop_button: c.stop_enabled,
+            },
+            self.smooth_button
+            if c.operation is Operation.SMOOTH
+            else self.unhop_button,
+        )
+        self.smooth_button.setToolTip(c.smooth_tip)
+        self._drop_question()
 
-    def _enable_buttons(self, run: bool, stop: bool) -> None:
-        """Enable Run and Stop as given. Focus on a button that turns off
-        moves to the other if it is on, else to the window, which takes
-        Return and Esc as well, and back to Run once it is on; at launch it
-        goes to Run once Run is first on."""
+    def _drop_question(self) -> None:
+        """Take the question on closing away once the run can no longer
+        stop, so that the window stays open on its outcome."""
+        box = self.confirm
+        if box is not None and not self.controller.close_asks:
+            self.confirm = None
+            box.done(0)
+
+    def _show_status(self) -> None:
+        for card, operation in (
+            (self.smooth_card, Operation.SMOOTH),
+            (self.unhop_card, Operation.UNHOP),
+        ):
+            text = self.controller.status(operation)
+            if card.status.text() != text:
+                card.status.setText(text)
+
+    def _enable_buttons(
+        self, enabled: dict[QPushButton, bool], home: QPushButton
+    ) -> None:
+        """Enable the buttons as given. Focus on a button that turns off
+        moves to Stop if it is on, else to `home`, the button of the latest
+        run's operation, if that is on, else to the window, which takes Esc
+        as well, and back to `home` once it is on; at launch it goes to
+        Smooth once Smooth is first on."""
         focus = self.focusWidget()
         parked = focus is self or not self._focused
-        for button, on, other, other_on in (
-            (self.run_button, run, self.stop_button, stop),
-            (self.stop_button, stop, self.run_button, run),
-        ):
-            if focus is button and not on:
-                if other_on:
-                    other.setEnabled(True)
-                    other.setFocus()
-                else:
-                    self.setFocus()
-        self.run_button.setEnabled(run)
-        self.stop_button.setEnabled(stop)
-        if run and parked:
+        if isinstance(focus, QPushButton) and not enabled.get(focus, True):
+            if enabled[self.stop_button]:
+                self.stop_button.setEnabled(True)
+                self.stop_button.setFocus()
+            else:
+                parked = True
+                self.setFocus()
+        for button, on in enabled.items():
+            button.setEnabled(on)
+        if enabled[home] and parked:
             self._focused = True
-            self.run_button.setFocus()
+            home.setFocus()
 
     def _label_disclosure(self) -> None:
         fixes = self.controller.advanced_fixes
-        warn = fixes > 0 and not self.advanced.isVisible()
-        text = "&Advanced"
-        if warn:
-            text += f" — {fixes} field{' needs' if fixes == 1 else 's need'} a fix"
-        self.disclosure.setText(text)
-        self.disclosure.setIcon(self._disclosure_icon(self.advanced.isVisible(), warn))
-
-    def _disclosure_icon(self, shown: bool, warn: bool) -> QIcon:
-        """The disclosure's arrow, followed by a warning sign if `warn`."""
-        ratio = self.devicePixelRatioF()
-        width = ARROW + (4 + WARNING_ICON if warn else 0)
-        pixmap = QPixmap(QSize(round(width * ratio), round(WARNING_ICON * ratio)))
-        pixmap.setDevicePixelRatio(ratio)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        option = QStyleOption()
-        option.initFrom(self.disclosure)
-        option.rect = QRect(0, (WARNING_ICON - ARROW) // 2, ARROW, ARROW)
-        arrow = (
-            QStyle.PrimitiveElement.PE_IndicatorArrowDown
-            if shown
-            else QStyle.PrimitiveElement.PE_IndicatorArrowRight
-        )
-        self.style().drawPrimitive(arrow, option, painter, self.disclosure)
-        if warn:
-            sign = self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning)
-            sign.paint(painter, ARROW + 4, 0, WARNING_ICON, WARNING_ICON)
-        painter.end()
-        icon = QIcon(pixmap)
-        self.disclosure.setIconSize(QSize(width, WARNING_ICON))
-        return icon
+        shown = self.advanced.isVisible()
+        warn = fixes > 0 and not shown
+        self.disclosure.setText("&Advanced" + (fixes_text(fixes) if warn else ""))
+        self.disclosure.setIcon(fold_icon(self.disclosure, shown, warn))
 
     def _edited(self) -> None:
         texts = {ATTRIBUTES[f]: e.text() for f, e in self.edits.items()}
@@ -921,30 +978,27 @@ class PanelWindow(QWidget):
     def _disclose(self, shown: bool) -> None:
         self.advanced.setVisible(shown)
         self._label_disclosure()
+        self._fit()
+
+    def _fit(self) -> None:
+        """Fit the window's height to what it shows."""
+        # The cards' own layouts update on posted events; the window's
+        # minimum is stale until they have.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         layout = self.layout()
         if isinstance(layout, QLayout):
             layout.activate()
         self.resize(self.width(), self.sizeHint().height())
 
     def attempt_run(self) -> None:
-        """Run, after taking in the field that has focus; with an invalid
-        field, show every message and go to the first."""
+        """Smooth, after taking in the field that has focus."""
         focus = self.focusWidget()
         for f, edit in self.edits.items():
             if focus is edit:
                 self.controller.leave(f)
         if focus is self.nets:
             self.controller.leave(Field.GROUND_NETS)
-        if self.controller.run():
-            return
-        first = self.controller.first_invalid
-        if first is None:
-            return
-        if first in ADVANCED:
-            self._disclose(True)
-        edit = self.edits[first]
-        edit.setFocus()
-        edit.selectAll()
+        self.controller.smooth()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
@@ -952,13 +1006,8 @@ class PanelWindow(QWidget):
             focus = self.focusWidget()
             # Never Stop: focus moves to it as a run starts, and a second
             # or held Return must not stop the run; Esc stops.
-            if isinstance(focus, QAbstractButton) and focus not in (
-                self.run_button,
-                self.stop_button,
-            ):
+            if isinstance(focus, QAbstractButton) and focus is not self.stop_button:
                 focus.click()
-            else:
-                self.attempt_run()
             event.accept()
         elif key == Qt.Key.Key_Escape:
             self.controller.stop()
@@ -970,12 +1019,14 @@ class PanelWindow(QWidget):
         # Sized once shown, when the style's metrics apply.
         if not self._sized:
             self._sized = True
-            self.resize(WIDTH, self.sizeHint().height())
+            self.resize(WIDTH, self.height())
+            self._fit()
         super().showEvent(event)
 
     def _tick(self) -> None:
         self.controller.tick()
         self.elapsed.setText(self.controller.elapsed)
+        self._show_status()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
@@ -1041,7 +1092,7 @@ class PanelWindow(QWidget):
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("A run is in progress")
         box.setText("A run is in progress")
-        box.setInformativeText("Stop it and commit the best result so far, then close?")
+        box.setInformativeText(self.controller.close_question)
         stop = box.addButton("Stop and close", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Keep running", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(stop)
@@ -1049,7 +1100,8 @@ class PanelWindow(QWidget):
 
         def answered(button: QAbstractButton) -> None:
             self.confirm = None
-            if button is stop and self.controller.close():
+            c = self.controller
+            if button is stop and c.close_asks and c.close():
                 self.close()
             self.refresh()
 
@@ -1101,7 +1153,7 @@ def main() -> None:
     outcome, server = claim(server_name(kicad_socket(), kicad_token()))
     if outcome == Claim.RAISED:
         return
-    window = PanelWindow(Prober(), run_smooth, spawn=start_thread)
+    window = PanelWindow(Prober(), run_smooth, unhop=run_unhop, spawn=start_thread)
     serve(server, partial(bring_forward, window))
     bring_forward(window)
     window.controller.tick()

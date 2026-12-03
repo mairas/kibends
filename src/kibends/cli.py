@@ -14,6 +14,12 @@ KiCad refuses for another reason, which only warns, and the selection
 after the push (`commit._select`), logged at debug since the commit has
 landed.
 
+`unhop` prints its outcome headline (`present.unhop_headline`), saying
+where to find why detours it left stay (`UNHOP_REASONS`), and logs
+each removed detour; `run_unhop` logs each detour it leaves at debug. Its
+first Ctrl-C while reading is its `stop`, which commits nothing; its
+failures are worded by `present.unhop_error_message`.
+
 `kibends-panel` (`panel_main`) opens the panel (`kibends.panel`), imported
 only then, since PySide6 comes with the `gui` extra; without it the command
 says how to install it. `kibends` never imports it. Both commands take
@@ -47,11 +53,15 @@ from kibends.present import (
     DEFAULT_SCHEDULE,
     MAPPED_ERRORS,
     MAX_SPACING,
+    STOPPED_MESSAGE,
     SmoothValues,
     error_message,
     non_negative_problem,
     positive_problem,
+    removed_detours,
     schedule_problem,
+    unhop_error_message,
+    unhop_headline,
 )
 from kibends.results import Termination
 from kibends.run import (
@@ -62,6 +72,7 @@ from kibends.run import (
     Stage,
     run_smooth,
 )
+from kibends.unhop import run_unhop
 
 CLEARANCE_FLAGS = {
     "edge": "--edge-clearance",
@@ -79,6 +90,7 @@ GUI_EXTRA_EXIT = 3
 failure (1) and a usage error (2): the KiCad plugin's launcher keys on it
 to offer adding the extra, and keeps its own copy, since it cannot import
 kibends."""
+UNHOP_REASONS = "`kibends unhop -v` gives reasons"
 STOPPING_MESSAGE = "Stopping; press Ctrl-C again to abort"
 
 DEFAULT_LOG_LEVEL = "INFO"
@@ -92,13 +104,15 @@ def _fail(message: str, code: int = 1) -> NoReturn:
 
 
 @contextmanager
-def _exit_on_failure() -> Generator[None]:
-    """Report an expected failure as one log line, worded by
-    `present.error_message`, and exit 1."""
+def _exit_on_failure(
+    message: Callable[[BaseException], str] = error_message,
+) -> Generator[None]:
+    """Report an expected failure as one log line, worded by `message`, and
+    exit 1."""
     try:
         yield
     except MAPPED_ERRORS as e:
-        _fail(error_message(e))
+        _fail(message(e))
 
 
 @contextmanager
@@ -165,6 +179,22 @@ def smooth(options: SmoothOptions) -> None:
         )
     elif options.dry_run:
         logger.info("Dry run: nothing committed")
+
+
+def unhop() -> None:
+    """Remove the detours selected in KiCad, or every one on the board when
+    nothing is selected, and print the outcome. The first Ctrl-C before the
+    commit stops the run, which then commits nothing
+    (`_first_interrupt_stops`)."""
+    with _first_interrupt_stops() as (stop, on_stage):
+        report = run_unhop(stop=stop, on_stage=on_stage)
+    if report.stopped:
+        logger.info(STOPPED_MESSAGE)
+        return
+    for line in removed_detours(report):
+        logger.info(line)
+    reasons = "" if report.removed or not report.left else f" ({UNHOP_REASONS})"
+    print(unhop_headline(report) + reasons)
 
 
 def format_outcome(report: OptimizerReport) -> str:
@@ -252,7 +282,9 @@ class _Schedule(argparse.Action):
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="kibends", description="Smooth KiCad tracks through the IPC API."
+        prog="kibends",
+        description="Smooth KiCad tracks, or remove layer-change detours, "
+        "through the IPC API.",
     )
     _add_version(parser)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -477,6 +509,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "Ignored with --attraction 0",
     )
     _add_verbose(smooth_parser)
+    unhop_parser = subparsers.add_parser(
+        "unhop",
+        help="Remove layer-change detours from the selection, or from the whole "
+        "board when nothing is selected",
+        description="Move each track that hops to the other outer layer and "
+        "straight back onto the layer it left, as drawn, and delete both vias, "
+        "where the moved copper keeps clearance there. In a selection, select "
+        "both vias and every track of the hop. Refill the zones afterwards.",
+    )
+    _add_verbose(unhop_parser)
     return parser.parse_args(argv)
 
 
@@ -551,6 +593,11 @@ def execute_smooth(args: argparse.Namespace) -> None:
         smooth(options)
 
 
+def execute_unhop() -> None:
+    with _exit_on_failure(unhop_error_message):
+        unhop()
+
+
 def panel_main(argv: Sequence[str] | None = None) -> None:
     """The `kibends-panel` command."""
     args = parse_panel_args(argv)
@@ -590,5 +637,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     match args.command:
         case "smooth":
             execute_smooth(args)
+        case "unhop":
+            execute_unhop()
         case _:
             assert_never(args.command)

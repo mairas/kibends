@@ -2,7 +2,8 @@
 
 `kibends smooth` runs the same smoothing as the panel, without a window.
 It smooths the tracks and vias selected in KiCad's PCB editor, or the
-whole board with `--all`.
+whole board with `--all`. `kibends unhop` removes layer-change detours
+([below](#removing-detours)).
 
 ```sh
 kibends smooth --dry-run --plot chain.png   # look first
@@ -99,3 +100,27 @@ close the result gets to the optimum.
 
 A run uses every CPU core. Set the environment variable
 `RAYON_NUM_THREADS=N` to use N threads instead; the result is the same.
+
+## Removing detours
+
+`kibends unhop` removes layer-change detours: a track that drops to the
+other outer layer through a via and comes straight back through another.
+It covers the selection, or the whole board when nothing is selected, and
+takes no options but `--verbose` (`-v`).
+[Removing layer-change detours](unhop.md) describes what counts as a
+detour and why one stays.
+
+It logs each detour it removes, with its net and its vias' positions, and
+prints one line:
+
+```
+Removed 2 detours (4 vias) on 2 nets
+```
+
+or ``No detours removed; 3 left (`kibends unhop -v` gives reasons)`` when it
+found detours but none could move, or `No detours found`. With `-v` it logs
+each detour it leaves, with its reason.
+
+The first Ctrl-C while it reads the board stops it with nothing committed.
+A Ctrl-C while KiCad applies the commit may leave it landed, as with
+`smooth`.

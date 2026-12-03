@@ -61,6 +61,7 @@ from kibends.snapshot import (
     GroundNets,
     GroundSource,
     LayerSnapshot,
+    MovedZones,
     PadKind,
     SelectionError,
     Via,
@@ -1054,6 +1055,17 @@ class TestBoardSnapshot:
         assert {n for kind, n in fake.reads.items() if kind != by_layer} == {1}
         assert fake.client.renders == len(fake.texts)
 
+    def test_tracks_given_are_not_fetched_again(self) -> None:
+        fake = two_layer_board()
+        given = fake.get_tracks()
+
+        snap = BoardSnapshot.read(board(fake), self.LAYERS, board_tracks=given)
+
+        assert fake.reads["get_tracks"] == 1
+        assert plain(snap.slice("F.Cu", self.REPLACED)) == plain(
+            layer_snapshot(fake, "F.Cu", self.REPLACED)
+        )
+
     def test_layer_without_copper_gives_an_empty_slice(self) -> None:
         fake = FakeBoard(
             tracks=[kipy_track("t", "SIG", (0, 0), (1, 0))],
@@ -1773,6 +1785,68 @@ class TestPadConnections:
         assert [z.layers for z in snap.via_zones["v"]] == [("In1.Cu",)]
         assert snap.pad_connections == {"p": {"In1.Cu"}}
         assert built == ["In1.Cu"]
+
+
+MOVED = kipy_track("t", "SIG", (2, 5), (8, 5), layer=BL.BL_B_Cu)
+"""A B.Cu track that a run would move to F.Cu, 0.25 mm wide."""
+
+
+def moved_zones(*zones: kbt.Zone) -> Mapping[str, MovedZones]:
+    fake = FakeBoard(tracks=[MOVED], zones=list(zones))
+    return BoardSnapshot.read(
+        board(fake), ["F.Cu", "B.Cu"], moved_tracks={"t": "F.Cu"}
+    ).moved_zones
+
+
+class TestMovedZones:
+    @pytest.mark.parametrize(
+        ("net", "layer", "found"),
+        [
+            ("SIG", BL.BL_B_Cu, MovedZones(own=True, other=False)),
+            ("SIG", BL.BL_F_Cu, MovedZones(own=False, other=False)),
+            ("PWR", BL.BL_F_Cu, MovedZones(own=False, other=True)),
+            ("PWR", BL.BL_B_Cu, MovedZones(own=False, other=False)),
+        ],
+        ids=[
+            "its net on its layer",
+            "its net where it goes",
+            "another net where it goes",
+            "another net on its layer",
+        ],
+    )
+    def test_a_zone_counts_by_net_and_layer(
+        self, net: str, layer: BL.ValueType, found: MovedZones
+    ) -> None:
+        zone = kipy_copper_zone("plane", net, PLANE, [layer])
+
+        assert moved_zones(zone) == {"t": found}
+
+    @pytest.mark.parametrize(
+        ("top", "found"),
+        # The track's copper reaches y = 5.125.
+        [(5.2, False), (5.1, True)],
+        ids=["short of its copper", "overlapping its copper"],
+    )
+    def test_a_zone_counts_where_its_region_meets_the_tracks_copper(
+        self, top: float, found: bool
+    ) -> None:
+        zone = kipy_copper_zone("plane", "SIG", kipy_rect(0, top, 10, 10), [BL.BL_B_Cu])
+
+        assert moved_zones(zone)["t"].own is found
+
+    def test_a_region_another_zone_fills_first_does_not_count(self) -> None:
+        own = kipy_copper_zone("plane", "SIG", PLANE, [BL.BL_B_Cu])
+        first = kipy_copper_zone("first", "PWR", kipy_rect(1, 4, 9, 6), [BL.BL_B_Cu])
+        first.proto.priority = 1
+
+        assert moved_zones(own, first)["t"].own is False
+
+    def test_only_the_tracks_asked_for_are_judged(self) -> None:
+        fake = FakeBoard(tracks=[MOVED], zones=[plane("SIG", BL.BL_B_Cu)])
+
+        snap = BoardSnapshot.read(board(fake), ["F.Cu", "B.Cu"])
+
+        assert snap.moved_zones == {}
 
 
 class TestGeometryHelpers:

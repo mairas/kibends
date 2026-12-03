@@ -1,8 +1,11 @@
 # The panel
 
 The panel is a small window for selecting, running, looking at the result
-in KiCad and running again. The window stays above other windows, except
-on Wayland, which does not allow it.
+in KiCad and running again. It runs two operations: Smooth, which
+shortens and rounds the selected tracks, and Unhop, which removes
+layer-change detours ([Removing layer-change detours](unhop.md)). The
+window stays above other windows, except on Wayland, which does not allow
+it.
 
 Open it with the kibends button in the PCB editor's toolbar, which the
 plugin from KiCad's Plugin and Content Manager adds (see
@@ -20,23 +23,48 @@ panel started from a terminal without the token is a panel of its own.
 
 <img src="images/panel.png" width="400" alt="The panel after a run on a selection of HALMET">
 
+## Layout
+
+From the top, the window holds:
+
+- the scope line, which both operations share;
+- the Smooth card, open when the panel opens;
+- the Unhop card, folded when the panel opens;
+- the activity area, which shows the latest run of either operation: its
+  progress, its time, its report and Stop.
+
+Each card's header line has a fold arrow and the card's title on the
+left, and its button on the right. The arrow folds or unfolds what is
+inside the card: Smooth's fields, or what Unhop does. Under that, outside
+the fold, each card has a status line, which says "No result yet" until
+the operation first runs, then its latest result and how long ago, such
+as "Settled: 3 chains, 2 vias changed · 3 min ago" or "Removed 2 detours
+(4 vias) on 2 nets · just now". A failure, or a stop that committed
+nothing, leaves the status line as it was, except a failure during the
+commit, after which it says the commit may have landed. Opening another
+board clears both status lines.
+
 ## Scope line
 
-The top line says what Run will touch, and is refreshed about once a
-second:
+The top line says what Smooth or Unhop will touch, and is refreshed about
+once a second:
 
 - **Selection**: 12 of 1567 tracks, 3 of 210 vias. Arcs and the members
   of selected groups count as tracks.
 - **Whole board**: 1567 tracks, 210 vias (nothing selected).
 
 It also says when KiCad cannot be reached, has no board open, or is busy
-with an open tool or dialog. Run is disabled until the panel can run.
+with an open tool or dialog. Smooth and Unhop are disabled until the
+panel can run.
 
 ## Fields
 
-The fields start at their defaults each time the panel opens and keep
-their values while it stays open. Lists take commas or spaces. An invalid
-value disables Run and shows a message under its field.
+The fields are Smooth's; Unhop has none. They start at their defaults
+each time the panel opens and keep their values while it stays open.
+Lists take commas or spaces. An invalid value disables Smooth, not Unhop,
+and shows a message under its field once you leave it. A folded Smooth
+card, or a folded Advanced, says how many of its fields need a fix, with
+a warning sign beside its arrow.
 
 | Field | Default | What it does |
 |---|---|---|
@@ -99,26 +127,42 @@ otherwise push the signals beside them aside.
 
 ## Running
 
-Run, or Return, starts a run. The progress line names the stage: reading,
-building obstacles, optimizing (with the spacing level and the
-iteration), simplifying and committing, with the time since Run.
+A card's button starts its operation. While either runs, both buttons and
+every field are disabled. Return presses the button that has the focus;
+in a field, or with no button focused, it does nothing. When
+a run starts, the focus moves to Stop, and Return never presses Stop, so
+a held Return cannot stop the run it started; when the run ends, the
+focus goes back to the button of the operation that ran.
 
-The graph below plots how much the selected tracks' summed length has
-changed since the start, by iteration. A dashed line marks where each
-finer spacing level starts. The graph shows the length before the final
-simplification, so it differs slightly from the figure in the report.
+The progress line names the stage: for Smooth, reading, building
+obstacles, optimizing (with the spacing level and the iteration),
+simplifying and committing; for Unhop, reading and committing. The time
+since the button was pressed is beside it.
 
-Stop, or Esc, ends optimizing and commits the best result so far. A stop
-before optimizing commits nothing. Once the run simplifies the result, it
-can no longer stop.
+The graph in the Smooth card plots how much the selected tracks' summed
+length has changed since the start, by iteration. It appears when the
+first smooth starts and then stays, folded card or not, and an unhop
+leaves it as it is. A dashed line marks where each finer spacing level
+starts. The graph shows the length before the final simplification, so
+it differs slightly from the figure in the report.
 
-Closing the window while the run can still stop asks whether to stop it
-and close once the commit is done. Later in a run, the window closes when
-the run ends.
+Stop, or Esc, stops either operation:
 
-## Report
+- Smooth: ends optimizing and commits the best result so far. A stop
+  before optimizing commits nothing. Once the run simplifies the result,
+  it can no longer stop.
+- Unhop: ends the run before the commit, which then commits nothing.
+  Once it commits, it can no longer stop.
 
-When a run ends, the report says how it ended and what it committed:
+Closing the window while a run can still stop asks whether to stop it and
+close, in that operation's words. Later in a run, the window closes when
+the run ends. If the run reaches the point where it can no longer stop
+while the question is open, the question goes away and the window stays
+open on the run's outcome.
+
+## Smooth's report
+
+When a smooth ends, the report says how it ended and what it committed:
 
 - **Length**: the summed length change of the chains it changed.
 - **Changed**: how many [chains](selection.md#chains) and vias it changed.
@@ -145,7 +189,27 @@ The headline names the ending:
 - **Stopped; nothing changed**: you pressed Stop before the run changed
   anything.
 
-A run is one undo step in KiCad. A failure says what failed and what to
-do, with any long detail in a box with a Copy button; Run tries again.
-"KiCad is busy" means a tool or dialog is open in the PCB editor: close
-it and run again.
+## Unhop's report
+
+When an unhop ends, the headline says what it did:
+
+- **Removed 2 detours (4 vias) on 2 nets**: committed as one undo step.
+- **No detours removed; 3 left**: it found detours, but none could move.
+  The panel does not list them; [Why a detour stays](unhop.md#why-a-detour-stays)
+  gives the reasons a detour stays.
+- **No detours found**.
+- **Stopped: nothing committed**: you pressed Stop.
+
+Below it, the report names the scope, selection or whole board. A box
+with a Copy button lists the nets changed and, for each detour removed,
+its net, its layers and where its two vias were, in the board's grid
+coordinates. Check the length-matched nets among them, and refill the
+zones. The warnings the run logged, if any, are behind a show link, as in
+Smooth's report.
+
+## Failures
+
+A run of either operation is one undo step in KiCad. A failure says what
+failed and what to do, with any long detail in a box with a Copy button;
+the operation's button tries again. "KiCad is busy" means a tool or
+dialog is open in the PCB editor: close it and run again.

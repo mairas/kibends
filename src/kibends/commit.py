@@ -1,5 +1,7 @@
 """Replace the tracks of one or more chains, and move the vias they join, in
-KiCad as one undoable commit.
+KiCad as one undoable commit (`commit_chains`); or move the paths of
+layer-change detours to their shared layer and delete their vias, also as
+one commit (`commit_detours`).
 
 The changed chains' tracks and the moved vias are re-read in one request,
 and the run refuses if any changed since it read them; a selected arc,
@@ -53,6 +55,7 @@ from kibends.chain import (
     Point2,
     Segment,
 )
+from kibends.detours import Detour
 from kibends.energy import FloatArray
 from kibends.snapshot import (
     Arc,
@@ -135,7 +138,9 @@ def commit_chains(
     # A track split at a junction or at a via's centre, or an arc, belongs
     # to each chain that has a part of it, and is deleted once.
     track_ids = list(dict.fromkeys(i for chain, _ in chains for i in chain.segment_ids))
-    current, current_vias = _unchanged_items(board, track_ids, selected, vias, arcs)
+    current, current_vias = _unchanged_items(
+        board, track_ids, selected, [m.via for m in vias], arcs
+    )
     new_items: list[Wrapper] = [
         track
         for chain, polyline in collapsed_merged(chains)
@@ -176,6 +181,68 @@ def commit_chains(
     logger.info(f"Committed '{label}': {' and '.join(parts)}")
 
 
+def commit_detours(
+    board: kipy.board.Board, detours: Sequence[Detour], *, select: bool = True
+) -> None:
+    """Move each detour's path to its A layer as drawn and delete both its
+    vias, in one KiCad commit, then select the moved tracks if `select`.
+
+    Every path track, both vias and both A tracks are re-read first, in one
+    request, and the run refuses if any changed. A moved track is a copy of
+    the path track on the A track's layer, which KiCad gives a new id.
+    Empty `detours` raise ValueError, since they would push an empty undo
+    step."""
+    if not detours:
+        raise ValueError("Nothing to commit")
+    path = [p for d in detours for p in d.path]
+    joins = [j for d in detours for j in d.joins]
+    vias = [v for d in detours for v in d.vias]
+    pieces = [*path, *joins]
+    current, _ = _unchanged_items(
+        board,
+        [p.id for p in pieces],
+        [p for p in pieces if isinstance(p, Segment)],
+        vias,
+        [p for p in pieces if isinstance(p, Arc)],
+    )
+    moved = [
+        _on_layer(current[p.id], current[d.joins[0].id])
+        for d in detours
+        for p in d.path
+    ]
+    label = commit_label("unhop")
+
+    commit = board.begin_commit()
+    try:
+        delete_checked(board, [*(p.id for p in path), *(v.id for v in vias)])
+        created = create_checked(board, moved)
+    except BaseException:
+        board.drop_commit(commit)
+        raise
+
+    push_checked(board, commit, label)
+    if select:
+        _select(board, created)
+    logger.info(
+        f"Committed '{label}': moved {_count(len(moved), 'track')} and "
+        f"deleted {_count(len(vias), 'via')}"
+    )
+
+
+def _on_layer(
+    track: kbt.Track | kbt.ArcTrack, model: kbt.Track | kbt.ArcTrack
+) -> kbt.Track:
+    """A copy of the straight `track` on the layer of `model`, for KiCad to
+    give a new id."""
+    # The re-read compared a path track as a straight one.
+    assert isinstance(track, kbt.Track)
+    moved = kbt.Track(track.proto)
+    moved.proto.ClearField("id")
+    moved.proto.ClearField("parent")
+    moved.layer = model.layer
+    return moved
+
+
 def _select(board: kipy.board.Board, ids: Sequence[KIID]) -> None:
     """Add the items `ids` to the editor's selection, which is outside the
     undo history. The commit has landed, so a failure here fails nothing.
@@ -200,10 +267,10 @@ def _unchanged_items(
     board: kipy.board.Board,
     track_ids: Sequence[str],
     selected: Sequence[Segment],
-    vias: Sequence[ViaMove],
+    vias: Sequence[Via],
     arcs: Sequence[Arc],
 ) -> tuple[dict[str, kbt.Track | kbt.ArcTrack], dict[str, kbt.Via]]:
-    """The tracks and arcs `track_ids` and the vias of `vias` as KiCad has
+    """The tracks and arcs `track_ids` and the `vias` as KiCad has
     them now, by id, in one request; raise if any changed. An arc is
     compared as the arc it was read as, not as its segments."""
     expected_arcs = {a.id: a for a in arcs}
@@ -211,7 +278,7 @@ def _unchanged_items(
     # re-read under an arc's id, or the reverse, counts as changed.
     wanted = set(track_ids) - expected_arcs.keys()
     expected = {s.id: s for s in selected if s.id in wanted}
-    ids = [*track_ids, *(m.via.id for m in vias)]
+    ids = [*track_ids, *(v.id for v in vias)]
     items = board.get_items_by_id([KIID(value=i) for i in ids])
     tracks = {i.id.value: i for i in items if isinstance(i, (kbt.Track, kbt.ArcTrack))}
     found_vias = {i.id.value: i for i in items if isinstance(i, kbt.Via)}
@@ -227,10 +294,10 @@ def _unchanged_items(
 
     changed = [i for i in track_ids if not unchanged(i)]
     changed += [
-        m.via.id
-        for m in vias
-        if m.via.id not in found_vias
-        or astuple(via_from_kipy(found_vias[m.via.id])) != astuple(m.via)
+        v.id
+        for v in vias
+        if v.id not in found_vias
+        or astuple(via_from_kipy(found_vias[v.id])) != astuple(v)
     ]
     if changed:
         raise BoardChangedError(changed)

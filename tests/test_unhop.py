@@ -1,0 +1,286 @@
+from collections.abc import Callable, Sequence
+from typing import cast
+
+import kipy.board_types as kbt
+import pytest
+from conftest import (
+    COMMIT_CALLS,
+    CommitBoard,
+    FakeKiCad,
+    Hop,
+    hop,
+    kipy_pad,
+    kipy_track,
+    kipy_via,
+    nm,
+)
+from kipy.proto.board.board_types_pb2 import BoardLayer as BL
+from kipy.proto.board.board_types_pb2 import PadType
+from kipy.wrapper import Wrapper
+
+from kibends import commit, unhop
+from kibends.coords import UserFrame
+from kibends.run import ScopeKind, Stage
+from kibends.unhop import RemovedDetour, UnhopReport
+
+FOUR_LAYERS = (BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In2_Cu, BL.BL_B_Cu)
+GRID_ORIGIN = (1.0, 2.0)
+"""mm, away from the page origin, so that printed positions differ from
+board positions."""
+
+
+def bent(name: str, y: float, net: str = "SIG") -> Hop:
+    """A hop from (5, y) to (10, y) on B.Cu with a bend between."""
+    return hop(name, [(5, y), (7, y + 1), (10, y)], net)
+
+
+BLOCKER = kipy_track("blocker", "OTHER", (7.5, 23), (7.5, 27))
+"""An other-net F.Cu track across where `bent("c", 25)`'s path would land."""
+
+
+def detour_board(
+    *hops: Hop,
+    tracks: Sequence[kbt.Track | kbt.ArcTrack] = (),
+    vias: Sequence[kbt.Via] = (),
+    pads: Sequence[kbt.Pad] = (),
+    selection: Sequence[str] = (),
+    layers: Sequence[BL.ValueType] = (BL.BL_F_Cu, BL.BL_B_Cu),
+) -> CommitBoard:
+    """A board of `hops` and the other items, with the ids `selection`
+    selected."""
+    every_track = [*(t for h in hops for t in h.tracks), *tracks]
+    every_via = [*(v for h in hops for v in h.vias), *vias]
+    items: list[Wrapper] = [*every_track, *every_via]
+    return CommitBoard(
+        selection=[i for i in items if cast(kbt.BoardItem, i).id.value in selection],
+        tracks=every_track,
+        vias=every_via,
+        pads=list(pads),
+        enabled_layers=list(layers),
+        grid_origin=GRID_ORIGIN,
+    )
+
+
+def ids(h: Hop) -> list[str]:
+    return [i.id.value for i in (*h.tracks, *h.vias)]
+
+
+@pytest.fixture
+def connect(monkeypatch: pytest.MonkeyPatch) -> Callable[[CommitBoard], CommitBoard]:
+    def to(board: CommitBoard) -> CommitBoard:
+        def kicad(**_options: object) -> FakeKiCad:
+            return FakeKiCad(board)
+
+        monkeypatch.setattr(unhop.kipy, "KiCad", kicad)
+        return board
+
+    return to
+
+
+Connect = Callable[[CommitBoard], CommitBoard]
+
+
+def removed_pairs(report: UnhopReport) -> list[tuple[str, tuple[float, float]]]:
+    return [(r.net, r.vias[0]) for r in report.removed]
+
+
+class TestRunUnhop:
+    def test_removes_a_detour_in_one_commit(self, connect: Connect) -> None:
+        h = bent("h", 5)
+        board = connect(detour_board(h, selection=ids(h)))
+        path = [cast(kbt.Track, t) for t in h.tracks if ".p" in t.id.value]
+
+        report = unhop.run_unhop()
+
+        assert board.calls == COMMIT_CALLS
+        (label,) = board.labels
+        assert label.startswith("kibends unhop ")
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        created = [cast(kbt.Track, t) for t in board.created]
+        assert [(t.start, t.end, t.width, t.net.name, t.layer) for t in created] == [
+            (t.start, t.end, t.width, t.net.name, BL.BL_F_Cu) for t in path
+        ]
+        assert report == UnhopReport(
+            (RemovedDetour("SIG", ((5.0, 5.0), (10.0, 5.0)), "B.Cu", "F.Cu", 2),),
+            0,
+            ScopeKind.SELECTION,
+            UserFrame(GRID_ORIGIN),
+        )
+        assert (report.committed, report.vias, report.nets) == (True, 2, 1)
+
+    def test_selects_the_moved_tracks_and_the_vias_are_gone(
+        self, connect: Connect
+    ) -> None:
+        h = bent("h", 5)
+        board = connect(detour_board(h, selection=ids(h)))
+
+        unhop.run_unhop()
+
+        assert board.selected_ids() == ["h.a1", "h.a2", *board.assigned_ids]
+        assert {"h.v1", "h.v2"} <= set(board.deleted)
+        assert not any(isinstance(i, kbt.Via) for i in board.selection)
+
+    def test_moved_paths_meet_the_a_tracks_at_the_former_via_centres(
+        self, connect: Connect
+    ) -> None:
+        board = connect(detour_board(bent("h", 5), bent("k", 15, "OTHER")))
+
+        unhop.run_unhop()
+
+        assert sorted(board.deleted) == sorted(
+            f"{n}.{i}" for n in "hk" for i in ("p0", "p1", "v1", "v2")
+        )
+        for net, y in (("SIG", 5), ("OTHER", 15)):
+            on_a = {
+                point
+                for t in board.tracks
+                if t.net.name == net and t.layer == BL.BL_F_Cu
+                for point in ((t.start.x, t.start.y), (t.end.x, t.end.y))
+            }
+            moved = [
+                t
+                for t in board.created
+                if isinstance(t, kbt.Track) and t.net.name == net
+            ]
+            assert all(t.layer == BL.BL_F_Cu for t in moved)
+            assert (moved[0].start.x, moved[0].start.y) == (nm(5), nm(y))
+            assert (moved[-1].end.x, moved[-1].end.y) == (nm(10), nm(y))
+            assert {(nm(5), nm(y)), (nm(10), nm(y))} <= on_a
+
+    def test_two_removed_and_one_left_for_clearance(
+        self, connect: Connect, log: list[str]
+    ) -> None:
+        board = connect(
+            detour_board(
+                bent("h", 5), bent("k", 15, "OTHER"), bent("c", 25), tracks=[BLOCKER]
+            )
+        )
+
+        report = unhop.run_unhop()
+
+        assert board.calls.count("push_commit") == 1
+        assert removed_pairs(report) == [("SIG", (5.0, 5.0)), ("OTHER", (5.0, 15.0))]
+        assert report.left == 1
+        assert not any(i.startswith("c.") for i in board.deleted)
+        (line,) = [line for line in log if "c.v1" in line or "(4.000, 23.000)" in line]
+        assert line.startswith("DEBUG")
+        assert "SIG" in line and "clearance" in line
+        assert "(4.000, 23.000)" in line and "(9.000, 23.000)" in line
+
+    def test_no_detours_commits_nothing(self, connect: Connect) -> None:
+        track = kipy_track("t", "SIG", (0, 0), (5, 0))
+        board = connect(detour_board(tracks=[track]))
+        stages: list[Stage] = []
+
+        report = unhop.run_unhop(on_stage=stages.append)
+
+        assert report == UnhopReport((), 0, ScopeKind.BOARD, UserFrame(GRID_ORIGIN))
+        assert not report.committed
+        assert board.calls == []
+        assert stages == [Stage.READING]
+        assert board.reads["get_zones"] == 0
+
+    def test_only_left_detours_commit_nothing(self, connect: Connect) -> None:
+        board = connect(detour_board(bent("c", 25), tracks=[BLOCKER]))
+
+        report = unhop.run_unhop()
+
+        assert (report.removed, report.left) == ((), 1)
+        assert board.calls == []
+
+    def test_reports_reading_then_committing(self, connect: Connect) -> None:
+        connect(detour_board(bent("h", 5)))
+        stages: list[Stage] = []
+
+        unhop.run_unhop(on_stage=stages.append)
+
+        assert stages == [Stage.READING, Stage.COMMITTING]
+
+    def test_a_whole_board_run_selects_nothing(self, connect: Connect) -> None:
+        board = connect(detour_board(bent("h", 5)))
+
+        report = unhop.run_unhop()
+
+        assert report.scope is ScopeKind.BOARD
+        assert board.calls == [c for c in COMMIT_CALLS if c != "select"]
+
+    def test_a_whole_board_run_reads_only_the_detours_vias(
+        self, connect: Connect
+    ) -> None:
+        """Contacts and zones are read for the found detours' vias alone,
+        and the tracks are fetched once, so the reads do not grow with the
+        board's other vias. A GND via's contacts would cost the pad shapes
+        of its net on In1.Cu, which the read of F.Cu and B.Cu leaves out."""
+
+        def board(stitching: int) -> CommitBoard:
+            return detour_board(
+                bent("h", 5),
+                vias=[kipy_via(f"g{k}", "GND", 20, 40) for k in range(stitching)],
+                pads=[
+                    kipy_pad(
+                        "gp",
+                        "GND",
+                        20,
+                        40,
+                        layers=FOUR_LAYERS,
+                        pad_type=PadType.PT_PTH,
+                        drill=0.3,
+                    )
+                ],
+                layers=FOUR_LAYERS,
+            )
+
+        alone = connect(board(0))
+        unhop.run_unhop()
+        stitched = connect(board(10))
+        unhop.run_unhop()
+
+        assert stitched.reads == alone.reads
+        assert stitched.reads["get_tracks"] == 1
+
+    def test_a_partly_selected_detour_is_left(self, connect: Connect) -> None:
+        h = bent("h", 5)
+        board = connect(detour_board(h, selection=["h.v1", "h.v2", "h.p0"]))
+
+        report = unhop.run_unhop()
+
+        assert (report.removed, report.left) == ((), 1)
+        assert board.calls == []
+
+    def test_a_path_track_changed_after_the_read_refuses_the_commit(
+        self, connect: Connect
+    ) -> None:
+        board = connect(detour_board(bent("h", 5)))
+
+        def change(stage: Stage) -> None:
+            if stage is Stage.COMMITTING:
+                board.tracks[2].locked = True
+
+        with pytest.raises(commit.BoardChangedError, match=r"h\.p0"):
+            unhop.run_unhop(on_stage=change)
+
+        assert board.calls == []
+
+    def test_a_stop_before_the_commit_commits_nothing(self, connect: Connect) -> None:
+        board = connect(detour_board(bent("h", 5)))
+        stages: list[Stage] = []
+
+        report = unhop.run_unhop(stop=lambda: True, on_stage=stages.append)
+
+        assert report == UnhopReport(
+            (), 0, ScopeKind.BOARD, UserFrame(GRID_ORIGIN), stopped=True
+        )
+        assert board.calls == []
+        assert stages == [Stage.READING]
+
+    def test_a_selection_of_no_tracks_or_vias_is_refused(
+        self, connect: Connect
+    ) -> None:
+        pad = kipy_pad("pad", "SIG", 0, 0)
+        board = connect(detour_board(bent("h", 5), pads=[pad]))
+        board.selection = [pad]
+
+        with pytest.raises(unhop.SelectionError, match="no tracks or vias"):
+            unhop.run_unhop()
+
+        assert board.calls == []

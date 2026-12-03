@@ -1,4 +1,5 @@
 import math
+import re
 from typing import cast
 
 import kipy.board
@@ -9,6 +10,8 @@ from conftest import (
     BOARD_FRAME,
     COMMIT_CALLS,
     CommitBoard,
+    Hop,
+    hop,
     kipy_arc,
     kipy_track,
     kipy_via,
@@ -20,10 +23,16 @@ from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 
-from kibends import commit
+from kibends import commit, detours
 from kibends.chain import Chain, Segment
+from kibends.detours import Detour
 from kibends.energy import FloatArray
-from kibends.snapshot import read_selection, segment_from_track, via_from_kipy
+from kibends.snapshot import (
+    read_selection,
+    read_vias,
+    segment_from_track,
+    via_from_kipy,
+)
 
 WIDTH = 0.3
 NEW_PATH = np.array([[0.0, 0.0], [2.0, 1.0], [4.0000004, 3.0], [5.0, 5.0]])
@@ -642,3 +651,166 @@ class TestCollapsedMerged:
         ((_, kept),) = commit.collapsed_merged([(short, polyline)])
 
         assert kept.tolist() == polyline.tolist()
+
+
+HOP_POINTS = [(5.0, 5.0), (7.0, 6.0), (10.0, 5.0)]
+"""The vias' centres, first and last, and a bend between, mm."""
+
+
+def detour_board(
+    *hops: Hop,
+    refuse_create: bool = False,
+    refuse_delete: frozenset[str] = frozenset(),
+) -> CommitBoard:
+    return CommitBoard(
+        tracks=[t for h in hops for t in h.tracks],
+        vias=[v for h in hops for v in h.vias],
+        refuse_create=refuse_create,
+        refuse_delete=refuse_delete,
+    )
+
+
+def found(board: CommitBoard) -> list[Detour]:
+    """The detours `detours.find` finds on `board`, as unhop commits them."""
+    return list(
+        detours.find(
+            [segment_from_track(t) for t in board.tracks if isinstance(t, kbt.Track)],
+            [],
+            read_vias(cast(kipy.board.Board, board)),
+        ).detours
+    )
+
+
+def run_unhop_commit(board: CommitBoard, *, select: bool = True) -> None:
+    commit.commit_detours(cast(kipy.board.Board, board), found(board), select=select)
+
+
+def ends(track: kbt.Track) -> tuple[tuple[int, int], tuple[int, int], int, str, int]:
+    return (
+        (track.start.x, track.start.y),
+        (track.end.x, track.end.y),
+        track.width,
+        track.net.name,
+        track.layer,
+    )
+
+
+class TestCommitDetours:
+    def test_moves_the_path_to_a_and_deletes_both_vias_in_one_commit(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS, widths=(0.25, 0.4)))
+        path = [t for t in board.tracks if t.id.value.startswith("h.p")]
+        assert all(isinstance(t, kbt.Track) for t in path)
+
+        run_unhop_commit(board)
+
+        assert board.calls == COMMIT_CALLS
+        (label,) = board.labels
+        assert label.startswith("kibends unhop ")
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        created = [i for i in board.created if isinstance(i, kbt.Track)]
+        assert len(created) == len(board.created)
+        assert [ends(t) for t in created] == [
+            (*ends(cast(kbt.Track, t))[:4], BL.BL_F_Cu) for t in path
+        ]
+        assert all(t.id.value in board.assigned_ids for t in created)
+
+    def test_two_detours_go_in_one_commit(self) -> None:
+        board = detour_board(
+            hop("h", HOP_POINTS), hop("k", [(5, 15), (10, 15)], "OTHER")
+        )
+
+        run_unhop_commit(board)
+
+        assert board.calls == COMMIT_CALLS
+        assert sorted(board.deleted) == [
+            "h.p0",
+            "h.p1",
+            "h.v1",
+            "h.v2",
+            "k.p0",
+            "k.v1",
+            "k.v2",
+        ]
+        assert board.reads["get_items_by_id"] == 1
+
+    def test_the_moved_track_leaves_its_group(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+        board.tracks[2].proto.parent.value = "group"
+
+        run_unhop_commit(board)
+
+        assert not any(t.proto.HasField("parent") for t in board.created)
+
+    @pytest.mark.parametrize("changed", ["h.p1", "h.v2", "h.a1"])
+    def test_an_item_changed_since_reading_refuses_the_commit(
+        self, changed: str
+    ) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+        detoured = found(board)
+        for item in [*board.tracks, *board.vias]:
+            if item.id.value == changed:
+                item.locked = True
+
+        with pytest.raises(commit.BoardChangedError, match=re.escape(changed)):
+            commit.commit_detours(cast(kipy.board.Board, board), detoured)
+
+        assert board.calls == []
+
+    def test_a_refused_create_drops_the_commit(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS), refuse_create=True)
+
+        with pytest.raises(commit.CreateItemsError):
+            run_unhop_commit(board)
+
+        assert board.calls[-1] == "drop_commit"
+        assert "push_commit" not in board.calls
+
+    def test_a_refused_delete_drops_the_commit(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS), refuse_delete=frozenset({"h.v1"}))
+
+        with pytest.raises(commit.DeleteItemsError, match=r"h\.v1"):
+            run_unhop_commit(board)
+
+        assert board.calls == ["begin_commit", "delete", "drop_commit"]
+
+    def test_a_deleted_a_track_refuses_the_commit(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+        detoured = found(board)
+        board.tracks = [t for t in board.tracks if t.id.value != "h.a2"]
+
+        with pytest.raises(commit.BoardChangedError, match=r"h\.a2"):
+            commit.commit_detours(cast(kipy.board.Board, board), detoured)
+
+        assert board.calls == []
+
+    def test_selects_the_moved_tracks(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+
+        run_unhop_commit(board)
+
+        assert board.selected_ids() == board.assigned_ids
+        assert len(board.assigned_ids) == len(HOP_POINTS) - 1
+
+    def test_selects_nothing_when_told_not_to(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+
+        run_unhop_commit(board, select=False)
+
+        assert board.calls == [c for c in COMMIT_CALLS if c != "select"]
+        assert board.selection == []
+
+    def test_logs_what_it_committed(self, log: list[str]) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+
+        run_unhop_commit(board)
+
+        (line,) = [line for line in log if "Committed" in line]
+        assert line.rstrip().endswith("': moved 2 tracks and deleted 2 vias")
+
+    def test_no_detours_is_an_error(self) -> None:
+        board = detour_board()
+
+        with pytest.raises(ValueError, match="Nothing to commit"):
+            commit.commit_detours(cast(kipy.board.Board, board), [])
+
+        assert board.calls == []

@@ -35,6 +35,8 @@ The design reference is the module docs in both languages: the Python module doc
 6. Unchanged chains are left out of the commit (`run`).
 7. Commit: `commit` re-reads what it replaces, refuses if it changed, and replaces tracks and vias in one KiCad commit.
 
+`unhop.run_unhop` is a second pipeline, which `cli.unhop` calls and `present` words. It builds no optimizer problem. It reads the selection, else the whole board, and every track, arc and via once in integer nanometres; `detours.find` finds the layer-change detours among them; only then does it read the board, for their layers and vias, and `detours.judge` leaves those that may not move, each with a reason logged at debug; `commit.commit_detours` re-reads every item involved, moves each remaining path to its shared layer as drawn and deletes both vias in one commit. It reports `Stage.READING`, then `Stage.COMMITTING`.
+
 ## Invariants
 
 - One run is one undo step in KiCad.
@@ -46,6 +48,7 @@ The design reference is the module docs in both languages: the Python module doc
 - The loose ends of a junction's branches move together and stay one point.
 - Pinning uses both tracks' half widths: KiCad connects two tracks when their copper overlaps, not only when an end lies on the other's centreline.
 - A run whose selected copper starts inside a clearance by the rules kibends reads (netclass clearance and diff-pair gap, edge and hole clearance, hole-to-hole) is refused before optimizing, with nothing committed and each place named (`inside`), but for copper within `START_TOLERANCE` (√2 nm, KiCad's grid rounding). An arc, selected or not, is judged by its chords: on its concave side a chord is allowed the arc's offset from it, and on its convex side an arc inside a clearance between clear chords starts, since the run replaces a selected arc and KiCad's DRC sees the drawn arc where the chain is left unchanged. Holes that are not round (read as a circle of their long axis) are skipped, neither judged nor refused; KiCad's DRC judges them. Once started, no burst takes copper newly inside a clearance, nor deeper inside another selected chain's or moving via's, than it started: against members and vias each edge and obstacle is judged, against static copper each edge as a whole, so a run that starts clean ends clean.
+- In a selection run, unhop modifies only selected vias and tracks, and only a detour whose two vias and every path track are selected. A whole-board run removes every qualifying detour, as a whole-board smooth moves every movable via. It leaves the copper the invariants above protect (locked, grouped, diff-pair) as it is, and a via a zone of its net reaches.
 - Any failure before the push, in any chain, drops the whole commit. The CLI's first interrupt while reading, building obstacles or optimizing stops the run: a stop before optimizing commits nothing, one while optimizing commits the best result so far; a second interrupt, or one after optimizing, ends the run with "nothing committed". A connection loss or an interrupt during the push is reported as "may have landed", never as success.
 - Selected arcs are segmented before smoothing; output is always straight tracks.
 - Each energy evaluation spreads over rayon's default pool (`parallel`) and gives the same bits whatever the thread count; `./run test` and `test-all` run one rayon thread per xdist worker.
