@@ -77,7 +77,6 @@ MAX_SPACING = 0.1
 obstacle fields' MAX_EDGE_LENGTH are tuned to it."""
 DEFAULT_SCHEDULE = (*DEFAULT_SETTINGS.coarse_spacings, DEFAULT_SETTINGS.spacing)
 
-UNHOP_REASONS = "`kibends unhop -v` gives reasons"
 STOPPED_MESSAGE = "Stopped: nothing committed"
 BUSY_MESSAGE = (
     "KiCad is busy — close any open tool or dialog in the PCB editor and retry"
@@ -488,7 +487,7 @@ def unhop_headline(report: UnhopReport) -> str:
             f"({counted(report.vias, 'via')}) on {counted(report.nets, 'net')}"
         )
     if report.left:
-        return f"No detours removed; {report.left} left ({UNHOP_REASONS})"
+        return f"No detours removed; {report.left} left"
     return "No detours found"
 
 

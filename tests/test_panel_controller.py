@@ -1506,7 +1506,7 @@ class TestUnhop:
 
         c.unhop()
 
-        headline = "No detours removed; 3 left (`kibends unhop -v` gives reasons)"
+        headline = "No detours removed; 3 left"
         assert outcome(c) == Outcome(Icon.INFO, headline, body="Scope: selection")
         assert c.status(Operation.UNHOP) == f"{headline} · just now"
 
@@ -2357,7 +2357,7 @@ class TestUnhopPipeline:
         o = outcome(p.controller)
         assert replace(o, warnings=()) == Outcome(
             Icon.INFO,
-            "No detours removed; 1 left (`kibends unhop -v` gives reasons)",
+            "No detours removed; 1 left",
             body="Scope: whole board",
         )
         assert [w.startswith(NO_OUTLINE) for w in o.warnings] == [True]

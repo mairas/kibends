@@ -7943,6 +7943,17 @@ class TestUnhop:
         assert "(4.000, 3.000)" in line and "(9.000, 3.000)" in line
         assert line.rstrip().endswith(": clearance")
 
+    def test_a_run_that_removes_one_and_leaves_one_gives_no_hint(
+        self, connect: Connector, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        clear = hop("g", [(5, 20), (7, 21), (10, 20)])
+        board = connect.to(unhop_board(unhopping(), clear, tracks=[UNHOP_BLOCKER]))
+
+        run_unhop()
+
+        assert capsys.readouterr().out == "Removed 1 detour (2 vias) on 1 net\n"
+        assert board.calls.count("push_commit") == 1
+
     def test_verbose_logs_at_debug(
         self, connect: Connector, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -14,7 +14,8 @@ KiCad refuses for another reason, which only warns, and the selection
 after the push (`commit._select`), logged at debug since the commit has
 landed.
 
-`unhop` prints its outcome headline (`present.unhop_headline`) and logs
+`unhop` prints its outcome headline (`present.unhop_headline`), saying
+where to find why detours it left stay (`UNHOP_REASONS`), and logs
 each removed detour; `run_unhop` logs each detour it leaves at debug. Its
 first Ctrl-C while reading is its `stop`, which commits nothing; its
 failures are worded by `present.unhop_error_message`.
@@ -89,6 +90,7 @@ GUI_EXTRA_EXIT = 3
 failure (1) and a usage error (2): the KiCad plugin's launcher keys on it
 to offer adding the extra, and keeps its own copy, since it cannot import
 kibends."""
+UNHOP_REASONS = "`kibends unhop -v` gives reasons"
 STOPPING_MESSAGE = "Stopping; press Ctrl-C again to abort"
 
 DEFAULT_LOG_LEVEL = "INFO"
@@ -191,7 +193,8 @@ def unhop() -> None:
         return
     for line in removed_detours(report):
         logger.info(line)
-    print(unhop_headline(report))
+    reasons = "" if report.removed or not report.left else f" ({UNHOP_REASONS})"
+    print(unhop_headline(report) + reasons)
 
 
 def format_outcome(report: OptimizerReport) -> str:

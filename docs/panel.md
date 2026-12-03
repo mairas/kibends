@@ -191,13 +191,12 @@ The headline names the ending:
 
 ## Unhop's report
 
-When an unhop ends, the headline says what it did, in the same words as
-`kibends unhop`:
+When an unhop ends, the headline says what it did:
 
 - **Removed 2 detours (4 vias) on 2 nets**: committed as one undo step.
 - **No detours removed; 3 left**: it found detours, but none could move.
-  The panel does not list them; `kibends unhop -v` says why each stays
-  ([Why a detour stays](unhop.md#why-a-detour-stays)).
+  The panel does not list them; [Why a detour stays](unhop.md#why-a-detour-stays)
+  gives the reasons a detour stays.
 - **No detours found**.
 - **Stopped: nothing committed**: you pressed Stop.
 

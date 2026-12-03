@@ -418,11 +418,11 @@ class TestUnhopHeadline:
             ),
             (
                 unhopped(left=1),
-                "No detours removed; 1 left (`kibends unhop -v` gives reasons)",
+                "No detours removed; 1 left",
             ),
             (
                 unhopped(left=3),
-                "No detours removed; 3 left (`kibends unhop -v` gives reasons)",
+                "No detours removed; 3 left",
             ),
             (unhopped(), "No detours found"),
             (
