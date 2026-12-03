@@ -881,6 +881,7 @@ class TestValidation:
             ground_nets="AGND",
             time_limit="5",
             weight_by_width=False,
+            allow_via_in_pad=True,
             add_free_vias=False,
         )
         assert c.run_enabled

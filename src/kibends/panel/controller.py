@@ -649,6 +649,7 @@ class Controller:
                 time_limit=f.time_limit,
                 weight_by_width=f.weight_by_width,
                 add_free_vias=f.add_free_vias,
+                allow_via_in_pad=f.allow_via_in_pad,
             )
         )
 

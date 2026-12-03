@@ -281,6 +281,16 @@ class TestEditing:
         assert w.weight_by_width.isVisible()
         assert not w.advanced.isVisible()
 
+    def test_via_in_pad_is_off_and_shown_without_advanced(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+
+        assert not w.via_in_pad.isChecked()
+        assert w.via_in_pad.isVisible()
+        assert w.via_in_pad_caption.isVisible()
+        assert not w.advanced.isVisible()
+
     def test_weight_by_width_off_reaches_the_runs_settings(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:

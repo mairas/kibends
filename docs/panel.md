@@ -44,6 +44,7 @@ value disables Run and shows a message under its field.
 | Time limit | none | Seconds each spacing level may optimize. At the last level, the run stops and commits the best result so far. |
 | Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
 | Add free vias | on | Also move the unselected stitching vias within Attraction's range of a selected via or a selected track's copper ([Stitching vias](selection.md#stitching-vias)). Ignored, and disabled, while Attraction is 0, and in a whole-board run. |
+| Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
 
 The caption under Ground nets says how the nets were found. Typing in the
 field makes the list yours; Use detected, or emptying the field, goes back
@@ -59,10 +60,10 @@ Under Advanced:
 | Attraction | 1.15 | How strongly ground vias and signal vias, and the through-hole pads among them, pull each other ([Return vias](return-vias.md)). 0 turns it off. |
 | range | 3 mm | Distance at which that pull fades out: centre to centre between two vias, from a pad's hole wall to a via's centre. |
 | Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. One value runs at it alone, which rarely helps. |
-| Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
 
 Restore defaults resets the fields under Advanced, and leaves Ground
-nets, Time limit, Weight by width and Add free vias as they are.
+nets, Time limit, Weight by width, Add free vias and Allow via in pad as
+they are.
 
 With the defaults, a 90° corner around a pad gets a bend radius of about
 1.3 mm. More Repulsion or a longer range widens bends and spreads tracks

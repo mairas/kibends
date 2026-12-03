@@ -3,8 +3,9 @@
 another, and brings its own window forward at start (`instance`).
 
 `PanelWindow` lays out one column: the scope line (what Run touches),
-the settings (Ground nets, Time limit, Weight by width and Add free vias,
-then the rest behind an Advanced disclosure, collapsed at launch), the activity area
+the settings (Ground nets, Time limit, Weight by width, Add free vias and
+Allow via in pad, then the rest behind an Advanced disclosure, collapsed
+at launch), the activity area
 (the progress line with the elapsed time, the graph's header, the graph
 (`curve`) and the report area), then Run and Stop. It mirrors its `Controller` on every
 change and keeps no state of its own beyond what the widgets hold and
@@ -199,6 +200,7 @@ VIA_IN_PAD_TIP = (
     "check via-in-pad, so this is the only guard: use it only where the "
     "fabricator fills and caps vias in pads."
 )
+VIA_IN_PAD_CAPTION = "Only for filled, capped vias; DRC does not check it."
 ICONS = {
     Icon.SUCCESS: QStyle.StandardPixmap.SP_DialogApplyButton,
     Icon.INFO: QStyle.StandardPixmap.SP_MessageBoxInformation,
@@ -548,6 +550,7 @@ class PanelWindow(QWidget):
         self.use_detected.setCursor(Qt.CursorShape.PointingHandCursor)
         self.weight_by_width = QCheckBox("Weight by &width")
         self.via_in_pad = QCheckBox("Allow via in pad")
+        self.via_in_pad_caption = QLabel(VIA_IN_PAD_CAPTION)
         self.free_vias = QCheckBox("Add free vias")
         self.free_vias_caption = QLabel()
         self.restore = QPushButton("Restore defaults")
@@ -574,7 +577,11 @@ class PanelWindow(QWidget):
         self.stop_button.setToolTip(
             "Stop optimizing and commit the best result so far (Esc)"
         )
-        self.captions: list[QLabel] = [self.ground_caption, self.free_vias_caption]
+        self.captions: list[QLabel] = [
+            self.ground_caption,
+            self.free_vias_caption,
+            self.via_in_pad_caption,
+        ]
         self.rows: list[Row] = []
         self._lay_out()
         self._describe()
@@ -655,6 +662,8 @@ class PanelWindow(QWidget):
         settings.addWidget(self.free_vias, 5, 1)
         self.free_vias_caption.setWordWrap(True)
         settings.addWidget(self.free_vias_caption, 6, 1)
+        settings.addWidget(self.via_in_pad, 7, 1)
+        settings.addWidget(self.via_in_pad_caption, 8, 1)
         column.addLayout(settings)
 
         column.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
@@ -701,17 +710,7 @@ class PanelWindow(QWidget):
             "Distance between track points: coarse levels straighten long tracks "
             "fast, the last adds detail.",
         )
-        box = QHBoxLayout()
-        box.addWidget(self.via_in_pad)
-        box.addStretch(1)
-        box.addWidget(self.restore)
-        advanced.addLayout(box, line, 0, 1, 2)
-        self._caption_rows(
-            advanced,
-            line + 1,
-            (),
-            "KiCad's DRC does not check via-in-pad: only for filled, capped vias.",
-        )
+        advanced.addWidget(self.restore, line, 0, 1, 2, Qt.AlignmentFlag.AlignRight)
         column.addWidget(self.advanced)
         column.addWidget(rule())
 
@@ -744,10 +743,10 @@ class PanelWindow(QWidget):
             self.edits[Field.TIME_LIMIT],
             self.weight_by_width,
             self.free_vias,
+            self.via_in_pad,
             self.disclosure,
             *(self.edits[f] for f in Field if f in ADVANCED and f is not Field.SPACING),
             self.edits[Field.SPACING],
-            self.via_in_pad,
             self.restore,
             self.run_button,
             self.stop_button,
