@@ -264,7 +264,7 @@ class TestFind:
 
         assert sorted(found.layers) == ["B.Cu", "F.Cu"]
         assert [v.id for v in found.vias] == ["h.v1", "h.v2"]
-        assert found.moved_tracks == {"h.p0": "F.Cu"}
+        assert found.moved_tracks == ["h.p0"]
 
 
 class TestJudge:
@@ -363,12 +363,12 @@ class TestJudge:
             Reason.ZONE
         )
 
-    def test_another_nets_zone_where_the_path_lands_leaves_it(self) -> None:
+    def test_another_nets_zone_where_the_path_lands_does_not_leave_it(
+        self,
+    ) -> None:
         zone = kipy_copper_zone("z", "PWR", kipy_rect(7, 5, 8, 8), [F])
 
-        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
-            Reason.ZONE_ON_A
-        )
+        assert outcome(judge(board_of(straight(), zones=[zone]))) == ([HOP], [])
 
     @pytest.mark.parametrize("item", ["h.v1", "h.p0"])
     def test_a_locked_via_or_path_track_leaves_it(self, item: str) -> None:
@@ -435,6 +435,26 @@ class TestJudge:
         assert moved(judged) == []
         assert {reason for _, reason in judged.left} == {Reason.OVERLAPPING}
         assert len(judged.left) == 3
+
+    def test_a_selected_hop_moves_beside_an_unselected_one_it_shares_a_via_with(
+        self,
+    ) -> None:
+        judged = judge(two_hops(), {"v0", "v1", "p0"})
+
+        assert moved(judged) == [("v0", "v1")]
+        assert [(pair(d), reason) for d, reason in judged.left] == [
+            (("v1", "v2"), Reason.PARTLY_SELECTED)
+        ]
+
+    def test_two_selected_hops_in_a_row_are_left_overlapping(self) -> None:
+        judged = judge(two_hops(), {"v0", "v1", "v2", "p0", "p1"})
+
+        assert moved(judged) == []
+        assert sorted((pair(d), reason.value) for d, reason in judged.left) == [
+            (("v0", "v1"), "overlapping"),
+            (("v1", "v2"), "overlapping"),
+            (("v2", "v3"), "partly selected"),
+        ]
 
 
 class TestClearance:

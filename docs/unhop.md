@@ -62,7 +62,6 @@ of these reasons:
 | clearance | The moved path would come inside a clearance on the shared layer. |
 | conflict | Two detours of different nets would move into each other's clearance. Both stay, so the result does not depend on which was found first. |
 | zone | A zone of the net reaches either via, or its outline meets the path. Moving the path could cut that zone's connection, or leave part of it an island, after a refill. |
-| zone on A | Another net's zone would meet the moved path, and a refill could split that pour. |
 | locked | A via or a path track is locked. |
 | grouped | A via or a path track belongs to a group, such as a length-tuning pattern. |
 | diff pair | The net is one of a differential pair; removing its vias alone would make the pair asymmetric. |
@@ -74,8 +73,10 @@ of these reasons:
 
 A route that hops twice, F.Cu → B.Cu → F.Cu → B.Cu → F.Cu, holds three
 overlapping detours that share their vias. unhop leaves all three, with
-reason "overlapping", and a second run finds them again. Remove one hop by
-hand, or reroute, and run again for the other.
+reason "overlapping", and a second run finds them again. Select one of
+them whole, its two vias and its path, and run unhop on the selection: a
+selection run counts only the detours it selects whole, so the selected
+one moves and the others are left as partly selected.
 
 ## One pass
 

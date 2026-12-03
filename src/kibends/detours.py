@@ -18,7 +18,9 @@ layer A and is not the start's A track. A detour found from both of its
 vias is kept once. Detours that share a via, or where one's path is
 another's A track, as two hops in a row give, are all left
 ("overlapping"): moving them would delete a via twice or leave a path end
-on the wrong layer.
+on the wrong layer. A selection run counts only the detours it selects
+whole, so a selected detour moves beside an unselected one it shares a via
+with, which is left as partly selected.
 
 `judge` works on the board as read for the found detours' layers and vias
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`). It first drops what
@@ -28,10 +30,9 @@ copper touches same-net copper on B other than its own tracks and the two
 vias, since moving it would drop that connection. Then it leaves, with a
 reason, what may not move (`_reason`): a partly selected detour, a path
 holding an arc, a grouped or locked item, a diff-pair net, a via a zone of
-its net reaches or a path such a zone meets on B ("zone"), and a path that
-would meet another net's zone on A ("zone on A"). Last comes clearance on
-A (`_MovedTo`): a path whose copper there would come inside a clearance of
-the static field by more than the start check allows
+its net reaches or a path such a zone meets on B ("zone"). Last comes
+clearance on A (`_MovedTo`): a path whose copper there would come inside a
+clearance of the static field by more than the start check allows
 (`inside.START_TOLERANCE`) is left, and so are both of two moved paths of
 different nets on one layer that would come inside each other's clearance
 ("conflict"), so that the result does not depend on order.
@@ -90,7 +91,6 @@ class Reason(enum.Enum):
     LOCKED = "locked"
     GROUPED = "grouped"
     ZONE = "zone"
-    ZONE_ON_A = "zone on A"
     DIFF_PAIR = "diff pair"
     CLEARANCE = "clearance"
     CONFLICT = "conflict"
@@ -162,10 +162,10 @@ class Found:
         return sorted({layer for d in every for layer in (d.layer, d.to_layer)})
 
     @property
-    def moved_tracks(self) -> dict[str, str]:
-        """By id of each path track to judge, the layer it moves to, for
-        the read's `moved_zones`."""
-        return {p.id: d.to_layer for d in self.detours for p in d.path}
+    def moved_tracks(self) -> list[str]:
+        """The ids of each path track to judge, for the read's
+        `moved_zones`."""
+        return [p.id for d in self.detours for p in d.path]
 
 
 class Judged(NamedTuple):
@@ -261,7 +261,11 @@ def find(
             if start.layer in OUTER_COPPER and (d := walk(via, start, join)):
                 found.setdefault((*d.order, d.layer), d)
     detours = sorted(found.values(), key=lambda d: d.order)
-    over = _overlapping(detours)
+    over = _overlapping(
+        detours
+        if chosen is None
+        else [d for d in detours if {v.id for v in d.vias} | d.path_ids <= chosen]
+    )
     return Found(
         tuple(d for d in detours if d not in over),
         tuple(d for d in detours if d in over),
@@ -419,11 +423,10 @@ def _reason(
         return Reason.LOCKED
     if in_diff_pair(detour.net, nets):
         return Reason.DIFF_PAIR
-    zones = [snapshot.moved_zones[p.id] for p in detour.path]
-    if any(snapshot.via_zones[v] for v in vias) or any(z.own for z in zones):
+    if any(snapshot.via_zones[v] for v in vias) or any(
+        snapshot.moved_zones[p.id] for p in detour.path
+    ):
         return Reason.ZONE
-    if any(z.other for z in zones):
-        return Reason.ZONE_ON_A
     return None
 
 
