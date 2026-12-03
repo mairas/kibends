@@ -52,10 +52,12 @@ clearance instead of at a balance.
 Raise Attraction to draw vias closer against the copper and tracks around
 them, or lower it to let them balance farther apart.
 
-## Ground vias spread apart
+## Stitching vias spread apart
 
 Ground vias of one net push each other apart, within the repulsion range
-beyond their rings and clearance. Stitching vias drawn toward a signal via
+beyond their rings and clearance. So do the vias of any other net with a
+copper zone, such as a power plane on one inner layer; toward vias of
+other nets they stay signal vias. Stitching vias drawn toward a signal via
 then spread around it instead of bunching up. A selected grid of ground
 stitching vias that is denser than that spreads, as far as the zones it
 connects to allow, and moves out of the way of signal routes that pass
@@ -64,8 +66,8 @@ but the run takes longer, the more so the more vias move. Add free vias
 (`--add-free-vias`) selects the stitching vias near the selection for you
 ([Stitching vias](selection.md#stitching-vias)).
 
-A ground pad pushes the ground vias of its net away in the same way,
-from the wall of its hole. A pad of another ground net is only copper to
+A pad pushes the vias of its net that spread away in the same way, from
+the wall of its hole, when it takes part. A pad of another ground net is only copper to
 keep clear of.
 
 Ground vias of two different ground nets keep their clearance and repel
@@ -73,7 +75,8 @@ each other like other copper.
 
 ## Turning it off
 
-Attraction 0 turns off both the pull and the push between ground vias,
-and the pads' pull and push with them. Ground nets are then not looked
-for, and the Ground nets field (`--ground-nets`) and Add free vias
-(`--add-free-vias`) are ignored.
+Attraction 0 turns off both the pull and the push between vias, and the
+pads' pull and push with them. Ground nets are then not looked for, and
+the Ground nets field (`--ground-nets`) and Add free vias
+(`--add-free-vias`) are ignored. A board where no ground net is found has
+no pull or push either.

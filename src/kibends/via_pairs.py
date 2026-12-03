@@ -8,8 +8,9 @@ A ground via is on one of the run's ground nets, a regular one on any other
 net (`vias.ViaInput.ground`, `vias.StaticVia`). Two vias interact as
 `vias.pair_kind` says, only where their layer spans overlap: a ground via
 and a regular one attract to a neutral distance, ground vias of two ground
-nets repel with the full obstacle term, and ground vias of one ground net
-spread apart by the repulsion alone. The pairs of other nets are left out
+nets repel with the full obstacle term, and vias of one net that is a
+ground net or has a copper zone (`vias.ViaInput.spreads`) spread apart by
+the repulsion alone. The pairs of other nets are left out
 of the optimizer's nearest-only via terms and out of a moving via's static
 field (`obstacles.split_via_obstacles`); clearance judging is unchanged:
 the pairs keep the distances `obstacles.via_via_inflation` gives.
@@ -17,8 +18,8 @@ the pairs keep the distances `obstacles.via_via_inflation` gives.
 A pad's barrel connects the planes as a via does (`vias.StaticPad`). A moving
 via and a pad interact at the barrel distance, the centre distance less the
 pad's drill radius: a ground side and a regular one attract alone, with no
-obstacle term, and a ground via spreads from a pad of its ground net by the
-repulsion alone; anything else gives nothing. The pad stays in the moving
+obstacle term, and a via whose net spreads spreads from a pad of its net by
+the repulsion alone; anything else gives nothing. The pad stays in the moving
 via's static field, which keeps clearance from its copper.
 """
 
@@ -55,6 +56,7 @@ class ViaPairs:
         self.core = _core.ViaPairs(
             [core_via(v.via) for v in vias],
             [v.ground for v in vias],
+            [v.spreads for v in vias],
             [v.clearance for v in vias],
             [core_zones(v.zones) for v in vias],
             [dict(a) for a in apart],

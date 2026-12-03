@@ -1087,6 +1087,7 @@ def split_inputs(net: str) -> tuple[ViaInput, ViaInput]:
         zones,
         own,
         ground=via.net in SPLIT_GROUND,
+        spreads=via.net in SPLIT_GROUND,
         static_vias=static_vias,
         own_vias=(),
     )

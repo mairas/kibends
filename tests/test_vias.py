@@ -1391,6 +1391,8 @@ class TestSelectedCopperTouchingAVia:
 
 
 GROUND = frozenset({"GND", "AGND"})
+SPREADING = GROUND | {"PWR"}
+"""The nets whose vias spread: the ground nets and PWR, a net with a zone."""
 
 
 def via_on(net: str, span: tuple[str, str] = ("F.Cu", "B.Cu")) -> Via:
@@ -1420,12 +1422,17 @@ def test_a_via_cuts_only_its_own_net_on_the_layers_it_spans() -> None:
         ("GND", "GND", PairKind.SPREAD),
         ("SIG", "SIG", None),
         ("SIG", "PWR", None),
+        ("PWR", "SIG", None),
+        ("PWR", "PWR", PairKind.SPREAD),
+        ("PWR", "GND", PairKind.RETURN),
     ],
 )
 def test_the_pair_kind_follows_the_nets_and_their_classes(
     net: str, other: str, expected: PairKind | None
 ) -> None:
-    kind = pair_kind(via_on(net), net in GROUND, via_on(other), other in GROUND)
+    kind = pair_kind(
+        via_on(net), net in GROUND, net in SPREADING, via_on(other), other in GROUND
+    )
 
     assert kind is expected
 
@@ -1434,7 +1441,7 @@ def test_vias_whose_spans_do_not_overlap_do_not_pair() -> None:
     top = via_on("SIG", ("F.Cu", "In1.Cu"))
     bottom = via_on("GND", ("In2.Cu", "B.Cu"))
 
-    assert pair_kind(top, False, bottom, True) is None
+    assert pair_kind(top, False, False, bottom, True) is None
 
 
 @pytest.mark.parametrize(
@@ -1446,6 +1453,7 @@ def test_vias_whose_spans_do_not_overlap_do_not_pair() -> None:
         ("GND", "GND", False),
         ("SIG", "SIG", False),
         ("SIG", "PWR", False),
+        ("PWR", "PWR", False),
     ],
 )
 def test_pairs_are_ground_and_regular_or_two_ground_nets(

@@ -27,37 +27,50 @@ use kibends_core::rules::HoleRules;
 use kibends_core::vias::{moves, pairs};
 
 /// How `via` and `other`, each a ground via or not, interact in the
-/// pairwise term, as `vias.PairKind`'s value; None if they do not
+/// pairwise term, with `spreads` telling whether `via`'s net spreads, as
+/// `vias.PairKind`'s value; None if they do not
 /// (`kibends_core::vias::pairs::pair_kind`).
 #[gen_stub_pyfunction]
 #[pyfunction]
 fn pair_kind(
     via: PyRef<'_, Via>,
     ground: bool,
+    spreads: bool,
     other: PyRef<'_, Via>,
     other_ground: bool,
 ) -> Option<u8> {
-    pairs::pair_kind(&via.inner, ground, &other.inner, other_ground).map(|k| k as u8)
+    pairs::pair_kind(&via.inner, ground, spreads, &other.inner, other_ground).map(|k| k as u8)
 }
 
 fn pair_vias(
     vias: &[PyRef<'_, Via>],
     grounds: &[bool],
+    spreads: &[bool],
     clearances: &[f64],
     zones: &[Vec<PyRef<'_, Zone>>],
 ) -> PyResult<Vec<pairs::PairVia>> {
-    same_lengths(&[vias.len(), grounds.len(), clearances.len(), zones.len()])?;
+    same_lengths(&[
+        vias.len(),
+        grounds.len(),
+        spreads.len(),
+        clearances.len(),
+        zones.len(),
+    ])?;
     Ok(vias
         .iter()
         .zip(grounds)
+        .zip(spreads)
         .zip(clearances)
         .zip(zones)
-        .map(|(((v, &ground), &clearance), zones)| pairs::PairVia {
-            via: v.inner.clone(),
-            ground,
-            clearance,
-            zones: zones_of(zones),
-        })
+        .map(
+            |((((v, &ground), &spreads), &clearance), zones)| pairs::PairVia {
+                via: v.inner.clone(),
+                ground,
+                spreads,
+                clearance,
+                zones: zones_of(zones),
+            },
+        )
         .collect())
 }
 
@@ -73,8 +86,8 @@ pub struct ViaPairs {
 #[gen_stub_pymethods]
 #[pymethods]
 impl ViaPairs {
-    /// The moving `vias`, each a ground via or not, with its netclass
-    /// clearance and zones, keeping the distances `apart` gives from each
+    /// The moving `vias`, each a ground via or not and spreading or not,
+    /// with its netclass clearance and zones, keeping the distances `apart` gives from each
     /// other; the `statics`, each a ground via or not with its netclass
     /// clearance; and the plated through-hole pads standing still, by
     /// their centres, drill diameters, nets, whether each is on a ground
@@ -84,6 +97,7 @@ impl ViaPairs {
     fn new(
         vias: Vec<PyRef<'_, Via>>,
         grounds: Vec<bool>,
+        spreads: Vec<bool>,
         clearances: Vec<f64>,
         zones: Vec<Vec<PyRef<'_, Zone>>>,
         apart: Vec<HashMap<usize, f64>>,
@@ -99,10 +113,18 @@ impl ViaPairs {
         hole_clearance: f64,
         hole_to_hole: f64,
     ) -> PyResult<Self> {
-        let moving = pair_vias(&vias, &grounds, &clearances, &zones)?;
+        let moving = pair_vias(&vias, &grounds, &spreads, &clearances, &zones)?;
         same_lengths(&[moving.len(), apart.len()])?;
         let none: Vec<Vec<PyRef<'_, Zone>>> = statics.iter().map(|_| Vec::new()).collect();
-        let still = pair_vias(&statics, &static_grounds, &static_clearances, &none)?;
+        // Only a moving via's spreading is read.
+        let still_spreads = vec![false; statics.len()];
+        let still = pair_vias(
+            &statics,
+            &static_grounds,
+            &still_spreads,
+            &static_clearances,
+            &none,
+        )?;
         same_lengths(&[
             pad_positions.len(),
             pad_drills.len(),
