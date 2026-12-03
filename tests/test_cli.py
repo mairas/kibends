@@ -35,8 +35,10 @@ from conftest import (
     BurstClock,
     CommitBoard,
     FakeKiCad,
+    Hop,
     Ticking,
     gap_range,
+    hop,
     kipy_arc,
     kipy_copper_zone,
     kipy_group,
@@ -66,6 +68,7 @@ from shapely.ops import linemerge, unary_union
 import kibends.optimize as optimize_module
 from kibends import _core, cli, commit, plot
 from kibends import run as pipeline
+from kibends import unhop as unhop_module
 from kibends.bursts import (
     DEFAULT_SETTINGS,
     INSIDE_TOLERANCE,
@@ -7863,3 +7866,174 @@ class TestVersion:
             f"kibends {importlib.metadata.version('kibends')}\n",
             "False\n",
         )
+
+
+def unhop_board(*hops: Hop, tracks: Sequence[kbt.Track] = ()) -> CommitBoard:
+    """A board of `hops` and `tracks`, nothing selected, its grid origin at
+    GRID_ORIGIN."""
+    return off_grid(
+        CommitBoard(
+            tracks=[*(t for h in hops for t in h.tracks), *tracks],
+            vias=[v for h in hops for v in h.vias],
+        )
+    )
+
+
+def unhopping(y: float = 5.0) -> Hop:
+    """A hop from (5, y) to (10, y) on B.Cu, back to F.Cu."""
+    return hop("h", [(5, y), (7, y + 1), (10, y)])
+
+
+UNHOP_BLOCKER = kipy_track("blocker", "OTHER", (7.5, 3), (7.5, 7))
+"""An other-net F.Cu track across where `unhopping()`'s path would land."""
+
+
+def run_unhop(*args: str) -> None:
+    cli.main(["unhop", *args])
+
+
+def unhop_exit_message(log: list[str], *args: str) -> str:
+    """The one error a failing unhop run logs."""
+    with pytest.raises(SystemExit) as raised:
+        run_unhop(*args)
+    assert raised.value.code == 1
+    errors = [line for line in log if line.startswith("ERROR")]
+    assert len(errors) == 1
+    return errors[0]
+
+
+class TestUnhop:
+    def test_removes_a_detour(
+        self, connect: Connector, capsys: pytest.CaptureFixture[str], log: list[str]
+    ) -> None:
+        board = connect.to(unhop_board(unhopping()))
+
+        run_unhop()
+
+        assert capsys.readouterr().out == "Removed 1 detour (2 vias) on 1 net\n"
+        assert board.calls.count("push_commit") == 1
+        assert (
+            "INFO SIG: moved 2 tracks from B.Cu to F.Cu and deleted the vias at "
+            "(4.000, 3.000) and (9.000, 3.000)\n"
+        ) in log
+
+    def test_no_detours(
+        self, connect: Connector, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        board = connect.to(unhop_board(tracks=[UNHOP_BLOCKER]))
+
+        run_unhop()
+
+        assert capsys.readouterr().out == "No detours found\n"
+        assert board.calls == []
+
+    def test_a_detour_left_is_counted_and_logged_only_at_debug(
+        self, connect: Connector, capsys: pytest.CaptureFixture[str], log: list[str]
+    ) -> None:
+        board = connect.to(unhop_board(unhopping(), tracks=[UNHOP_BLOCKER]))
+
+        run_unhop()
+
+        assert capsys.readouterr().out == (
+            "No detours removed; 1 left (`kibends unhop -v` gives reasons)\n"
+        )
+        assert board.calls == []
+        (line,) = [line for line in log if "SIG" in line]
+        assert line.startswith("DEBUG")
+        assert "(4.000, 3.000)" in line and "(9.000, 3.000)" in line
+        assert line.rstrip().endswith(": clearance")
+
+    def test_verbose_logs_at_debug(
+        self, connect: Connector, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        connect.to(unhop_board())
+        levels: list[bool] = []
+
+        def configure_logging(*, verbose: bool) -> None:
+            levels.append(verbose)
+
+        monkeypatch.setattr(cli, "configure_logging", configure_logging)
+
+        run_unhop("-v")
+        run_unhop()
+
+        assert levels == [True, False]
+
+    def test_takes_no_other_options(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with pytest.raises(SystemExit) as raised:
+            run_unhop("--all")
+
+        assert raised.value.code == 2
+        assert "unrecognized arguments: --all" in capsys.readouterr().err
+
+    def test_busy_kicad(self, connect: Connector, log: list[str]) -> None:
+        connect.failing(ApiError("busy", code=ApiStatusCode.AS_BUSY))
+
+        assert "KiCad is busy" in unhop_exit_message(log)
+
+    def test_no_board_open(self, connect: Connector, log: list[str]) -> None:
+        connect.failing(ApiError("Expected to be able to retrieve at least one board"))
+
+        assert "No board" in unhop_exit_message(log)
+
+    def test_a_selection_without_tracks_or_vias(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        pad = kipy_pad("pad", "SIG", 0, 0)
+        board = connect.to(unhop_board(unhopping()))
+        board.pads, board.selection = [pad], [pad]
+
+        message = unhop_exit_message(log)
+
+        assert message.startswith("ERROR Nothing to unhop: ")
+        assert board.calls == []
+
+    def test_a_track_changed_before_the_commit(
+        self, connect: Connector, monkeypatch: pytest.MonkeyPatch, log: list[str]
+    ) -> None:
+        board = connect.to(unhop_board(unhopping()))
+        board.get_items_by_id = lambda ids: []
+
+        message = unhop_exit_message(log)
+
+        assert "changed in KiCad since they were read" in message
+        assert "Selected" not in message
+        assert board.calls == []
+
+    @pytest.mark.usefixtures("sigint_handler")
+    def test_the_first_interrupt_before_the_commit_stops_the_run(
+        self,
+        connect: Connector,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+        log: list[str],
+    ) -> None:
+        board = connect.to(unhop_board(unhopping()))
+        monkeypatch.setattr(unhop_module, "find", interrupting(1, unhop_module.find))
+
+        run_unhop()
+
+        assert board.calls == []
+        assert capfd.readouterr() == ("", NOTICE)
+        assert "INFO Stopped: nothing committed\n" in log
+
+    @pytest.mark.usefixtures("sigint_handler")
+    def test_a_second_interrupt_before_the_commit_commits_nothing(
+        self, connect: Connector, monkeypatch: pytest.MonkeyPatch, log: list[str]
+    ) -> None:
+        board = connect.to(unhop_board(unhopping()))
+        monkeypatch.setattr(unhop_module, "find", interrupting(2, unhop_module.find))
+
+        assert unhop_exit_message(log) == "ERROR Interrupted: nothing committed\n"
+        assert board.calls == []
+
+    def test_an_interrupt_during_the_push_may_have_landed(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(unhop_board(unhopping()))
+        board.push_error = KeyboardInterrupt()
+
+        message = unhop_exit_message(log)
+
+        assert "Interrupted" in message and "may have landed" in message
+        assert "drop_commit" not in board.calls
