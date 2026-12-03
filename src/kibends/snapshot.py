@@ -24,7 +24,11 @@ Asked for (`with_pad_connections`), the read also records on which copper
 layers each plated through-hole pad connects to copper of its net: a track
 whose copper meets the pad's there, or a zone whose region there meets it
 (`_pad_connections`), as kistitch's `returnvia` counts the layers a layer
-change connects on. Vias and pads share each zone region, built once.
+change connects on. For tracks a run would move to another copper layer
+(`moved_tracks`), it records whether a zone region of their net meets them
+on their own layer, and whether one of another net would meet them on the
+layer they move to (`MovedZones`). Vias, pads and tracks share each zone
+region, built once.
 
 Each net's clearance is its netclass's. Between the two nets of a diff
 pair whose netclass sets a diff-pair gap narrower than its clearance, the
@@ -307,6 +311,17 @@ def _shrunk(region: BaseGeometry, margin: float) -> BaseGeometry:
     return region.buffer(-margin)
 
 
+class MovedZones(NamedTuple):
+    """The zones a track moving to another copper layer meets, by their
+    regions (`_zone_region`)."""
+
+    own: bool
+    """A region of its net on its own layer meets its copper."""
+    other: bool
+    """A region of another net on the layer it moves to meets its copper
+    there."""
+
+
 class GroundSource(enum.Enum):
     """Where a run's ground nets come from (`BoardSnapshot.ground_nets`)."""
 
@@ -515,6 +530,9 @@ class BoardSnapshot:
     """By id of every plated through-hole pad with a net, when the read was
     asked for them: the copper layers read on which a track or copper zone
     of its net connects to it (`_pad_connections`); empty otherwise."""
+    moved_zones: Mapping[str, MovedZones]
+    """By id of each track the read was given as moving to another layer
+    (`moved_tracks`), the zones it meets (`_moved_zones`)."""
 
     @classmethod
     def read(
@@ -527,6 +545,7 @@ class BoardSnapshot:
         carried: Mapping[str, Sequence[Disc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
+        moved_tracks: Mapping[str, str] | None = None,
     ) -> BoardSnapshot:
         """Read the board once for the copper layers `layers`, or for every
         copper layer the board enables, and the copper touching
@@ -536,7 +555,9 @@ class BoardSnapshot:
         without a further request. Pads are judged on the layers read only,
         so a caller judging them on every layer asks for every copper
         layer. `board_vias` are every via of the board (`read_vias`), when
-        the caller has read them already."""
+        the caller has read them already. `moved_tracks` gives, by track
+        id, the copper layer a run would move each track to, for
+        `moved_zones`."""
         enabled = set(board.get_enabled_layers()) if every_copper_layer else None
         wanted = sorted(
             {*layers, *(canonical_name(L) for L in enabled or () if is_copper_layer(L))}
@@ -627,6 +648,7 @@ class BoardSnapshot:
                 if with_pad_connections
                 else {}
             ),
+            moved_zones=_moved_zones(zone_regions, all_tracks, moved_tracks or {}),
         )
 
     def ground_nets(self, given: Collection[str] = ()) -> GroundNets:
@@ -1340,10 +1362,12 @@ class _ZoneRegions:
 
     def of_net(self, net: str) -> list[tuple[int, kbt.Zone]]:
         """The copper zones of `net`, with their indices."""
+        return [(k, z) for k, z in self.copper() if _zone_net(z) == net]
+
+    def copper(self) -> list[tuple[int, kbt.Zone]]:
+        """The copper zones, with their indices."""
         return [
-            (k, z)
-            for k, z in enumerate(self.zones)
-            if z.type == ZoneType.ZT_COPPER and z.net is not None and z.net.name == net
+            (k, z) for k, z in enumerate(self.zones) if z.type == ZoneType.ZT_COPPER
         ]
 
     def outline(self, k: int) -> BaseGeometry:
@@ -1355,6 +1379,11 @@ class _ZoneRegions:
         if (k, layer) not in self._regions:
             self._regions[k, layer] = _zone_region(self.zones, self.zones[k], layer)
         return self._regions[k, layer]
+
+
+def _zone_net(zone: kbt.Zone) -> str:
+    """`zone`'s net name, empty for none."""
+    return zone.net.name if zone.net is not None else ""
 
 
 def _via_zones(
@@ -1431,6 +1460,41 @@ def _pad_connections(
             ):
                 connected.add(layer)
     return {pad_id: frozenset(layers) for pad_id, layers in found.items()}
+
+
+def _moved_zones(
+    zones: _ZoneRegions,
+    tracks: Sequence[kbt.Track | kbt.ArcTrack],
+    moved: Mapping[str, str],
+) -> dict[str, MovedZones]:
+    """By id of each track in `moved`, whose value is the layer it moves
+    to, whether a copper zone region of its net on its own layer meets its
+    copper, its centreline (an arc's chords) grown by half its width, and
+    whether one of another net, or of none, on the layer it moves to would
+    meet it there. Fills are not read, as for `_via_zones`."""
+    if not moved:
+        return {}
+
+    def meets(track: Track, layer: str, own: bool) -> bool:
+        return any(
+            (_zone_net(z) == track.net) == own
+            and layer in {canonical_name(L) for L in z.layers}
+            and _tracks_meet(zones.outline(k), [track])
+            and _tracks_meet(zones.region(k, layer), [track])
+            for k, z in zones.copper()
+        )
+
+    found: dict[str, MovedZones] = {}
+    for t in tracks:
+        to = moved.get(t.id.value)
+        if to is None:
+            continue
+        track = _read_track(t)
+        found[track.id] = MovedZones(
+            own=meets(track, canonical_name(t.layer), own=True),
+            other=meets(track, to, own=False),
+        )
+    return found
 
 
 def _tracks_meet(shape: BaseGeometry, tracks: Sequence[Track]) -> bool:
