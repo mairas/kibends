@@ -496,7 +496,7 @@ class Controller:
 
     @property
     def elapsed(self) -> str:
-        """The time since Run, or the run's total once it has ended."""
+        """The time since the run started, or its total once it has ended."""
         if self._started is None:
             return ""
         end = self._clock() if self._ended is None else self._ended

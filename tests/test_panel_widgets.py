@@ -104,14 +104,90 @@ class TestLayout:
             "<b>Whole board</b>: 10 tracks, 4 vias (nothing selected)"
         )
         assert w.progress.text() == "Ready"
-        assert w.run_button.isEnabled() and not w.stop_button.isEnabled()
+        assert w.smooth_button.isEnabled() and not w.stop_button.isEnabled()
 
-    def test_focus_starts_on_run(
+    def test_focus_starts_on_smooth(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:
         w = window(Scripted())
 
-        assert w.focusWidget() is w.run_button
+        assert w.focusWidget() is w.smooth_button
+
+    def test_smooth_is_open_and_unhop_folded_at_launch(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+
+        assert w.smooth_card.is_open and not w.unhop_card.is_open
+        assert w.nets.isVisible() and w.weight_by_width.isVisible()
+        assert not w.unhop_card.content.isVisible()
+        assert w.smooth_card.status.text() == "No result yet"
+        assert w.unhop_card.status.text() == "No result yet"
+        assert w.unhop_button.isVisible() and not w.unhop_button.isEnabled()
+        assert w.unhop_button.toolTip()
+
+    def test_the_cards_name_their_folds_and_buttons(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+
+        names = [
+            b.accessibleName()
+            for b in (
+                w.smooth_card.fold,
+                w.smooth_button,
+                w.unhop_card.fold,
+                w.unhop_button,
+            )
+        ]
+        assert names == ["Smooth section", "Smooth", "Unhop section", "Unhop"]
+
+    def test_unfolding_unhop_shows_what_it_does(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+        height = w.height()
+
+        w.unhop_card.fold.click()
+
+        assert w.unhop_card.is_open
+        assert any(t.startswith("Moves a track that hops") for t in texts(w))
+        assert w.height() > height
+
+    def test_folding_smooth_hides_its_settings_but_not_its_result(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+        w.smooth_button.click()
+        settle()
+
+        w.smooth_card.fold.click()
+
+        assert not w.nets.isVisible() and not w.disclosure.isVisible()
+        assert w.smooth_card.status.isVisible()
+        assert w.graph.isVisible()
+        assert w.report.height() >= REPORT_HEIGHT
+
+    def test_the_graph_appears_when_the_first_smooth_starts_and_stays(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        seen: list[bool] = []
+        run = Scripted()
+        w = window(run)
+        height = w.height()
+        assert not w.graph.isVisible() and not w.graph_title.isVisible()
+
+        def during(_stage: Stage) -> None:
+            settle()
+            seen.append(w.graph.isVisible())
+
+        run.during = during
+        w.smooth_button.click()
+        settle()
+
+        assert seen and all(seen)
+        assert w.graph.isVisible() and w.graph_title.isVisible()
+        assert w.height() > height
 
     def test_has_its_default_and_least_width(
         self, window: Callable[[Scripted], PanelWindow]
@@ -150,7 +226,7 @@ class TestLayout:
             heights.append((w.graph.height(), w.report.height()))
 
         run.during = during
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert w.graph.height() == HEIGHT
@@ -182,14 +258,41 @@ class TestLayout:
 
         assert w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
 
-    def test_run_sits_left_of_stop(
+    def test_the_tab_order_runs_top_to_bottom(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:
         w = window(Scripted())
+        w.disclosure.click()
+        w.unhop_card.fold.click()
+        order: list[QWidget] = [
+            w.smooth_card.fold,
+            w.smooth_button,
+            w.nets,
+            w.use_detected,
+            w.edits[Field.TIME_LIMIT],
+            w.weight_by_width,
+            w.free_vias,
+            w.via_in_pad,
+            w.disclosure,
+            w.edits[Field.REPULSION],
+            w.edits[Field.RANGE],
+            w.edits[Field.ATTRACTION],
+            w.edits[Field.ATTRACTION_RANGE],
+            w.edits[Field.SPACING],
+            w.restore,
+            w.unhop_card.fold,
+            w.unhop_button,
+            w.stop_button,
+        ]
 
-        assert w.run_button.x() < w.stop_button.x()
-        assert w.restore.nextInFocusChain() is w.run_button
-        assert w.run_button.nextInFocusChain() is w.stop_button
+        chain: list[QWidget] = []
+        widget: QWidget | None = order[0]
+        while widget is not None and widget not in chain:
+            chain.append(widget)
+            widget = widget.nextInFocusChain()
+        assert [c for c in chain if c in order] == order
+        shown = [o.mapTo(w, o.rect().center()).y() for o in order if o.isVisible()]
+        assert shown == sorted(shown)
 
     def test_a_light_palette_takes_kicads_panel_colour(
         self, app: QApplication, window: Callable[[Scripted], PanelWindow]
@@ -250,7 +353,7 @@ class TestEditing:
         assert not w.advanced.isVisible()
 
         w.free_vias.click()
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert w.free_vias.accessibleName() == "Add free vias"
@@ -298,7 +401,7 @@ class TestEditing:
         w = window(run)
 
         w.weight_by_width.click()
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert w.controller.fields == PanelFields(weight_by_width=False)
@@ -359,7 +462,7 @@ class TestEditing:
         lines = w.nets.fontMetrics().lineSpacing()
         assert one < two_or_three < w.nets.height() == one + 2 * lines
 
-    def test_return_in_the_net_list_runs_instead_of_breaking_the_line(
+    def test_return_in_the_net_list_neither_runs_nor_breaks_the_line(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:
         run = Scripted()
@@ -370,7 +473,7 @@ class TestEditing:
         settle()
 
         assert "\n" not in w.nets.toPlainText()
-        assert len(run.options) == 1
+        assert run.options == []
 
     def test_pasted_lines_become_a_list(
         self, window: Callable[[Scripted], PanelWindow]
@@ -395,16 +498,17 @@ class TestEditing:
 
         QTest.keyClicks(edit, "-1")
         assert "Repulsion: must not be negative" not in texts(w)
-        assert not w.run_button.isEnabled()
+        assert not w.smooth_button.isEnabled()
         w.edits[Field.RANGE].setFocus()
 
         assert "Repulsion: must not be negative" in texts(w)
         assert "border" in edit.styleSheet()
         assert edit.accessibleDescription() == "Repulsion: must not be negative"
-        assert w.run_button.toolTip() == "Repulsion: must not be negative"
+        assert w.smooth_button.toolTip() == "Repulsion: must not be negative"
         assert w.progress.text() == "Ready — fix the marked field to run"
 
-    def test_return_with_an_invalid_field_opens_advanced_at_it(
+    # Smooth is disabled while a field is invalid, so these call its action.
+    def test_smooth_with_an_invalid_field_opens_advanced_at_it(
         self, window: Callable[[Scripted], PanelWindow]
     ) -> None:
         run = Scripted()
@@ -412,12 +516,56 @@ class TestEditing:
         w.controller.edit(PanelFields(spacing="0.4 0.5"))
 
         assert "Advanced — 1 field needs a fix" in w.disclosure.text()
-        QTest.keyClick(w, Qt.Key.Key_Return)
+        w.attempt_run()
 
         assert run.options == []
         assert w.advanced.isVisible()
         assert w.focusWidget() is w.edits[Field.SPACING]
         assert "Spacing: must fall strictly" in " ".join(texts(w))
+
+    def test_a_folded_card_counts_the_fields_to_fix(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        w = window(Scripted())
+        w.smooth_card.fold.click()
+        plain = w.smooth_card.fold.iconSize().width()
+
+        w.controller.edit(PanelFields(time_limit="-3"))
+
+        assert w.smooth_card.fold.text() == "Smooth — 1 field needs a fix"
+        assert w.smooth_card.fold.iconSize().width() > plain
+        w.controller.edit(PanelFields(time_limit="-3", spacing="0.4 0.5"))
+        assert w.smooth_card.fold.text() == "Smooth — 2 fields need a fix"
+        w.smooth_card.fold.click()
+        assert w.smooth_card.fold.text() == "Smooth"
+
+    def test_smooth_unfolds_its_card_at_the_first_invalid_field(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+        w.smooth_card.fold.click()
+        w.controller.edit(PanelFields(time_limit="-3"))
+
+        w.attempt_run()
+
+        assert run.options == []
+        assert w.smooth_card.is_open and not w.advanced.isVisible()
+        assert w.focusWidget() is w.edits[Field.TIME_LIMIT]
+
+    def test_smooth_unfolds_its_card_and_advanced_at_an_advanced_field(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+        w.smooth_card.fold.click()
+        w.controller.edit(PanelFields(spacing="0.4 0.5"))
+
+        w.attempt_run()
+
+        assert run.options == []
+        assert w.smooth_card.is_open and w.advanced.isVisible()
+        assert w.focusWidget() is w.edits[Field.SPACING]
 
     def test_leaving_the_spacing_lists_it_with_commas(
         self, window: Callable[[Scripted], PanelWindow]
@@ -466,7 +614,7 @@ class TestEditing:
             )
 
         run.during = during
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert read_only and all(read_only)
@@ -488,12 +636,12 @@ class TestRunning:
                     (
                         w.progress.text(),
                         w.stop_button.isEnabled(),
-                        w.run_button.isEnabled(),
+                        w.smooth_button.isEnabled(),
                     )
                 )
 
         run.during = during
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert seen == [
@@ -510,16 +658,32 @@ class TestRunning:
         assert "<b>Settled</b> — committed as one undo step in KiCad" in shown
         assert f"{MINUS}2.50 mm" in shown
         # The run is over: only Run is on.
-        assert not w.stop_button.isEnabled() and w.run_button.isEnabled()
+        assert not w.stop_button.isEnabled() and w.smooth_button.isEnabled()
 
-    def test_return_runs(self, window: Callable[[Scripted], PanelWindow]) -> None:
+    def test_return_on_smooth_runs(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
         run = Scripted()
         w = window(run)
+
+        QTest.keyClick(w.smooth_button, Qt.Key.Key_Return)
+        settle()
+
+        assert len(run.options) == 1
+        assert w.focusWidget() is w.smooth_button
+
+    def test_return_in_a_field_does_nothing(
+        self, window: Callable[[Scripted], PanelWindow]
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+        w.edits[Field.TIME_LIMIT].setFocus()
 
         QTest.keyClick(w.edits[Field.TIME_LIMIT], Qt.Key.Key_Return)
         settle()
 
-        assert len(run.options) == 1
+        assert run.options == []
+        assert w.focusWidget() is w.edits[Field.TIME_LIMIT]
 
     def test_a_second_return_while_optimizing_does_not_stop(
         self, window: Callable[[Scripted], PanelWindow]
@@ -538,10 +702,11 @@ class TestRunning:
                 settle()
 
         run.during = during
-        QTest.keyClick(w.run_button, Qt.Key.Key_Return)
+        QTest.keyClick(w.smooth_button, Qt.Key.Key_Return)
         settle()
 
         assert focused == [w.stop_button]
+        assert w.focusWidget() is w.smooth_button
         assert run.stop is not None and not run.stop()
         assert len(run.options) == 1
         assert w.controller.state is State.DONE
@@ -574,7 +739,7 @@ class TestRunning:
                 buttons.append((w.stop_button.text(), w.stop_button.isEnabled()))
 
         run.during = during
-        QTest.keyClick(w, Qt.Key.Key_Return)
+        QTest.keyClick(w.smooth_button, Qt.Key.Key_Return)
         settle()
         QTest.keyClick(w, Qt.Key.Key_Escape)
 
@@ -608,7 +773,7 @@ class TestRunning:
                 visible.append(w.isVisible())
 
         run.during = during
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert visible == [True]
@@ -630,7 +795,7 @@ class TestRunning:
                 keep.click()
 
         run.during = during
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert run.stop is not None and not run.stop()
@@ -651,7 +816,7 @@ class TestRunning:
                 lines.append(w.progress.text())
 
         run.during = during
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert lines == ["<b>Closing</b> after the commit…"]
@@ -666,7 +831,7 @@ class TestRunning:
         run.during = lambda stage: (
             logger.warning("No copper on net GND3") if stage is Stage.READING else None
         )
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
         assert '1 — <a href="#">show</a>' in texts(w.report)
         assert not w.report.detail.isVisible()
@@ -681,7 +846,7 @@ class TestRunning:
     ) -> None:
         w = window(Scripted(outcome=RuntimeError("boom")))
 
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
         w.report.copy.click()
 
@@ -697,7 +862,7 @@ class TestRunning:
         error = SelectionError("selection has no tracks or vias")
         w = window(Scripted(outcome=error, stages=()))
 
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert w.progress.text() == "<b>Failed</b> while connecting to KiCad"
@@ -724,7 +889,7 @@ class TestRunning:
             t.join()
         settle()
 
-        w.run_button.click()
+        w.smooth_button.click()
         for t in threads:
             t.join()
         settle()
@@ -925,7 +1090,7 @@ class TestGraphPaint:
     ) -> None:
         w = window(Scripted())
 
-        w.run_button.click()
+        w.smooth_button.click()
         settle()
 
         assert w.graph.graph.points == tuple(
