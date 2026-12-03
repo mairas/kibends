@@ -31,7 +31,6 @@ card's one-line captions no longer fit the window's least width."""
 LINE_GAP = 2
 PART_GAP = 4
 """px between a card's content, its status line and what follows it."""
-NO_RESULT = "No result yet"
 
 
 def fixes_text(fixes: int) -> str:
@@ -89,7 +88,7 @@ class Card(QWidget):
         self.button = QPushButton(action)
         self.button.setAccessibleName(title)
         self.content = QWidget()
-        self.status = QLabel(NO_RESULT)
+        self.status = QLabel()
         self.status.setWordWrap(True)
 
         column = QVBoxLayout(self)

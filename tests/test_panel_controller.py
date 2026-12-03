@@ -23,11 +23,21 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types.base_types_pb2 import DocumentSpecifier
 from loguru import logger
-from test_cli import COARSE, at, free_via_board, l_board
+from test_cli import (
+    COARSE,
+    NO_OUTLINE,
+    UNHOP_BLOCKER,
+    at,
+    free_via_board,
+    l_board,
+    unhop_board,
+    unhopping,
+)
 from test_panel_probe import TRACKS, VIAS, prober, ten_tracks_four_vias
 from test_present import chain, report, via
 
 from kibends import run as pipeline
+from kibends import unhop as unhop_pipeline
 from kibends.chain import ChainError
 from kibends.commit import (
     BoardChangedError,
@@ -51,16 +61,21 @@ from kibends.panel.controller import (
     STOP_HINT,
     STOPPING_HINT,
     TOO_LATE_HINT,
+    UNHOP_STOP_HINT,
+    UNHOP_STOPPING_HINT,
     UNREACHABLE,
     Controller,
     FreeVias,
     GroundNets,
     Icon,
     Line,
+    Operation,
     Outcome,
     RunSmooth,
+    RunUnhop,
     Spawn,
     State,
+    ago,
     duration,
     failure,
     signed,
@@ -80,6 +95,7 @@ from kibends.run import (
     Stage,
 )
 from kibends.snapshot import SelectionError
+from kibends.unhop import RemovedDetour, UnhopReport
 
 STAGES = (
     Stage.READING,
@@ -110,6 +126,20 @@ CHANGED = report((chain(10.0, 7.5),))
 STOPPED = replace(CHANGED, termination=Termination.STOPPED)
 UNCHANGED_STOP = replace(report(), termination=Termination.STOPPED, iterations=0)
 EDITED = PanelFields(time_limit="5", repulsion="0.7")
+UNHOP_STAGES = (Stage.READING, Stage.COMMITTING)
+REMOVED = UnhopReport(
+    (
+        RemovedDetour("SIG", ((5.0, 5.0), (10.0, 5.0)), "B.Cu", "F.Cu", 2),
+        RemovedDetour("SIG", ((5.0, 15.0), (10.0, 15.0)), "B.Cu", "F.Cu", 3),
+        RemovedDetour("CLK", ((5.0, 25.0), (12.5, 25.0)), "B.Cu", "F.Cu", 1),
+    ),
+    1,
+    ScopeKind.BOARD,
+    UserFrame((1.0, 2.0)),
+)
+"""Three detours removed on two nets, one left."""
+LEFT = UnhopReport((), 3, ScopeKind.SELECTION, UserFrame())
+NONE_FOUND = UnhopReport((), 0, ScopeKind.BOARD, UserFrame())
 
 
 class Panic(BaseException):
@@ -145,6 +175,35 @@ class Scripted:
                 for p in self.progress:
                     on_progress(p)
             self.during(stage)
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+
+@dataclass
+class ScriptedUnhop:
+    """An unhop that reports `stages`, calls `during` after each, stops
+    after reading when asked to, and ends with `outcome`."""
+
+    outcome: UnhopReport | BaseException = REMOVED
+    stages: Sequence[Stage] = UNHOP_STAGES
+    during: Callable[[Stage], None] = lambda _stage: None
+    calls: int = 0
+    stop: Callable[[], bool] | None = None
+
+    def __call__(
+        self,
+        *,
+        stop: Callable[[], bool] | None = None,
+        on_stage: Callable[[Stage], None] = lambda _stage: None,
+    ) -> UnhopReport:
+        self.calls += 1
+        self.stop = stop
+        for stage in self.stages:
+            on_stage(stage)
+            self.during(stage)
+            if stage is Stage.READING and stop is not None and stop():
+                return UnhopReport((), 0, ScopeKind.BOARD, UserFrame(), stopped=True)
         if isinstance(self.outcome, BaseException):
             raise self.outcome
         return self.outcome
@@ -189,6 +248,7 @@ class Panel:
 
     controller: Controller
     scripted: Scripted
+    unhopping: ScriptedUnhop
     seen: list[tuple[State, str]] = field(default_factory=list[tuple[State, str]])
     watchers: list[Callable[[], None]] = field(default_factory=list[Callable[[], None]])
     closed: list[bool] = field(default_factory=list[bool])
@@ -198,6 +258,7 @@ def panel(
     board: FakeBoard | None = None,
     run: RunSmooth | None = None,
     *,
+    unhop: RunUnhop | None = None,
     spawn: Spawn = lambda work, daemon: work(),
     probe: Callable[[BoardId | None], Probe] | None = None,
     clock: Callable[[], float] | None = None,
@@ -214,21 +275,28 @@ def panel(
             watcher()
 
     scripted = Scripted()
+    unhopping = ScriptedUnhop()
     controller = Controller(
         post=lambda call: call(),
         spawn=spawn,
         probe=probe or prober(board or ten_tracks_four_vias()),
         smooth=run or scripted,
+        unhop=unhop or unhopping,
         clock=clock or Ticking(),
         notify=notify,
         closable=lambda: panels[0].closed.append(True),
     )
-    panels.append(Panel(controller, scripted))
+    panels.append(Panel(controller, scripted, unhopping))
     return panels[0]
 
 
-def opened(board: FakeBoard | None = None, run: RunSmooth | None = None) -> Panel:
-    p = panel(board, run)
+def opened(
+    board: FakeBoard | None = None,
+    run: RunSmooth | None = None,
+    *,
+    unhop: RunUnhop | None = None,
+) -> Panel:
+    p = panel(board, run, unhop=unhop)
     p.controller.tick()
     p.seen.clear()
     return p
@@ -805,7 +873,7 @@ class TestValidation:
         assert not c.smooth_enabled
         assert c.invalid == {Field.REPULSION: "Repulsion: must not be negative"}
         assert c.smooth_tip == "Repulsion: must not be negative"
-        assert c.progress_line == Line("", "Ready — fix the marked field to run")
+        assert c.progress_line == Line("", "Ready — fix the marked field to smooth")
 
     def test_its_message_shows_once_the_field_is_left(self) -> None:
         c = opened().controller
@@ -816,15 +884,13 @@ class TestValidation:
 
         assert c.shown_invalid == {Field.REPULSION: "Repulsion: must not be negative"}
 
-    def test_trying_to_run_shows_every_message_and_runs_nothing(self) -> None:
+    def test_smooth_with_an_invalid_field_runs_nothing(self) -> None:
         run = Scripted()
         c = opened(run=run).controller
         c.edit(PanelFields(time_limit="0", falloff_range="x"))
 
         assert not c.smooth()
 
-        assert set(c.shown_invalid) == {Field.TIME_LIMIT, Field.RANGE}
-        assert c.first_invalid is Field.TIME_LIMIT
         assert run.options == []
         assert c.state is State.IDLE
 
@@ -1400,6 +1466,361 @@ class TestStop:
         assert c.state is State.IDLE
 
 
+class TestUnhop:
+    def test_goes_through_its_stages_to_done(self) -> None:
+        p = opened()
+
+        assert p.controller.unhop()
+
+        assert p.seen == [
+            (State.RUNNING, "Reading the board"),
+            (State.COMMITTING, "Committing to KiCad"),
+            (State.DONE, "Finished"),
+        ]
+        assert p.unhopping.calls == 1 and p.scripted.options == []
+
+    def test_reports_what_it_removed_with_the_vias_to_copy(self) -> None:
+        c = opened().controller
+
+        c.unhop()
+
+        assert outcome(c) == Outcome(
+            Icon.SUCCESS,
+            "Removed 3 detours (6 vias) on 2 nets",
+            body="Scope: whole board",
+            detail="Nets changed: CLK, SIG\n"
+            "SIG: moved 2 tracks from B.Cu to F.Cu and deleted the vias at "
+            "(4.000, 3.000) and (9.000, 3.000)\n"
+            "SIG: moved 3 tracks from B.Cu to F.Cu and deleted the vias at "
+            "(4.000, 13.000) and (9.000, 13.000)\n"
+            "CLK: moved 1 track from B.Cu to F.Cu and deleted the vias at "
+            "(4.000, 23.000) and (11.500, 23.000)",
+        )
+        assert c.status(Operation.UNHOP) == (
+            "Removed 3 detours (6 vias) on 2 nets · just now"
+        )
+        assert c.status(Operation.SMOOTH) == "No result yet"
+
+    def test_detours_left_are_counted_not_listed(self) -> None:
+        c = opened(unhop=ScriptedUnhop(outcome=LEFT)).controller
+
+        c.unhop()
+
+        headline = "No detours removed; 3 left (`kibends unhop -v` gives reasons)"
+        assert outcome(c) == Outcome(Icon.INFO, headline, body="Scope: selection")
+        assert c.status(Operation.UNHOP) == f"{headline} · just now"
+
+    def test_none_found(self) -> None:
+        c = opened(unhop=ScriptedUnhop(outcome=NONE_FOUND)).controller
+
+        c.unhop()
+
+        assert outcome(c).title == "No detours found"
+        assert c.status(Operation.UNHOP) == "No detours found · just now"
+
+    @pytest.mark.parametrize(
+        "ending",
+        [REMOVED, BoardChangedError(("t1",))],
+        ids=["removed", "failed"],
+    )
+    def test_keeps_the_warnings_its_thread_logs(
+        self, ending: UnhopReport | BaseException
+    ) -> None:
+        run = ScriptedUnhop(outcome=ending)
+        run.during = lambda stage: (
+            logger.warning("Cannot read the project file")
+            if stage is Stage.READING
+            else None
+        )
+        c = opened(unhop=run).controller
+
+        c.unhop()
+
+        assert outcome(c).warnings == ("Cannot read the project file",)
+
+    def test_ends_on_its_own_line_with_a_smooth_field_invalid(self) -> None:
+        c = opened().controller
+        c.edit(PanelFields(time_limit="0"))
+
+        c.unhop()
+
+        assert c.progress_line == Line("Finished")
+
+    def test_a_field_made_invalid_after_a_smooth_asks_for_a_fix(self) -> None:
+        c = opened().controller
+        c.smooth()
+
+        c.edit(PanelFields(time_limit="0"))
+
+        assert c.progress_line == Line("", "Ready — fix the marked field to smooth")
+
+    def test_leaves_smooths_status_and_graph(self) -> None:
+        titles: list[str] = []
+        p = opened()
+        c = p.controller
+        c.smooth()
+        graph = c.graph
+        smoothed = c.status(Operation.SMOOTH)
+        p.unhopping.during = lambda _stage: titles.append(c.graph_title)
+
+        c.unhop()
+
+        assert c.graph == graph
+        assert c.graph_title == "Length change before simplifying, mm"
+        assert titles == ["Length change before simplifying, mm"] * 2
+        assert c.status(Operation.SMOOTH) == smoothed
+        assert smoothed.startswith("Settled: 1 chain, 0 vias changed · ")
+
+    def test_disables_smooth_and_every_field_while_it_runs_and_the_reverse(
+        self,
+    ) -> None:
+        seen: list[tuple[bool, bool, bool]] = []
+        p = opened()
+
+        def look(_stage: Stage) -> None:
+            c = p.controller
+            seen.append((c.smooth_enabled, c.unhop_enabled, c.editable))
+
+        p.unhopping.during = look
+        p.scripted.during = look
+        p.controller.unhop()
+        p.controller.smooth()
+
+        assert seen == [(False, False, False)] * (len(UNHOP_STAGES) + len(STAGES))
+        assert p.controller.smooth_enabled and p.controller.unhop_enabled
+
+    def test_an_invalid_field_disables_smooth_and_not_unhop(self) -> None:
+        p = opened()
+        c = p.controller
+
+        c.edit(PanelFields(repulsion="-1"))
+
+        assert not c.smooth_enabled and c.unhop_enabled
+        assert c.unhop()
+        assert p.unhopping.calls == 1
+
+    def test_is_disabled_until_the_panel_can_run(self) -> None:
+        c = panel(spawn=Spawned()).controller
+
+        assert not c.unhop_enabled
+        assert not c.unhop()
+
+    def test_says_what_stop_does_and_never_that_it_commits(self) -> None:
+        seen: list[tuple[str | Outcome, str]] = []
+        p = opened()
+
+        def during(stage: Stage) -> None:
+            c = p.controller
+            if stage is Stage.READING:
+                seen.append((c.report, c.stop_tip))
+                c.stop()
+                seen.append((c.report, c.stop_tip))
+
+        p.unhopping.during = during
+        p.controller.unhop()
+
+        tip = "Stop before the commit; nothing is committed (Esc)"
+        assert seen == [(UNHOP_STOP_HINT, tip), (UNHOP_STOPPING_HINT, tip)]
+        assert "best result" not in UNHOP_STOP_HINT + UNHOP_STOPPING_HINT
+
+    def test_stop_before_the_commit_commits_nothing(self) -> None:
+        p = opened()
+        p.controller.unhop()
+        before = p.controller.status(Operation.UNHOP)
+        p.unhopping.during = lambda stage: (
+            p.controller.stop() if stage is Stage.READING else None
+        )
+
+        p.controller.unhop()
+
+        c = p.controller
+        assert outcome(c) == Outcome(
+            Icon.INFO, "Stopped: nothing committed", body="Scope: whole board"
+        )
+        assert c.status(Operation.UNHOP) == before
+        assert c.state is State.DONE
+
+    def test_kicad_busy_shows_and_keeps_the_last_result(self) -> None:
+        p = opened()
+        p.controller.unhop()
+        before = p.controller.status(Operation.UNHOP)
+        p.unhopping.outcome = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+        p.unhopping.stages = UNHOP_STAGES[:1]
+
+        p.controller.unhop()
+
+        c = p.controller
+        assert outcome(c) == Outcome(
+            Icon.WARNING,
+            "KiCad is busy",
+            " — nothing committed",
+            "Close any open tool or dialog in KiCad's PCB editor, then Unhop again.",
+        )
+        assert c.progress_line == Line("Failed", " while reading the board")
+        assert c.status(Operation.UNHOP) == before
+
+    def test_a_failure_in_the_push_says_the_commit_may_have_landed(self) -> None:
+        lost = CommitUncertainError("Lost the connection; it may have landed")
+        c = opened(unhop=ScriptedUnhop(outcome=lost)).controller
+
+        c.unhop()
+
+        assert outcome(c).title == "The commit may have landed"
+        assert c.status(Operation.UNHOP) == "The commit may have landed · just now"
+
+    @pytest.mark.parametrize(
+        ("error", "title", "body"),
+        [
+            (
+                SelectionError("selection has no tracks or vias"),
+                "Nothing to unhop",
+                "Selection has no tracks or vias. Select both vias of a detour and "
+                "the tracks between them, or nothing for the whole board.",
+            ),
+            (
+                BoardChangedError(("t1",)),
+                "The board changed during the run",
+                "Tracks or vias the run read were edited in KiCad meanwhile. "
+                "Unhop again.",
+            ),
+            (
+                NoBoardError("No board is open in KiCad"),
+                "No board open",
+                "Open a board in KiCad's PCB editor, then Unhop again.",
+            ),
+        ],
+        ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else "",
+    )
+    def test_a_failure_is_worded_for_unhop(
+        self, error: BaseException, title: str, body: str
+    ) -> None:
+        c = opened(unhop=ScriptedUnhop(outcome=error)).controller
+
+        c.unhop()
+
+        assert (outcome(c).title, outcome(c).body) == (title, body)
+        assert c.status(Operation.UNHOP) == "No result yet"
+
+    def test_closing_asks_in_unhops_words(self) -> None:
+        questions: list[tuple[bool, str]] = []
+        p = opened()
+        p.unhopping.during = lambda _stage: questions.append(
+            (p.controller.close_asks, p.controller.close_question)
+        )
+
+        p.controller.unhop()
+
+        question = "Stop it before the commit, then close? Nothing is committed."
+        assert questions == [(True, question), (False, question)]
+
+    def test_a_smooth_after_an_unhop_says_smooths_words(self) -> None:
+        seen: list[tuple[str | Outcome, str]] = []
+        p = opened()
+        p.controller.unhop()
+        p.scripted.during = lambda stage: (
+            seen.append((p.controller.report, p.controller.close_question))
+            if stage is Stage.READING
+            else None
+        )
+
+        p.controller.smooth()
+
+        assert seen == [
+            (STOP_HINT, "Stop it and commit the best result so far, then close?")
+        ]
+
+
+class TestStatusLines:
+    def test_say_no_result_yet_at_launch(self) -> None:
+        c = opened().controller
+
+        assert c.status(Operation.SMOOTH) == "No result yet"
+        assert c.status(Operation.UNHOP) == "No result yet"
+
+    def test_smooth_gives_its_ending_and_counts(self) -> None:
+        c = opened().controller
+
+        c.smooth()
+
+        assert c.status(Operation.SMOOTH) == (
+            "Settled: 1 chain, 0 vias changed · just now"
+        )
+
+    def test_a_smooth_that_changed_nothing_says_so(self) -> None:
+        c = opened(run=Scripted(outcome=report())).controller
+
+        c.smooth()
+
+        assert c.status(Operation.SMOOTH) == "Nothing to do · just now"
+
+    def test_a_smooth_stopped_before_it_changed_anything_keeps_the_last(
+        self,
+    ) -> None:
+        p = opened()
+        p.controller.smooth()
+        before = p.controller.status(Operation.SMOOTH)
+        p.scripted.outcome = UNCHANGED_STOP
+
+        p.controller.smooth()
+
+        assert p.controller.status(Operation.SMOOTH) == before
+
+    def test_a_failed_smooth_keeps_the_last(self) -> None:
+        p = opened()
+        p.controller.smooth()
+        before = p.controller.status(Operation.SMOOTH)
+        p.scripted.outcome = KiCadConnectionError("gone")
+
+        p.controller.smooth()
+
+        assert p.controller.status(Operation.SMOOTH) == before
+
+    def test_a_smooth_stopped_after_changing_something_says_stopped(
+        self,
+    ) -> None:
+        c = opened(run=Scripted(outcome=STOPPED)).controller
+
+        c.smooth()
+
+        assert c.status(Operation.SMOOTH) == (
+            "Stopped: 1 chain, 0 vias changed · just now"
+        )
+
+    def test_a_smooth_that_may_have_committed_says_so(self) -> None:
+        p = opened()
+        p.controller.smooth()
+        p.scripted.outcome = CommitUncertainError("Lost the connection")
+
+        p.controller.smooth()
+
+        assert p.controller.status(Operation.SMOOTH) == (
+            "The commit may have landed · just now"
+        )
+
+    def test_say_how_long_ago(self) -> None:
+        clock = Manual()
+        p = panel(clock=clock)
+        p.controller.tick()
+
+        p.controller.unhop()
+        clock.now += 61
+
+        assert p.controller.status(Operation.UNHOP).endswith(" · 1 min ago")
+
+    def test_a_board_switch_clears_both(self) -> None:
+        board = ten_tracks_four_vias()
+        p = panel(board, clock=Ticking(step=2.0))
+        p.controller.tick()
+        p.controller.smooth()
+        p.controller.unhop()
+        board.document = DocumentSpecifier(board_filename="other.kicad_pcb")
+
+        p.controller.tick()
+
+        assert p.controller.status(Operation.SMOOTH) == "No result yet"
+        assert p.controller.status(Operation.UNHOP) == "No result yet"
+
+
 VIOLATIONS = (
     Violation("Chain /USB_D+ on F.Cu", "pad J3.4", (12.3, 40.115), 0.008, 0.15),
     Violation("Via /SDA", "track /SCL", (30.02, 18.5), 0.21, 0.2),
@@ -1435,7 +1856,8 @@ class TestErrors:
                 ApiError("busy", code=ApiStatusCode.AS_BUSY),
                 Icon.WARNING,
                 "KiCad is busy",
-                "Close any open tool or dialog in KiCad's PCB editor, then Run again.",
+                "Close any open tool or dialog in KiCad's PCB editor, then Smooth "
+                "again.",
                 "",
             ),
             (
@@ -1450,7 +1872,7 @@ class TestErrors:
                 NoBoardError("No board is open in KiCad's PCB editor (x)"),
                 Icon.CRITICAL,
                 "No board open",
-                "Open a board in KiCad's PCB editor, then Run again.",
+                "Open a board in KiCad's PCB editor, then Smooth again.",
                 "",
             ),
             (
@@ -1473,7 +1895,8 @@ class TestErrors:
                 InsideClearanceError(VIOLATIONS, UserFrame()),
                 Icon.CRITICAL,
                 "Starts inside a clearance",
-                "Move the copper apart or relax the rules, then Run again. 2 places:",
+                "Move the copper apart or relax the rules, then Smooth again. "
+                "2 places:",
                 "\n".join(v.describe(UserFrame()) for v in VIOLATIONS),
             ),
             (
@@ -1481,7 +1904,7 @@ class TestErrors:
                 Icon.WARNING,
                 "The board changed during the run",
                 "Tracks or vias the run read were edited in KiCad meanwhile. Select "
-                "them again and Run.",
+                "them again and Smooth.",
                 "t1, v2",
             ),
             (
@@ -1526,7 +1949,7 @@ class TestErrors:
         )
         error = InsideClearanceError(places, UserFrame(), added=("g", "h"))
 
-        assert failure(error).detail == (
+        assert failure(error, Operation.SMOOTH).detail == (
             "at (1.000, 2.000) mm: via g (added by Add free vias) is 0.100 mm "
             "from via h (added by Add free vias), 0.200 mm required\n"
             "at (3.000, 4.000) mm: via v is 0.100 mm from track t, "
@@ -1542,7 +1965,10 @@ class TestErrors:
     def test_every_mapped_error_a_run_can_raise_has_its_own_wording(
         self, error: BaseException
     ) -> None:
-        assert failure(error).title != failure(RuntimeError("boom")).title
+        assert (
+            failure(error, Operation.SMOOTH).title
+            != failure(RuntimeError("boom"), Operation.SMOOTH).title
+        )
 
     def test_a_commit_that_may_have_landed_does_not_say_nothing_committed(
         self,
@@ -1752,6 +2178,20 @@ class TestFormats:
     def test_duration(self, seconds: float, shown: str) -> None:
         assert duration(seconds) == shown
 
+    @pytest.mark.parametrize(
+        ("seconds", "shown"),
+        [
+            (0.0, "just now"),
+            (59.9, "just now"),
+            (60.0, "1 min ago"),
+            (3599.0, "59 min ago"),
+            (3600.0, "1 h ago"),
+            (5430.0, "1 h 30 min ago"),
+        ],
+    )
+    def test_ago(self, seconds: float, shown: str) -> None:
+        assert ago(seconds) == shown
+
     def test_the_module_names_the_fields_behind_advanced(self) -> None:
         assert Field.TIME_LIMIT not in panel_controller.ADVANCED
         assert Field.SPACING in panel_controller.ADVANCED
@@ -1869,3 +2309,55 @@ class TestPipeline:
         p.controller.smooth()
 
         assert rows(p.controller)["Scope"] == "Whole board of 2 tracks, 0 vias"
+
+
+@pytest.fixture
+def unhop_connected(monkeypatch: pytest.MonkeyPatch) -> Callable[[CommitBoard], Panel]:
+    """A panel running the real unhop pipeline on a board."""
+
+    def connect(board: CommitBoard) -> Panel:
+        def kicad(**_options: object) -> FakeKiCad:
+            return FakeKiCad(board)
+
+        monkeypatch.setattr(unhop_pipeline.kipy, "KiCad", kicad)
+        p = panel(board, unhop=unhop_pipeline.run_unhop, probe=prober(board))
+        p.controller.tick()
+        p.seen.clear()
+        return p
+
+    return connect
+
+
+class TestUnhopPipeline:
+    def test_an_unhop_removes_a_detour_and_says_so(
+        self, unhop_connected: Callable[[CommitBoard], Panel]
+    ) -> None:
+        board = unhop_board(unhopping())
+        p = unhop_connected(board)
+
+        p.controller.unhop()
+
+        c = p.controller
+        assert board.calls == [c for c in COMMIT_CALLS if c != "select"]
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        assert [s for s, _ in p.seen][-2:] == [State.COMMITTING, State.DONE]
+        assert outcome(c).title == "Removed 1 detour (2 vias) on 1 net"
+        assert outcome(c).detail.startswith("Nets changed: SIG\nSIG: moved 2 tracks")
+        assert c.status(Operation.UNHOP).startswith("Removed 1 detour")
+
+    def test_a_detour_left_for_clearance_is_only_counted(
+        self, unhop_connected: Callable[[CommitBoard], Panel]
+    ) -> None:
+        board = unhop_board(unhopping(), tracks=[UNHOP_BLOCKER])
+        p = unhop_connected(board)
+
+        p.controller.unhop()
+
+        assert board.calls == []
+        o = outcome(p.controller)
+        assert replace(o, warnings=()) == Outcome(
+            Icon.INFO,
+            "No detours removed; 1 left (`kibends unhop -v` gives reasons)",
+            body="Scope: whole board",
+        )
+        assert [w.startswith(NO_OUTLINE) for w in o.warnings] == [True]

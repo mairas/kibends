@@ -1,19 +1,24 @@
 """The panel's state and everything its window shows, free of Qt.
 
-The states (`State`) run Reading board → Idle → Running → (Stopping) →
-Committing → Done or Failed; Run starts Running again from Idle, Done or
-Failed, which behave alike for editing and running. An invalid field is no
-state of its own: it disables Run in those three, and its message shows
-once the user has left the field or tried to run (`leave`, `run`). Stop
-works only while the run can still stop (`run.STOPPABLE_STAGES`); from
-simplifying on it is disabled.
+The panel runs two operations (`Operation`), Smooth and Unhop, one at a
+time, through one state machine: the states (`State`) run Reading board →
+Idle → Running → (Stopping) → Committing → Done or Failed, and either
+operation starts Running again from Idle, Done or Failed, which behave
+alike for editing and running. A run of either disables both and every
+field. An invalid field is no state of its own: it disables Smooth in
+those three, not Unhop, which has no fields, and its message shows once
+the user has left the field (`leave`). Stop works only while the run can
+still stop (`run.STOPPABLE_STAGES`): for Smooth until simplifying, for
+Unhop until committing. Stop's hint and tip and the question on closing
+mid-run are worded per operation.
 
 All methods run on one thread, the controller's. Workers report back
 through the injected `post`, which runs a callable on that thread; the
 work itself goes to `spawn`, which runs it on a new worker thread, a
-daemon one for a probe. A run worker calls `run`, `run.run_smooth` in the
-app, with the run's stop flag; it reports stages, progress and the
-outcome, and the warnings the run logged on its thread. Between runs,
+daemon one for a probe. A run worker calls `smooth` or `unhop`,
+`run.run_smooth` and `unhop.run_unhop` in the app, with the run's stop
+flag; it reports stages, progress, the outcome and the warnings the run
+logged on its thread. Between runs,
 `tick`, called several times a second, sends `probe` off about once a
 second, never two at once: a probe still out when the next is due skips
 it. The probe reads the board it does not know, on opening, on a board
@@ -25,13 +30,23 @@ and the board's totals are read again after the commit.
 Ground nets follow detection until the user types in the field; a typed
 list holds until the user empties the field, asks for detection again
 (`use_detected`) or KiCad shows another board, which also clears the last
-run's graph and report.
+run's graph and report and both status lines.
 
-The graph plots the summed track length's change from the run's start,
-by iteration, with each spacing level's start marked (`Graph`). The
-report area holds a hint while there is no outcome, then the run's
-outcome (`Outcome`): its ending and figures (`present.figures`), or what
-failed and what to do.
+The graph plots the last smooth's summed track length change from its
+start, by iteration, with each spacing level's start marked (`Graph`); an
+unhop leaves it as it is. The report area holds a hint while there is no
+outcome, then the latest run's outcome (`Outcome`), of either operation:
+a smooth's ending and figures (`present.figures`), an unhop's headline
+(`present.unhop_headline`), its scope and, to copy, the nets it changed
+and the vias it deleted, or what failed and what to do. Detours an unhop
+left are only counted, in its headline.
+
+Each operation's status line (`status`) holds its latest result and how
+long ago (`ago`): a smooth's ending and what it changed, an unhop's
+headline. A failure or a stop that committed nothing keeps the last
+result, but a failure during the push says the commit may have landed.
+`ago` follows kistitch's panel controller (MIT, Copyright (c) 2025 Hat
+Labs Oy).
 """
 
 import threading
@@ -69,8 +84,11 @@ from kibends.present import (
     figures,
     normalised,
     read_panel,
+    removed_detours,
     scope_counts,
     smooth_options,
+    summary,
+    unhop_headline,
 )
 from kibends.results import Termination
 from kibends.run import (
@@ -85,6 +103,7 @@ from kibends.run import (
     run_smooth,
 )
 from kibends.snapshot import GroundSource, SelectionError
+from kibends.unhop import UnhopReport, run_unhop
 
 PROBE_INTERVAL = 1.0
 """Seconds between the starts of two probes."""
@@ -102,12 +121,19 @@ ADVANCED = frozenset(
 )
 """The fields behind the Advanced disclosure."""
 
-IDLE_HINT = "Select tracks in KiCad, or nothing for the whole board, then Smooth."
+IDLE_HINT = (
+    "Select tracks in KiCad, or nothing for the whole board, then Smooth or Unhop."
+)
 STOP_HINT = "Stop (Esc) ends optimizing and commits the best result so far."
 TOO_LATE_HINT = "Too late to stop: the result is being simplified and committed."
 STOPPING_HINT = "Will commit the best result so far."
+UNHOP_STOP_HINT = "Stop (Esc) ends the run before the commit; nothing is committed."
+UNHOP_STOPPING_HINT = "Will stop before the commit; nothing is committed."
 COMMITTING_HINT = "Committing as one undo step…"
 SMOOTH_TIP = "Smooth the scope shown at the top"
+UNHOP_TIP = "Unhop the scope shown at the top"
+NO_RESULT = "No result yet"
+MAY_HAVE_LANDED = "The commit may have landed"
 STOP = "Stop"
 STOPPING = "Stopping…"
 
@@ -133,6 +159,36 @@ class State(Enum):
     DONE = "done"
     FAILED = "failed"
 
+
+class Operation(Enum):
+    SMOOTH = "Smooth"
+    UNHOP = "Unhop"
+
+
+@dataclass(frozen=True)
+class Wording:
+    """What Stop and closing mid-run say for one operation."""
+
+    stop_hint: str
+    stopping_hint: str
+    stop_tip: str
+    close_question: str
+
+
+_WORDING: Mapping[Operation, Wording] = {
+    Operation.SMOOTH: Wording(
+        STOP_HINT,
+        STOPPING_HINT,
+        "Stop optimizing and commit the best result so far (Esc)",
+        "Stop it and commit the best result so far, then close?",
+    ),
+    Operation.UNHOP: Wording(
+        UNHOP_STOP_HINT,
+        UNHOP_STOPPING_HINT,
+        "Stop before the commit; nothing is committed (Esc)",
+        "Stop it before the commit, then close? Nothing is committed.",
+    ),
+}
 
 _SETTLED = frozenset({State.IDLE, State.DONE, State.FAILED})
 """The states that edit fields and start runs."""
@@ -216,6 +272,15 @@ class RunSmooth(Protocol):
     ) -> RunReport: ...
 
 
+class RunUnhop(Protocol):
+    def __call__(
+        self,
+        *,
+        stop: Callable[[], bool] | None = ...,
+        on_stage: Callable[[Stage], None] = ...,
+    ) -> UnhopReport: ...
+
+
 type Post = Callable[[Callable[[], None]], None]
 """Runs a callable on the controller's thread."""
 
@@ -243,6 +308,17 @@ def duration(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02d}"
 
 
+def ago(seconds: float) -> str:
+    """`just now` under a minute, then whole minutes and hours ago."""
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h ago" if not minutes else f"{hours} h {minutes} min ago"
+
+
 class Controller:
     """The panel's state; `notify` hears each change, and `closable` hears
     when a close the window asked for mid-run can go ahead."""
@@ -254,6 +330,7 @@ class Controller:
         spawn: Spawn,
         probe: Callable[[BoardId | None], Probe],
         smooth: RunSmooth = run_smooth,
+        unhop: RunUnhop = run_unhop,
         clock: Callable[[], float] = monotonic,
         notify: Callable[[], None] = lambda: None,
         closable: Callable[[], None] = lambda: None,
@@ -262,6 +339,7 @@ class Controller:
         self._spawn = spawn
         self._probe = probe
         self._smooth = smooth
+        self._unhop = unhop
         self._clock = clock
         self._notify = notify
         self._closable = closable
@@ -292,6 +370,10 @@ class Controller:
         self._runs = 0
         """How many runs have started; a probe sent before the latest
         answers with what that run may have changed, and is ignored."""
+        self._operation = Operation.SMOOTH
+        """The operation of the latest run, or Smooth before any."""
+        self._results: dict[Operation, tuple[str, float]] = {}
+        """Each operation's latest result for its status line, and when."""
         self._stage: Stage | None = None
         self._stop = threading.Event()
         self._stop_asked = False
@@ -343,14 +425,8 @@ class Controller:
 
     @property
     def shown_invalid(self) -> Mapping[Field, str]:
-        """The messages of the invalid fields the user has left or tried
-        to run with."""
+        """The messages of the invalid fields the user has left."""
         return {f: m for f, m in self.invalid.items() if f in self._revealed}
-
-    @property
-    def first_invalid(self) -> Field | None:
-        """The first invalid field in the window's order."""
-        return next((f for f in Field if f in self.invalid), None)
 
     @property
     def advanced_fixes(self) -> int:
@@ -426,12 +502,29 @@ class Controller:
             return False
 
     @property
+    def operation(self) -> Operation:
+        """The operation of the latest run, or Smooth before any."""
+        return self._operation
+
+    def status(self, operation: Operation) -> str:
+        """`operation`'s status line: its latest result and how long ago."""
+        result = self._results.get(operation)
+        if result is None:
+            return NO_RESULT
+        headline, at = result
+        return f"{headline} · {ago(self._clock() - at)}"
+
+    @property
+    def _can_run(self) -> bool:
+        return self._state in _SETTLED and not (self._blocked or self._totals is None)
+
+    @property
     def smooth_enabled(self) -> bool:
-        return (
-            self._state in _SETTLED
-            and not self.invalid
-            and not (self._blocked or self._totals is None)
-        )
+        return self._can_run and not self.invalid
+
+    @property
+    def unhop_enabled(self) -> bool:
+        return self._can_run
 
     @property
     def smooth_tip(self) -> str:
@@ -440,6 +533,15 @@ class Controller:
     @property
     def stop_enabled(self) -> bool:
         return self._state is State.RUNNING and self._stoppable
+
+    @property
+    def stop_tip(self) -> str:
+        return _WORDING[self._operation].stop_tip
+
+    @property
+    def close_question(self) -> str:
+        """What closing mid-run asks."""
+        return _WORDING[self._operation].close_question
 
     @property
     def stop_label(self) -> str:
@@ -465,8 +567,10 @@ class Controller:
             case State.COMMITTING:
                 return Line("Committing to KiCad")
             case State.IDLE | State.DONE | State.FAILED:
-                if self.invalid:
-                    return Line("", "Ready — fix the marked field to run")
+                if self.invalid and (
+                    state is State.IDLE or self._operation is Operation.SMOOTH
+                ):
+                    return Line("", "Ready — fix the marked field to smooth")
                 return Line("", "Ready") if state is State.IDLE else self._ending
 
     @property
@@ -514,9 +618,9 @@ class Controller:
 
     @property
     def _optimized(self) -> bool:
-        """Whether the run has its optimizer's result, which simplification
-        changes before the commit."""
-        if self._state in _SETTLED:
+        """Whether the last smooth has its optimizer's result, which
+        simplification changes before the commit."""
+        if self._state in _SETTLED or self._operation is not Operation.SMOOTH:
             return bool(self._lengths) and not self._failed_optimizing
         return self._stage in (Stage.SIMPLIFYING, Stage.COMMITTING)
 
@@ -557,11 +661,12 @@ class Controller:
             case State.READING_BOARD | State.IDLE | State.DONE | State.FAILED:
                 return self._outcome or IDLE_HINT
             case State.RUNNING:
+                wording = _WORDING[self._operation]
                 if self._stoppable:
-                    return STOP_HINT
-                return STOPPING_HINT if self._stop_asked else TOO_LATE_HINT
+                    return wording.stop_hint
+                return wording.stopping_hint if self._stop_asked else TOO_LATE_HINT
             case State.STOPPING:
-                return STOPPING_HINT
+                return _WORDING[self._operation].stopping_hint
             case State.COMMITTING:
                 return COMMITTING_HINT
 
@@ -660,20 +765,44 @@ class Controller:
         self._notify()
 
     def smooth(self) -> bool:
-        """Start a smooth, if Smooth is enabled; with an invalid field, show
-        every field's message instead. Whether it started."""
+        """Start a smooth, if Smooth is enabled. Whether it started."""
         values = self._read
-        if isinstance(values, Invalid):
-            if self._state in _SETTLED:
-                self._revealed |= values.messages.keys()
-                self._notify()
-            return False
-        if not self.smooth_enabled:
+        if isinstance(values, Invalid) or not self.smooth_enabled:
             return False
         options = smooth_options(values)
+        self._schedule = values.spacing
+        self._last = None
+        self._lengths = []
+        self._levels = []
+        self._graph_description = ""
+        self._no_points = NO_RUN_YET
+        self._failed_optimizing = False
+        self._begin(Operation.SMOOTH)
+        run = self._smooth
+        post = self._post
+        self._launch(
+            lambda stop, on_stage: run(
+                options,
+                stop=stop,
+                on_stage=on_stage,
+                on_progress=lambda p: post(partial(self._progressed, p)),
+            )
+        )
+        return True
+
+    def unhop(self) -> bool:
+        """Start an unhop, if Unhop is enabled. Whether it started."""
+        if not self.unhop_enabled:
+            return False
+        self._begin(Operation.UNHOP)
+        run = self._unhop
+        self._launch(lambda stop, on_stage: run(stop=stop, on_stage=on_stage))
+        return True
+
+    def _begin(self, operation: Operation) -> None:
+        self._operation = operation
         self._run_scope = self.scope_line
         self._run_board = self._selected is None
-        self._schedule = values.spacing
         self._runs += 1
         self._state = State.RUNNING
         self._stage = None
@@ -681,16 +810,18 @@ class Controller:
         self._stop_asked = False
         self._started = self._clock()
         self._ended = None
-        self._last = None
-        self._lengths = []
-        self._levels = []
-        self._graph_description = ""
         self._outcome = None
-        self._no_points = NO_RUN_YET
-        self._failed_optimizing = False
         self._notify()
+
+    def _launch(
+        self,
+        call: Callable[
+            [Callable[[], bool], Callable[[Stage], None]], RunReport | UnhopReport
+        ],
+    ) -> None:
+        """Run `call` with the run's stop flag and stage callback on a
+        worker thread, and report how it ended."""
         stop = self._stop
-        run = self._smooth
         post = self._post
 
         def work() -> None:
@@ -703,17 +834,14 @@ class Controller:
                 format="{message}",
             )
             try:
-                ending: RunReport | BaseException = run(
-                    options,
-                    stop=stop.is_set,
-                    on_stage=lambda stage: post(partial(self._staged, stage)),
-                    on_progress=lambda p: post(partial(self._progressed, p)),
+                ending: RunReport | UnhopReport | BaseException = call(
+                    stop.is_set, lambda stage: post(partial(self._staged, stage))
                 )
             except BaseException as e:  # as the probe's
                 ending = e
             finally:
                 logger.remove(sink)
-            if isinstance(ending, RunReport):
+            if not isinstance(ending, BaseException):
                 post(partial(self._finished, ending, tuple(warnings)))
                 return
             if not isinstance(ending, MAPPED_ERRORS):
@@ -721,7 +849,6 @@ class Controller:
             post(partial(self._failed, ending, tuple(warnings)))
 
         self._spawn(work, daemon=False)
-        return True
 
     @property
     def _stoppable(self) -> bool:
@@ -772,7 +899,8 @@ class Controller:
 
     def _switched(self) -> None:
         """Forget what belonged to the board KiCad no longer shows: a typed
-        ground net list, and the last run's graph and report."""
+        ground net list, the last run's graph and report, and both status
+        lines."""
         if self._typed:
             self._typed = False
             self._dropped = True
@@ -783,6 +911,7 @@ class Controller:
         self._outcome = None
         self._no_points = NO_RUN_YET
         self._started = None
+        self._results.clear()
         if self._state in _SETTLED:
             self._state = State.IDLE
 
@@ -850,7 +979,14 @@ class Controller:
             text += f"; levels {', '.join(parts)}"
         self._graph_description = text + "."
 
-    def _finished(self, report: RunReport, warnings: tuple[str, ...]) -> None:
+    def _finished(
+        self, report: RunReport | UnhopReport, warnings: tuple[str, ...]
+    ) -> None:
+        if isinstance(report, UnhopReport):
+            self._unhopped(report, warnings)
+            return
+        if report.changes or report.termination is not Termination.STOPPED:
+            self._record(_smooth_headline(report))
         if not self._lengths:
             self._no_points = (
                 NOTHING_TO_OPTIMIZE
@@ -924,14 +1060,25 @@ class Controller:
             warnings=warnings,
         )
 
-    def _failed(self, error: BaseException, warnings: tuple[str, ...]) -> None:
-        self._failed_optimizing = self._stage is Stage.OPTIMIZING
-        self._fail(replace(failure(error), warnings=warnings), self._stage)
+    def _unhopped(self, report: UnhopReport, warnings: tuple[str, ...]) -> None:
+        if not report.stopped:
+            self._record(unhop_headline(report))
+        self._ending = Line("Finished")
+        self._end(State.DONE, replace(_unhop_outcome(report), warnings=warnings))
 
-    def _fail(self, outcome: Outcome, stage: Stage | None) -> None:
-        if not self._lengths:
-            self._no_points = NO_OPTIMIZATION
-        self._ending = Line("Failed", f" while {self._doing(stage)}")
+    def _record(self, headline: str) -> None:
+        """`headline` as the latest result of the run's operation."""
+        self._results[self._operation] = (headline, self._clock())
+
+    def _failed(self, error: BaseException, warnings: tuple[str, ...]) -> None:
+        outcome = replace(failure(error, self._operation), warnings=warnings)
+        if self._operation is Operation.SMOOTH:
+            self._failed_optimizing = self._stage is Stage.OPTIMIZING
+            if not self._lengths:
+                self._no_points = NO_OPTIMIZATION
+        if isinstance(error, CommitUncertainError):
+            self._record(MAY_HAVE_LANDED)
+        self._ending = Line("Failed", f" while {self._doing(self._stage)}")
         self._end(State.FAILED, outcome)
 
     def _doing(self, stage: Stage | None) -> str:
@@ -988,15 +1135,42 @@ _ENDINGS: Mapping[Termination, tuple[Icon, str]] = {
 changed something."""
 
 
-def failure(error: BaseException) -> Outcome:
-    """What the report area says of a run that failed with `error`."""
+def _smooth_headline(report: RunReport) -> str:
+    """A smooth's status line: its ending and what it changed, or that it
+    changed nothing."""
+    if not report.changes:
+        return summary(report)
+    f = figures(report)
+    return f"{f.ending}: {counted(f.chains, 'chain')}, {counted(f.vias, 'via')} changed"
+
+
+def _unhop_outcome(report: UnhopReport) -> Outcome:
+    """What the report area says of an unhop that ended: its headline, its
+    scope and, to copy, the nets it changed and the vias it deleted."""
+    kind = "selection" if report.scope is ScopeKind.SELECTION else "whole board"
+    detail = ""
+    if report.removed:
+        nets = ", ".join(sorted({r.net for r in report.removed}))
+        detail = "\n".join((f"Nets changed: {nets}", *removed_detours(report)))
+    return Outcome(
+        Icon.SUCCESS if report.removed else Icon.INFO,
+        unhop_headline(report),
+        body=f"Scope: {kind}",
+        detail=detail,
+    )
+
+
+def failure(error: BaseException, operation: Operation) -> Outcome:
+    """What the report area says of a run of `operation` that failed with
+    `error`."""
+    again = f"then {operation.value} again."
     match error:
         case ApiError() if error.code == ApiStatusCode.AS_BUSY:
             return Outcome(
                 Icon.WARNING,
                 "KiCad is busy",
                 NOTHING_COMMITTED,
-                "Close any open tool or dialog in KiCad's PCB editor, then Run again.",
+                f"Close any open tool or dialog in KiCad's PCB editor, {again}",
             )
         case KiCadConnectionError():
             return Outcome(
@@ -1013,16 +1187,21 @@ def failure(error: BaseException) -> Outcome:
                 Icon.CRITICAL,
                 "No board open",
                 NOTHING_COMMITTED,
-                "Open a board in KiCad's PCB editor, then Run again.",
+                f"Open a board in KiCad's PCB editor, {again}",
             )
         case SelectionError() | ChainError():
             message = str(error).rstrip(".")
+            what = (
+                "unlocked tracks or vias"
+                if operation is Operation.SMOOTH
+                else "both vias of a detour and the tracks between them"
+            )
             return Outcome(
                 Icon.INFO,
-                "Nothing to smooth",
+                f"Nothing to {operation.value.lower()}",
                 NOTHING_COMMITTED,
-                f"{message[:1].upper()}{message[1:]}. Select unlocked tracks or "
-                "vias, or nothing for the whole board.",
+                f"{message[:1].upper()}{message[1:]}. Select {what}, or nothing "
+                "for the whole board.",
             )
         case InsideClearanceError():
             places = error.violations
@@ -1030,7 +1209,7 @@ def failure(error: BaseException) -> Outcome:
                 Icon.CRITICAL,
                 "Starts inside a clearance",
                 NOTHING_COMMITTED,
-                "Move the copper apart or relax the rules, then Run again. "
+                f"Move the copper apart or relax the rules, {again} "
                 f"{counted(len(places), 'place')}:",
                 detail="\n".join(error.places("Add free vias")),
             )
@@ -1040,7 +1219,11 @@ def failure(error: BaseException) -> Outcome:
                 "The board changed during the run",
                 NOTHING_COMMITTED,
                 "Tracks or vias the run read were edited in KiCad meanwhile. "
-                "Select them again and Run.",
+                + (
+                    "Select them again and Smooth."
+                    if operation is Operation.SMOOTH
+                    else "Unhop again."
+                ),
                 detail=", ".join(error.changed),
             )
         case CommitUncertainError():

@@ -4,25 +4,31 @@ another, and brings its own window forward at start (`instance`).
 
 `PanelWindow` lays out one column: the scope line (what an operation
 touches), one card per operation (`card`), then the activity area (the
-progress line with the elapsed time, the report area and Stop). The
-Smooth card, open at launch, holds the settings (Ground nets, Time limit,
-Weight by width, Add free vias and Allow via in pad, then the rest behind
-an Advanced fold, folded at launch) and, outside its fold, its status
-line and the graph's header and graph (`curve`), which appear when the
-first smooth starts and then stay. The Unhop card, folded at launch,
-holds what Unhop does. It mirrors its `Controller` on every change and
-keeps no state of its own beyond what the widgets hold, which parts are
-open and whether the run's warnings are shown: each edit hands the
-controller the fields as typed, each field the user leaves is reported
-(`leave`), and each refresh sets the widgets from the controller. A timer
+progress line with the elapsed time, the report area and Stop), which
+shows the latest run of either operation. The Smooth card, open at
+launch, holds the settings (Ground nets, Time limit, Weight by width, Add
+free vias and Allow via in pad, then the rest behind an Advanced fold,
+folded at launch) and, outside its fold, its status line and the graph's
+header and graph (`curve`), which appear when the first smooth starts and
+then stay. The Unhop card, folded at launch, holds what Unhop does and,
+outside its fold, its status line. Unhop is enabled whenever the panel
+can run, whatever Smooth's fields hold. It mirrors its `Controller` on
+every change and keeps no state of its own beyond what the widgets hold,
+which parts are open and whether the run's warnings are shown: each edit
+hands the controller the fields as typed, each field the user leaves is
+reported (`leave`), and each refresh sets the widgets from the
+controller. A timer
 ticks the controller ten times a second, which sends the probe and keeps
-the elapsed time moving.
+the elapsed time and the status lines' ages moving.
 
 Return activates the focused button or checkbox and otherwise does
 nothing, as in kistitch; it never activates Stop, so it never stops a
-run. Esc stops and never closes the window. Closing
-while the run can still stop asks first; later in a run the window waits
-for the run to end (`Controller.close`).
+run. Focus moves to Stop as a run starts and back to the button of the
+operation that ran as it ends. Esc stops and never closes the window.
+Closing while the run can still stop asks first, in the running
+operation's words; later in a run the window waits for the run to end
+(`Controller.close`). A question still open when the run can no longer
+stop goes away unanswered, and the window stays open on the outcome.
 
 The panel draws in Qt's Fusion style (`STYLE`) on every platform, as
 kistitch's does: macOS's native style draws the Advanced disclosure as a
@@ -92,11 +98,14 @@ from kibends.panel.controller import (
     ADVANCED,
     STOP,
     STOPPING,
+    UNHOP_TIP,
     Controller,
     Icon,
     Line,
+    Operation,
     Outcome,
     RunSmooth,
+    RunUnhop,
     Spawn,
     State,
 )
@@ -113,6 +122,7 @@ from kibends.panel.instance import (
 from kibends.panel.probe import BoardId, Probe, Prober
 from kibends.present import Field, PanelFields
 from kibends.run import run_smooth
+from kibends.unhop import run_unhop
 
 TICK_MS = 100
 """How often the window ticks its controller and the elapsed time."""
@@ -146,7 +156,6 @@ UNHOP_TEXT = (
     "deletes both vias. In a selection, select both vias and the whole hop. "
     "Refill zones afterwards."
 )
-UNHOP_UNAVAILABLE = "Unhop is not available in the panel yet"
 
 ATTRIBUTES = {
     Field.GROUND_NETS: "ground_nets",
@@ -460,6 +469,8 @@ class ReportArea(QWidget):
             widget.setVisible(not is_hint)
         for label in (*self.keys, *self.values):
             self.grid.removeWidget(label)
+            # Hidden now: deleteLater waits for the event loop.
+            label.hide()
             label.deleteLater()
         self.keys, self.values = [], []
         if isinstance(outcome, str):
@@ -531,6 +542,7 @@ class PanelWindow(QWidget):
         probe: Callable[[BoardId | None], Probe],
         run: RunSmooth,
         *,
+        unhop: RunUnhop,
         spawn: Spawn,
     ) -> None:
         super().__init__()
@@ -544,6 +556,7 @@ class PanelWindow(QWidget):
             spawn=spawn,
             probe=probe,
             smooth=run,
+            unhop=unhop,
             notify=self.refresh,
             closable=self._closable,
         )
@@ -575,8 +588,7 @@ class PanelWindow(QWidget):
         self.smooth_button = self.smooth_card.button
         self.unhop_card = Card("Unhop", "&Unhop")
         self.unhop_button = self.unhop_card.button
-        self.unhop_button.setEnabled(False)
-        self.unhop_button.setToolTip(UNHOP_UNAVAILABLE)
+        self.unhop_button.setToolTip(UNHOP_TIP)
         self.progress = QLabel()
         self.progress.setTextFormat(Qt.TextFormat.RichText)
         self.progress.setWordWrap(True)
@@ -592,9 +604,6 @@ class PanelWindow(QWidget):
         self.graph_box = QWidget()
         self.report = ReportArea()
         self.stop_button = QPushButton(f"&{STOP}")
-        self.stop_button.setToolTip(
-            "Stop optimizing and commit the best result so far (Esc)"
-        )
         self.captions: list[QLabel] = [
             self.ground_caption,
             self.free_vias_caption,
@@ -623,6 +632,7 @@ class PanelWindow(QWidget):
             lambda: self._disclose(not self.advanced.isVisible())
         )
         self.smooth_button.clicked.connect(self.attempt_run)
+        self.unhop_button.clicked.connect(self.controller.unhop)
         for card in (self.smooth_card, self.unhop_card):
             card.folded.connect(self._fit)
         self.stop_button.clicked.connect(self.controller.stop)
@@ -866,7 +876,12 @@ class PanelWindow(QWidget):
         self.restore.setEnabled(editable)
         self._label_disclosure()
         self.smooth_card.set_fixes(len(c.invalid))
-        if c.state is State.RUNNING and self.graph_box.isHidden():
+        self._show_status()
+        if (
+            c.state is State.RUNNING
+            and c.operation is Operation.SMOOTH
+            and self.graph_box.isHidden()
+        ):
             self.graph_box.show()
             self._fit()
 
@@ -885,31 +900,59 @@ class PanelWindow(QWidget):
         self.report.set_outcome(c.report)
         label = c.stop_label
         self.stop_button.setText(f"&{label}" if label == STOP else label)
-        self._enable_buttons(c.smooth_enabled, c.stop_enabled)
+        self.stop_button.setToolTip(c.stop_tip)
+        self._enable_buttons(
+            {
+                self.smooth_button: c.smooth_enabled,
+                self.unhop_button: c.unhop_enabled,
+                self.stop_button: c.stop_enabled,
+            },
+            self.smooth_button
+            if c.operation is Operation.SMOOTH
+            else self.unhop_button,
+        )
         self.smooth_button.setToolTip(c.smooth_tip)
+        self._drop_question()
 
-    def _enable_buttons(self, run: bool, stop: bool) -> None:
-        """Enable Smooth and Stop as given. Focus on a button that turns
-        off moves to the other if it is on, else to the window, which takes
-        Esc as well, and back to Smooth once it is on; at launch it goes to
+    def _drop_question(self) -> None:
+        """Take the question on closing away once the run can no longer
+        stop, so that the window stays open on its outcome."""
+        box = self.confirm
+        if box is not None and not self.controller.close_asks:
+            self.confirm = None
+            box.done(0)
+
+    def _show_status(self) -> None:
+        for card, operation in (
+            (self.smooth_card, Operation.SMOOTH),
+            (self.unhop_card, Operation.UNHOP),
+        ):
+            text = self.controller.status(operation)
+            if card.status.text() != text:
+                card.status.setText(text)
+
+    def _enable_buttons(
+        self, enabled: dict[QPushButton, bool], home: QPushButton
+    ) -> None:
+        """Enable the buttons as given. Focus on a button that turns off
+        moves to Stop if it is on, else to `home`, the button of the latest
+        run's operation, if that is on, else to the window, which takes Esc
+        as well, and back to `home` once it is on; at launch it goes to
         Smooth once Smooth is first on."""
         focus = self.focusWidget()
         parked = focus is self or not self._focused
-        for button, on, other, other_on in (
-            (self.smooth_button, run, self.stop_button, stop),
-            (self.stop_button, stop, self.smooth_button, run),
-        ):
-            if focus is button and not on:
-                if other_on:
-                    other.setEnabled(True)
-                    other.setFocus()
-                else:
-                    self.setFocus()
-        self.smooth_button.setEnabled(run)
-        self.stop_button.setEnabled(stop)
-        if run and parked:
+        if isinstance(focus, QPushButton) and not enabled.get(focus, True):
+            if enabled[self.stop_button]:
+                self.stop_button.setEnabled(True)
+                self.stop_button.setFocus()
+            else:
+                parked = True
+                self.setFocus()
+        for button, on in enabled.items():
+            button.setEnabled(on)
+        if enabled[home] and parked:
             self._focused = True
-            self.smooth_button.setFocus()
+            home.setFocus()
 
     def _label_disclosure(self) -> None:
         fixes = self.controller.advanced_fixes
@@ -945,26 +988,14 @@ class PanelWindow(QWidget):
         self.resize(self.width(), self.sizeHint().height())
 
     def attempt_run(self) -> None:
-        """Smooth, after taking in the field that has focus; with an
-        invalid field, show every message and go to the first, unfolding
-        what hides it."""
+        """Smooth, after taking in the field that has focus."""
         focus = self.focusWidget()
         for f, edit in self.edits.items():
             if focus is edit:
                 self.controller.leave(f)
         if focus is self.nets:
             self.controller.leave(Field.GROUND_NETS)
-        if self.controller.smooth():
-            return
-        first = self.controller.first_invalid
-        if first is None:
-            return
-        self.smooth_card.set_open(True)
-        if first in ADVANCED:
-            self._disclose(True)
-        edit = self.edits[first]
-        edit.setFocus()
-        edit.selectAll()
+        self.controller.smooth()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
@@ -992,6 +1023,7 @@ class PanelWindow(QWidget):
     def _tick(self) -> None:
         self.controller.tick()
         self.elapsed.setText(self.controller.elapsed)
+        self._show_status()
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
@@ -1057,7 +1089,7 @@ class PanelWindow(QWidget):
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("A run is in progress")
         box.setText("A run is in progress")
-        box.setInformativeText("Stop it and commit the best result so far, then close?")
+        box.setInformativeText(self.controller.close_question)
         stop = box.addButton("Stop and close", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Keep running", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(stop)
@@ -1065,7 +1097,8 @@ class PanelWindow(QWidget):
 
         def answered(button: QAbstractButton) -> None:
             self.confirm = None
-            if button is stop and self.controller.close():
+            c = self.controller
+            if button is stop and c.close_asks and c.close():
                 self.close()
             self.refresh()
 
@@ -1117,7 +1150,7 @@ def main() -> None:
     outcome, server = claim(server_name(kicad_socket(), kicad_token()))
     if outcome == Claim.RAISED:
         return
-    window = PanelWindow(Prober(), run_smooth, spawn=start_thread)
+    window = PanelWindow(Prober(), run_smooth, unhop=run_unhop, spawn=start_thread)
     serve(server, partial(bring_forward, window))
     bring_forward(window)
     window.controller.tick()

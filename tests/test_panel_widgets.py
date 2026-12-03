@@ -4,6 +4,7 @@ extra."""
 import os
 import threading
 from collections.abc import Callable, Iterator
+from typing import Protocol
 
 import pytest
 
@@ -14,8 +15,21 @@ from loguru import logger
 from PySide6.QtCore import QCoreApplication, QMimeData, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QStyleFactory, QWidget
-from test_panel_controller import LEVELLED, PROGRESS, STOPPED, Scripted
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
+    QLabel,
+    QStyleFactory,
+    QWidget,
+)
+from test_panel_controller import (
+    LEVELLED,
+    PROGRESS,
+    STOPPED,
+    UNHOP_STAGES,
+    Scripted,
+    ScriptedUnhop,
+)
 from test_panel_probe import prober, ten_tracks_four_vias
 
 from kibends.panel.controller import FREE_VIAS_CAPTION, MINUS, Graph, State
@@ -63,13 +77,22 @@ def settle() -> None:
     QCoreApplication.processEvents()
 
 
+class Make(Protocol):
+    def __call__(
+        self, run: Scripted, unhop: ScriptedUnhop | None = None
+    ) -> PanelWindow: ...
+
+
 @pytest.fixture
-def window(app: QApplication) -> Iterator[Callable[[Scripted], PanelWindow]]:
+def window(app: QApplication) -> Iterator[Make]:
     made: list[PanelWindow] = []
 
-    def make(run: Scripted) -> PanelWindow:
+    def make(run: Scripted, unhop: ScriptedUnhop | None = None) -> PanelWindow:
         w = PanelWindow(
-            prober(ten_tracks_four_vias()), run, spawn=lambda work, daemon: work()
+            prober(ten_tracks_four_vias()),
+            run,
+            unhop=unhop or ScriptedUnhop(),
+            spawn=lambda work, daemon: work(),
         )
         made.append(w)
         w.show()
@@ -94,9 +117,7 @@ def texts(widget: QWidget) -> list[str]:
 
 
 class TestLayout:
-    def test_shows_the_board_after_reading_it(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_shows_the_board_after_reading_it(self, window: Make) -> None:
         w = window(Scripted())
 
         assert w.windowTitle() == "kibends — board.kicad_pcb"
@@ -106,16 +127,12 @@ class TestLayout:
         assert w.progress.text() == "Ready"
         assert w.smooth_button.isEnabled() and not w.stop_button.isEnabled()
 
-    def test_focus_starts_on_smooth(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_focus_starts_on_smooth(self, window: Make) -> None:
         w = window(Scripted())
 
         assert w.focusWidget() is w.smooth_button
 
-    def test_smooth_is_open_and_unhop_folded_at_launch(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_smooth_is_open_and_unhop_folded_at_launch(self, window: Make) -> None:
         w = window(Scripted())
 
         assert w.smooth_card.is_open and not w.unhop_card.is_open
@@ -123,12 +140,10 @@ class TestLayout:
         assert not w.unhop_card.content.isVisible()
         assert w.smooth_card.status.text() == "No result yet"
         assert w.unhop_card.status.text() == "No result yet"
-        assert w.unhop_button.isVisible() and not w.unhop_button.isEnabled()
-        assert w.unhop_button.toolTip()
+        assert w.unhop_button.isVisible() and w.unhop_button.isEnabled()
+        assert w.unhop_button.toolTip() == "Unhop the scope shown at the top"
 
-    def test_the_cards_name_their_folds_and_buttons(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_the_cards_name_their_folds_and_buttons(self, window: Make) -> None:
         w = window(Scripted())
 
         names = [
@@ -142,9 +157,7 @@ class TestLayout:
         ]
         assert names == ["Smooth section", "Smooth", "Unhop section", "Unhop"]
 
-    def test_unfolding_unhop_shows_what_it_does(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_unfolding_unhop_shows_what_it_does(self, window: Make) -> None:
         w = window(Scripted())
         height = w.height()
 
@@ -155,7 +168,7 @@ class TestLayout:
         assert w.height() > height
 
     def test_folding_smooth_hides_its_settings_but_not_its_result(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         w = window(Scripted())
         w.smooth_button.click()
@@ -169,7 +182,7 @@ class TestLayout:
         assert w.report.height() >= REPORT_HEIGHT
 
     def test_the_graph_appears_when_the_first_smooth_starts_and_stays(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         seen: list[bool] = []
         run = Scripted()
@@ -189,9 +202,7 @@ class TestLayout:
         assert w.graph.isVisible() and w.graph_title.isVisible()
         assert w.height() > height
 
-    def test_has_its_default_and_least_width(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_has_its_default_and_least_width(self, window: Make) -> None:
         w = window(Scripted())
 
         assert w.width() == WIDTH
@@ -201,7 +212,7 @@ class TestLayout:
         assert w.minimumSize().height() == layout.minimumSize().height()
 
     def test_advanced_is_collapsed_at_launch_and_opens_in_height_only(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         w = window(Scripted())
         width, height = w.width(), w.height()
@@ -215,7 +226,7 @@ class TestLayout:
         assert w.height() == height
 
     def test_the_graph_and_the_report_area_hold_their_height(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         heights: list[tuple[int, int]] = []
         run = Scripted()
@@ -233,9 +244,7 @@ class TestLayout:
         assert w.report.height() >= REPORT_HEIGHT
         assert len(set(heights)) == 1
 
-    def test_every_input_has_a_label_and_an_accessible_name(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_every_input_has_a_label_and_an_accessible_name(self, window: Make) -> None:
         w = window(Scripted())
         inputs: list[QWidget] = [w.nets, *w.edits.values()]
         buddies = {label.buddy() for label in w.findChildren(QLabel)}
@@ -253,14 +262,12 @@ class TestLayout:
         assert all(i.toolTip() and i.accessibleDescription() for i in inputs)
         assert w.graph.accessibleName() == "Track length change graph"
 
-    def test_stays_on_top(self, window: Callable[[Scripted], PanelWindow]) -> None:
+    def test_stays_on_top(self, window: Make) -> None:
         w = window(Scripted())
 
         assert w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
 
-    def test_the_tab_order_runs_top_to_bottom(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_the_tab_order_runs_top_to_bottom(self, window: Make) -> None:
         w = window(Scripted())
         w.disclosure.click()
         w.unhop_card.fold.click()
@@ -295,7 +302,7 @@ class TestLayout:
         assert shown == sorted(shown)
 
     def test_a_light_palette_takes_kicads_panel_colour(
-        self, app: QApplication, window: Callable[[Scripted], PanelWindow]
+        self, app: QApplication, window: Make
     ) -> None:
         w = window(Scripted())
         original = app.palette()
@@ -318,9 +325,7 @@ class TestLayout:
             app.setPalette(original)
             settle()
 
-    def test_ground_nets_show_the_detected_nets(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_ground_nets_show_the_detected_nets(self, window: Make) -> None:
         w = window(Scripted())
 
         assert w.nets.toPlainText() == "GND"
@@ -332,9 +337,7 @@ class TestLayout:
 
 
 class TestEditing:
-    def test_typing_edits_the_fields(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_typing_edits_the_fields(self, window: Make) -> None:
         w = window(Scripted())
 
         QTest.keyClicks(w.edits[Field.TIME_LIMIT], "5")
@@ -343,7 +346,7 @@ class TestEditing:
         assert w.controller.fields == PanelFields(time_limit="5", allow_via_in_pad=True)
 
     def test_free_vias_are_on_without_advanced_and_off_reaches_the_run(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         run = Scripted()
         w = window(run)
@@ -361,9 +364,7 @@ class TestEditing:
         assert w.controller.fields == PanelFields(add_free_vias=False)
         assert not run.options[0].add_free_vias
 
-    def test_free_vias_are_disabled_while_attraction_is_0(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_free_vias_are_disabled_while_attraction_is_0(self, window: Make) -> None:
         w = window(Scripted())
         assert w.free_vias.isEnabled()
         assert w.free_vias_caption.text() == FREE_VIAS_CAPTION
@@ -376,7 +377,7 @@ class TestEditing:
         assert w.free_vias_caption.text() == "Ignored while Attraction is 0"
 
     def test_weight_by_width_is_on_and_shown_without_advanced(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         w = window(Scripted())
 
@@ -384,9 +385,7 @@ class TestEditing:
         assert w.weight_by_width.isVisible()
         assert not w.advanced.isVisible()
 
-    def test_via_in_pad_is_off_and_shown_without_advanced(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_via_in_pad_is_off_and_shown_without_advanced(self, window: Make) -> None:
         w = window(Scripted())
 
         assert not w.via_in_pad.isChecked()
@@ -394,9 +393,7 @@ class TestEditing:
         assert w.via_in_pad_caption.isVisible()
         assert not w.advanced.isVisible()
 
-    def test_weight_by_width_off_reaches_the_runs_settings(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_weight_by_width_off_reaches_the_runs_settings(self, window: Make) -> None:
         run = Scripted()
         w = window(run)
 
@@ -407,9 +404,7 @@ class TestEditing:
         assert w.controller.fields == PanelFields(weight_by_width=False)
         assert not run.options[0].settings.weight_by_width
 
-    def test_each_edit_holds_its_own_field(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_each_edit_holds_its_own_field(self, window: Make) -> None:
         w = window(Scripted())
         typed = {
             Field.TIME_LIMIT: "5",
@@ -434,9 +429,7 @@ class TestEditing:
         )
         assert {f: e.text() for f, e in w.edits.items()} == typed
 
-    def test_typing_net_names_makes_them_the_users_list(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_typing_net_names_makes_them_the_users_list(self, window: Make) -> None:
         w = window(Scripted())
         w.nets.selectAll()
 
@@ -449,9 +442,7 @@ class TestEditing:
         assert w.nets.toPlainText() == "GND"
         assert not w.use_detected.isVisible()
 
-    def test_the_net_list_wraps_up_to_three_lines(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_the_net_list_wraps_up_to_three_lines(self, window: Make) -> None:
         w = window(Scripted())
         one = w.nets.height()
 
@@ -463,7 +454,7 @@ class TestEditing:
         assert one < two_or_three < w.nets.height() == one + 2 * lines
 
     def test_return_in_the_net_list_neither_runs_nor_breaks_the_line(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         run = Scripted()
         w = window(run)
@@ -475,9 +466,7 @@ class TestEditing:
         assert "\n" not in w.nets.toPlainText()
         assert run.options == []
 
-    def test_pasted_lines_become_a_list(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_pasted_lines_become_a_list(self, window: Make) -> None:
         w = window(Scripted())
         w.nets.selectAll()
         pasted = QMimeData()
@@ -487,9 +476,7 @@ class TestEditing:
 
         assert w.controller.fields.ground_nets == "GND, AGND, PGND"
 
-    def test_an_invalid_field_is_marked_once_left(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_an_invalid_field_is_marked_once_left(self, window: Make) -> None:
         w = window(Scripted())
         w.disclosure.click()
         edit = w.edits[Field.REPULSION]
@@ -505,27 +492,9 @@ class TestEditing:
         assert "border" in edit.styleSheet()
         assert edit.accessibleDescription() == "Repulsion: must not be negative"
         assert w.smooth_button.toolTip() == "Repulsion: must not be negative"
-        assert w.progress.text() == "Ready — fix the marked field to run"
+        assert w.progress.text() == "Ready — fix the marked field to smooth"
 
-    # Smooth is disabled while a field is invalid, so these call its action.
-    def test_smooth_with_an_invalid_field_opens_advanced_at_it(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
-        run = Scripted()
-        w = window(run)
-        w.controller.edit(PanelFields(spacing="0.4 0.5"))
-
-        assert "Advanced — 1 field needs a fix" in w.disclosure.text()
-        w.attempt_run()
-
-        assert run.options == []
-        assert w.advanced.isVisible()
-        assert w.focusWidget() is w.edits[Field.SPACING]
-        assert "Spacing: must fall strictly" in " ".join(texts(w))
-
-    def test_a_folded_card_counts_the_fields_to_fix(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_a_folded_card_counts_the_fields_to_fix(self, window: Make) -> None:
         w = window(Scripted())
         w.smooth_card.fold.click()
         plain = w.smooth_card.fold.iconSize().width()
@@ -539,37 +508,7 @@ class TestEditing:
         w.smooth_card.fold.click()
         assert w.smooth_card.fold.text() == "Smooth"
 
-    def test_smooth_unfolds_its_card_at_the_first_invalid_field(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
-        run = Scripted()
-        w = window(run)
-        w.smooth_card.fold.click()
-        w.controller.edit(PanelFields(time_limit="-3"))
-
-        w.attempt_run()
-
-        assert run.options == []
-        assert w.smooth_card.is_open and not w.advanced.isVisible()
-        assert w.focusWidget() is w.edits[Field.TIME_LIMIT]
-
-    def test_smooth_unfolds_its_card_and_advanced_at_an_advanced_field(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
-        run = Scripted()
-        w = window(run)
-        w.smooth_card.fold.click()
-        w.controller.edit(PanelFields(spacing="0.4 0.5"))
-
-        w.attempt_run()
-
-        assert run.options == []
-        assert w.smooth_card.is_open and w.advanced.isVisible()
-        assert w.focusWidget() is w.edits[Field.SPACING]
-
-    def test_leaving_the_spacing_lists_it_with_commas(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_leaving_the_spacing_lists_it_with_commas(self, window: Make) -> None:
         w = window(Scripted())
         w.disclosure.click()
         edit = w.edits[Field.SPACING]
@@ -581,7 +520,7 @@ class TestEditing:
 
         assert edit.text() == "0.4, 0.1"
 
-    def test_restore_defaults(self, window: Callable[[Scripted], PanelWindow]) -> None:
+    def test_restore_defaults(self, window: Make) -> None:
         w = window(Scripted())
         w.disclosure.click()
         w.edits[Field.REPULSION].setText("0.9")
@@ -595,9 +534,7 @@ class TestEditing:
         assert w.edits[Field.TIME_LIMIT].text() == "5"
         assert not w.weight_by_width.isChecked()
 
-    def test_fields_are_read_only_while_running(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_fields_are_read_only_while_running(self, window: Make) -> None:
         read_only: list[bool] = []
         run = Scripted()
         w = window(run)
@@ -622,9 +559,7 @@ class TestEditing:
 
 
 class TestRunning:
-    def test_run_shows_progress_the_graph_and_the_report(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_run_shows_progress_the_graph_and_the_report(self, window: Make) -> None:
         seen: list[tuple[str, bool, bool]] = []
         run = Scripted(progress=LEVELLED)
         w = window(run)
@@ -660,9 +595,7 @@ class TestRunning:
         # The run is over: only Run is on.
         assert not w.stop_button.isEnabled() and w.smooth_button.isEnabled()
 
-    def test_return_on_smooth_runs(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_return_on_smooth_runs(self, window: Make) -> None:
         run = Scripted()
         w = window(run)
 
@@ -672,9 +605,7 @@ class TestRunning:
         assert len(run.options) == 1
         assert w.focusWidget() is w.smooth_button
 
-    def test_return_in_a_field_does_nothing(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_return_in_a_field_does_nothing(self, window: Make) -> None:
         run = Scripted()
         w = window(run)
         w.edits[Field.TIME_LIMIT].setFocus()
@@ -685,9 +616,7 @@ class TestRunning:
         assert run.options == []
         assert w.focusWidget() is w.edits[Field.TIME_LIMIT]
 
-    def test_a_second_return_while_optimizing_does_not_stop(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_a_second_return_while_optimizing_does_not_stop(self, window: Make) -> None:
         focused: list[QWidget | None] = []
         run = Scripted()
         w = window(run)
@@ -711,9 +640,7 @@ class TestRunning:
         assert len(run.options) == 1
         assert w.controller.state is State.DONE
 
-    def test_return_on_a_button_activates_it(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_return_on_a_button_activates_it(self, window: Make) -> None:
         run = Scripted()
         w = window(run)
         w.disclosure.setFocus()
@@ -723,9 +650,7 @@ class TestRunning:
         assert w.advanced.isVisible()
         assert run.options == []
 
-    def test_esc_stops_and_never_closes(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_esc_stops_and_never_closes(self, window: Make) -> None:
         buttons: list[tuple[str, bool]] = []
         run = Scripted(outcome=STOPPED)
         w = window(run)
@@ -751,7 +676,7 @@ class TestRunning:
         assert w.isVisible()
 
     def test_closing_mid_run_asks_and_stop_and_close_closes_after_the_commit(
-        self, window: Callable[[Scripted], PanelWindow]
+        self, window: Make
     ) -> None:
         visible: list[bool] = []
         run = Scripted(outcome=STOPPED)
@@ -780,9 +705,7 @@ class TestRunning:
         assert run.stop is not None and run.stop()
         assert not w.isVisible()
 
-    def test_keep_running_keeps_the_run_and_the_window(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_keep_running_keeps_the_run_and_the_window(self, window: Make) -> None:
         run = Scripted()
         w = window(run)
 
@@ -802,9 +725,37 @@ class TestRunning:
         assert w.isVisible()
         assert w.controller.state is State.DONE
 
-    def test_closing_while_committing_waits_and_says_so(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_the_question_goes_once_the_smooth_simplifies(self, window: Make) -> None:
+        """A run that can no longer stop takes the question away, and an
+        answer that comes anyway keeps the window open on the outcome."""
+        gone: list[bool] = []
+        run = Scripted()
+        w = window(run)
+        stale: list[QAbstractButton] = []
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.OPTIMIZING:
+                w.close()
+                assert w.confirm is not None
+                stale.extend(
+                    b for b in w.confirm.buttons() if b.text() == "Stop and close"
+                )
+            elif stage is Stage.SIMPLIFYING:
+                gone.append(w.confirm is None)
+                stale[0].click()
+
+        run.during = during
+        w.smooth_button.click()
+        settle()
+
+        assert gone == [True]
+        assert run.stop is not None and not run.stop()
+        assert w.isVisible()
+        assert w.controller.state is State.DONE
+        assert "<b>Settled</b> — committed as one undo step in KiCad" in texts(w.report)
+
+    def test_closing_while_committing_waits_and_says_so(self, window: Make) -> None:
         lines: list[str] = []
         run = Scripted()
         w = window(run)
@@ -823,9 +774,7 @@ class TestRunning:
         assert w.confirm is None
         assert not w.isVisible()
 
-    def test_shows_the_runs_warnings_on_asking(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_shows_the_runs_warnings_on_asking(self, window: Make) -> None:
         run = Scripted()
         w = window(run)
         run.during = lambda stage: (
@@ -841,9 +790,7 @@ class TestRunning:
         assert w.report.detail.isVisible()
         assert w.report.detail.toPlainText() == "No copper on net GND3"
 
-    def test_a_failure_shows_its_detail_to_copy(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_a_failure_shows_its_detail_to_copy(self, window: Make) -> None:
         w = window(Scripted(outcome=RuntimeError("boom")))
 
         w.smooth_button.click()
@@ -856,9 +803,7 @@ class TestRunning:
         clipboard = QGuiApplication.clipboard().text()
         assert clipboard.startswith("RuntimeError: boom")
 
-    def test_a_selection_without_tracks_says_what_to_select(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_a_selection_without_tracks_says_what_to_select(self, window: Make) -> None:
         error = SelectionError("selection has no tracks or vias")
         w = window(Scripted(outcome=error, stages=()))
 
@@ -883,7 +828,12 @@ class TestRunning:
             threads.append(threading.Thread(target=work, daemon=daemon))
             threads[-1].start()
 
-        w = Watched(prober(ten_tracks_four_vias()), Scripted(), spawn=spawn)
+        w = Watched(
+            prober(ten_tracks_four_vias()),
+            Scripted(),
+            unhop=ScriptedUnhop(),
+            spawn=spawn,
+        )
         w.controller.tick()
         for t in threads:
             t.join()
@@ -897,6 +847,194 @@ class TestRunning:
         assert w.controller.state is State.DONE
         assert seen and all(seen)
         w.deleteLater()
+
+
+class TestUnhop:
+    def test_unhop_shows_its_outcome_and_status_and_leaves_smooths(
+        self, window: Make
+    ) -> None:
+        w = window(Scripted())
+
+        w.unhop_button.click()
+        settle()
+
+        assert "<b>Removed 3 detours (6 vias) on 2 nets</b>" in texts(w.report)
+        assert "Scope: whole board" in texts(w.report)
+        assert w.report.detail.toPlainText().startswith("Nets changed: CLK, SIG\n")
+        assert w.report.copy.isVisible()
+        assert w.unhop_card.status.text() == (
+            "Removed 3 detours (6 vias) on 2 nets · just now"
+        )
+        assert w.smooth_card.status.text() == "No result yet"
+        assert not w.graph.isVisible()
+
+    def test_after_a_smooth_and_an_unhop_smooth_keeps_its_status_and_graph(
+        self, window: Make
+    ) -> None:
+        w = window(Scripted())
+        w.smooth_button.click()
+        settle()
+        smoothed = w.smooth_card.status.text()
+        points = w.graph.graph.points
+
+        w.unhop_button.click()
+        settle()
+
+        assert smoothed.startswith("Settled: 1 chain, 0 vias changed")
+        assert w.smooth_card.status.text() == smoothed
+        assert w.graph.isVisible() and w.graph.graph.points == points
+        assert not any(t in texts(w.report) for t in ("Length", "Changed", "Scope"))
+
+    def test_unhop_stays_enabled_while_a_field_is_invalid(self, window: Make) -> None:
+        w = window(Scripted())
+
+        w.controller.edit(PanelFields(repulsion="-1"))
+
+        assert not w.smooth_button.isEnabled() and w.unhop_button.isEnabled()
+
+    def test_while_it_runs_both_buttons_are_off_and_stop_says_what_it_does(
+        self, window: Make
+    ) -> None:
+        seen: list[tuple[bool, bool, bool, str, bool]] = []
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.READING:
+                seen.append(
+                    (
+                        w.smooth_button.isEnabled(),
+                        w.unhop_button.isEnabled(),
+                        w.stop_button.isEnabled(),
+                        w.stop_button.toolTip(),
+                        "best result" in " ".join(texts(w.report)),
+                    )
+                )
+
+        unhop.during = during
+        w.unhop_button.click()
+        settle()
+
+        assert seen == [
+            (
+                False,
+                False,
+                True,
+                "Stop before the commit; nothing is committed (Esc)",
+                False,
+            )
+        ]
+
+    def test_focus_returns_to_unhop_when_it_ends(self, window: Make) -> None:
+        focused: list[QWidget | None] = []
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.READING:
+                focused.append(w.focusWidget())
+
+        unhop.during = during
+        w.unhop_button.setFocus()
+        QTest.keyClick(w.unhop_button, Qt.Key.Key_Return)
+        settle()
+
+        assert focused == [w.stop_button]
+        assert w.focusWidget() is w.unhop_button
+
+    def test_a_held_return_after_starting_it_does_not_stop_it(
+        self, window: Make
+    ) -> None:
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.READING:
+                focus = w.focusWidget()
+                assert focus is not None
+                QTest.keyClick(focus, Qt.Key.Key_Return)
+                settle()
+
+        unhop.during = during
+        w.unhop_button.setFocus()
+        QTest.keyClick(w.unhop_button, Qt.Key.Key_Return)
+        settle()
+
+        assert unhop.stop is not None and not unhop.stop()
+        assert unhop.calls == 1
+        assert "<b>Removed 3 detours (6 vias) on 2 nets</b>" in texts(w.report)
+
+    def test_esc_stops_it_with_nothing_committed(self, window: Make) -> None:
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+        unhop.during = lambda stage: (
+            QTest.keyClick(w, Qt.Key.Key_Escape) if stage is Stage.READING else None
+        )
+
+        w.unhop_button.click()
+        settle()
+
+        assert "<b>Stopped: nothing committed</b>" in texts(w.report)
+        assert w.unhop_card.status.text() == "No result yet"
+
+    def test_closing_mid_unhop_asks_in_its_words(self, window: Make) -> None:
+        asked: list[tuple[str, str]] = []
+        unhop = ScriptedUnhop(stages=UNHOP_STAGES)
+        w = window(Scripted(), unhop)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.READING:
+                w.close()
+                assert w.confirm is not None
+                asked.append((w.confirm.text(), w.confirm.informativeText()))
+                (keep,) = (b for b in w.confirm.buttons() if b.text() == "Keep running")
+                keep.click()
+
+        unhop.during = during
+        w.unhop_button.click()
+        settle()
+
+        assert asked == [
+            (
+                "A run is in progress",
+                "Stop it before the commit, then close? Nothing is committed.",
+            )
+        ]
+        assert w.isVisible()
+
+    def test_the_question_goes_once_the_unhop_commits(self, window: Make) -> None:
+        """A run that can no longer stop takes the question away, and an
+        answer that comes anyway keeps the window open on the outcome."""
+        gone: list[bool] = []
+        unhop = ScriptedUnhop(stages=UNHOP_STAGES)
+        w = window(Scripted(), unhop)
+        stale: list[QAbstractButton] = []
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.READING:
+                w.close()
+                assert w.confirm is not None
+                stale.extend(
+                    b for b in w.confirm.buttons() if b.text() == "Stop and close"
+                )
+            elif stage is Stage.COMMITTING:
+                gone.append(w.confirm is None)
+                stale[0].click()
+
+        unhop.during = during
+        w.unhop_button.click()
+        settle()
+
+        assert gone == [True]
+        assert unhop.stop is not None and not unhop.stop()
+        assert w.isVisible()
+        assert w.controller.state is State.DONE
+        assert "<b>Removed 3 detours (6 vias) on 2 nets</b>" in texts(w.report)
 
 
 class TestPoster:
@@ -929,9 +1067,7 @@ class TestPoster:
 
         assert ran == []
 
-    def test_the_window_closes_its_poster_as_it_closes(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_the_window_closes_its_poster_as_it_closes(self, window: Make) -> None:
         w = window(Scripted())
         ran: list[bool] = []
 
@@ -1085,9 +1221,7 @@ class TestGraphPaint:
         assert graph.up is None
         assert graph.plot_rect().left() == 8
 
-    def test_the_graph_follows_the_controllers(
-        self, window: Callable[[Scripted], PanelWindow]
-    ) -> None:
+    def test_the_graph_follows_the_controllers(self, window: Make) -> None:
         w = window(Scripted())
 
         w.smooth_button.click()
