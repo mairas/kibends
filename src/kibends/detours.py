@@ -28,7 +28,12 @@ vias, since moving it would drop that connection. Then it leaves, with a
 reason, what may not move (`_reason`): a partly selected detour, a path
 holding an arc, a grouped or locked item, a diff-pair net, a via a zone of
 its net reaches or a path such a zone meets on B ("zone"), and a path that
-would meet another net's zone on A ("zone on A").
+would meet another net's zone on A ("zone on A"). Last comes clearance on
+A (`_MovedTo`): a path whose copper there would come inside a clearance of
+the static field by more than the start check allows
+(`inside.START_TOLERANCE`) is left, and so are both of two moved paths of
+different nets on one layer that would come inside each other's clearance
+("conflict"), so that the result does not depend on order.
 
 One pass: each detour is judged against the board as read, so a nested
 detour, or a path blocked by copper the same run removes, is found by a
@@ -37,23 +42,34 @@ second run.
 
 import enum
 from collections import Counter, defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import combinations
 from typing import NamedTuple
 
 import numpy as np
 import shapely
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 from kibends.chain import NM_PER_MM, NmPoint, Point2, Segment
 from kibends.energy import FloatArray
+from kibends.inside import START_TOLERANCE
+from kibends.obstacles import (
+    Board,
+    Obstacles,
+    board_items,
+    build_obstacles,
+    track_inflation,
+)
 from kibends.pairs import in_diff_pair
+from kibends.rules import Clearances
 from kibends.snapshot import (
     OUTER_COPPER,
     Arc,
     BoardSnapshot,
+    LayerSnapshot,
     Track,
     Via,
     touching_line,
@@ -276,6 +292,7 @@ def judge(
     snapshot: BoardSnapshot,
     *,
     nets: Collection[str],
+    clearances: Clearances,
     grouped: Collection[str] = frozenset(),
 ) -> Judged:
     """Which of `found` may move, by `snapshot`, read for `found`'s layers,
@@ -297,8 +314,13 @@ def judge(
             candidates.append(d)
         else:
             left.append(Left(d, reason))
+    layers = _MovedTo(snapshot, clearances)
+    clear = [d for d in candidates if layers.clear(d)]
+    left += [Left(d, Reason.CLEARANCE) for d in candidates if d not in clear]
+    conflicting = layers.conflicting(clear)
+    left += [Left(d, Reason.CONFLICT) for d in conflicting]
     return Judged(
-        tuple(candidates),
+        tuple(d for d in clear if d not in conflicting),
         tuple(sorted(left, key=lambda k: k.detour.order)),
     )
 
@@ -396,3 +418,95 @@ def _reason(
     if any(z.other for z in zones):
         return Reason.ZONE_ON_A
     return None
+
+
+class _MovedTo:
+    """The layers detours move to, for judging the moved paths' clearance:
+    each layer sliced once, its items held once in Rust, and one static
+    field per layer, net and width."""
+
+    def __init__(self, snapshot: BoardSnapshot, clearances: Clearances) -> None:
+        self.snapshot = snapshot
+        self.clearances = clearances
+        self._layers: dict[str, tuple[LayerSnapshot, Board]] = {}
+        self._fields: dict[tuple[str, str, int], Obstacles] = {}
+
+    def _layer(self, name: str) -> tuple[LayerSnapshot, Board]:
+        if name not in self._layers:
+            sliced = self.snapshot.slice(name, ())
+            self._layers[name] = sliced, board_items([sliced], ())
+        return self._layers[name]
+
+    def _field(self, layer: str, net: str, width: int) -> Obstacles:
+        key = layer, net, width
+        if key not in self._fields:
+            sliced, board = self._layer(layer)
+            self._fields[key] = build_obstacles(
+                sliced,
+                net,
+                width / NM_PER_MM,
+                edge_clearance=self.clearances.edge,
+                hole_clearance=self.clearances.hole,
+                board=board,
+            )
+        return self._fields[key]
+
+    def clear(self, detour: Detour) -> bool:
+        """Whether every path track, moved to A, keeps clearance to the
+        static field there, as the start check judges it."""
+        by_width: dict[int, list[Segment]] = defaultdict(list)
+        for p in _straight(detour):
+            by_width[p.width].append(p)
+        return all(
+            bool(
+                self._field(detour.to_layer, detour.net, width)
+                .segments_clear(*_mm_ends(tracks), START_TOLERANCE)
+                .all()
+            )
+            for width, tracks in by_width.items()
+        )
+
+    def conflicting(self, detours: Sequence[Detour]) -> list[Detour]:
+        """Those of `detours` whose moved path comes inside the clearance of
+        another's of a different net on the same layer, both half widths
+        and the larger netclass clearance (`track_inflation`), by more than
+        the start tolerance."""
+        found: set[tuple[str, str]] = set()
+        for a, b in combinations(detours, 2):
+            if a.net == b.net or a.to_layer != b.to_layer:
+                continue
+            layer = self._layer(a.to_layer)[0]
+            if any(
+                _line(pa).distance(_line(pb))
+                < track_inflation(
+                    pa.width / NM_PER_MM,
+                    layer.clearance(a.net),
+                    pb.width / NM_PER_MM,
+                    layer.clearance(b.net),
+                )
+                - START_TOLERANCE
+                for pa in _straight(a)
+                for pb in _straight(b)
+            ):
+                found |= {a.order, b.order}
+        return [d for d in detours if d.order in found]
+
+
+def _straight(detour: Detour) -> list[Segment]:
+    """The path's tracks, all straight once a path holding an arc is
+    left."""
+    return [p for p in detour.path if isinstance(p, Segment)]
+
+
+def _mm_ends(tracks: Iterable[Segment]) -> tuple[FloatArray, FloatArray]:
+    """The starts and ends of `tracks`, mm."""
+    listed = list(tracks)
+    starts = np.array([t.start for t in listed], dtype=float) / NM_PER_MM
+    ends = np.array([t.end for t in listed], dtype=float) / NM_PER_MM
+    return starts, ends
+
+
+def _line(track: Segment) -> LineString | Point:
+    """`track`'s centreline, mm, a zero-length one as its point."""
+    start, end = ((x / NM_PER_MM, y / NM_PER_MM) for x, y in (track.start, track.end))
+    return touching_line(LineString([start, end]))

@@ -23,6 +23,8 @@ from kipy.proto.board.board_types_pb2 import PadType
 from kibends import detours
 from kibends.chain import Point2
 from kibends.detours import Detour, Found, Judged, Reason
+from kibends.obstacles import EDGE_CLEARANCE, HOLE_CLEARANCE, HOLE_TO_HOLE
+from kibends.rules import Clearances
 from kibends.snapshot import (
     BoardSnapshot,
     arc_from_kipy,
@@ -37,6 +39,7 @@ CLEARANCE = 0.2
 """FakeBoard's Default netclass clearance, mm."""
 JOIN = 5.0
 """How far each A track runs from its via, mm."""
+CLEARANCES = Clearances(EDGE_CLEARANCE, HOLE_CLEARANCE, HOLE_TO_HOLE)
 
 
 @dataclass
@@ -128,9 +131,12 @@ def judge(
     selected: Collection[str] | None = None,
     *,
     grouped: Collection[str] = frozenset(),
+    clearances: Clearances = CLEARANCES,
 ) -> Judged:
     """`detours.judge` over `find`'s detours and a read of their layers."""
-    return judge_found(fake, find(fake, selected), grouped=grouped)
+    return judge_found(
+        fake, find(fake, selected), grouped=grouped, clearances=clearances
+    )
 
 
 def judge_found(
@@ -138,12 +144,15 @@ def judge_found(
     found: Found,
     *,
     grouped: Collection[str] = frozenset(),
+    clearances: Clearances = CLEARANCES,
 ) -> Judged:
     snapshot = BoardSnapshot.read(
         board(fake), found.layers, found.vias, moved_tracks=found.moved_tracks
     )
     nets = frozenset(n.name for n in fake.get_nets())
-    return detours.judge(found, snapshot, nets=nets, grouped=grouped)
+    return detours.judge(
+        found, snapshot, nets=nets, grouped=grouped, clearances=clearances
+    )
 
 
 def pair(detour: Detour) -> tuple[str, str]:
@@ -473,3 +482,87 @@ class TestJudge:
         assert moved(judged) == []
         assert {reason for _, reason in judged.left} == {Reason.OVERLAPPING}
         assert len(judged.left) == 3
+
+
+class TestClearance:
+    def test_another_nets_track_where_the_path_lands_leaves_it(self) -> None:
+        crossing = kipy_track("x", "PWR", (7.5, 0), (7.5, 10))
+
+        judged = judge(board_of(straight(), tracks=[crossing]))
+
+        assert outcome(judged) == left_for(Reason.CLEARANCE)
+
+    def test_its_own_nets_copper_where_the_path_lands_does_not_count(self) -> None:
+        crossing = kipy_track("x", "SIG", (7.5, 3), (7.5, 4.8))
+
+        judged = judge(board_of(straight(), tracks=[crossing]))
+
+        assert outcome(judged) == ([HOP], [])
+
+    @pytest.mark.parametrize(
+        ("edge", "kept"), [(0.3, False), (0.1, True)], ids=["inside", "outside"]
+    )
+    def test_the_board_edge_on_the_other_layer_counts(
+        self, edge: float, kept: bool
+    ) -> None:
+        # The path's copper ends 0.175 mm short of the edge at y = 5.3.
+        corners = [(0, 0), (20, 0), (20, 5.3), (0, 5.3)]
+        outline = [
+            kipy_segment(a, b, layer=BL.BL_Edge_Cuts, shape_id=f"e{k}")
+            for k, (a, b) in enumerate(pairwise([*corners, corners[0]]))
+        ]
+        clearances = CLEARANCES._replace(edge=edge)
+
+        judged = judge(board_of(straight(), shapes=outline), clearances=clearances)
+
+        assert outcome(judged) == (([HOP], []) if kept else left_for(Reason.CLEARANCE))
+
+    @pytest.mark.parametrize(
+        ("hole", "kept"), [(0.25, False), (0.2, True)], ids=["inside", "outside"]
+    )
+    def test_another_nets_hole_counts(self, hole: float, kept: bool) -> None:
+        # The hole's edge is 0.225 mm from the path's copper.
+        npth = kipy_pad(
+            "npth", "", 7.5, 5.6, layers=(), pad_type=PadType.PT_NPTH, drill=0.5
+        )
+        clearances = CLEARANCES._replace(hole=hole)
+
+        judged = judge(board_of(straight(), pads=[npth]), clearances=clearances)
+
+        assert outcome(judged) == (([HOP], []) if kept else left_for(Reason.CLEARANCE))
+
+    @pytest.mark.parametrize(
+        ("inside_nm", "kept"),
+        [(0, True), (1, True), (2, False)],
+        ids=["at the clearance", "1 nm inside", "2 nm inside"],
+    )
+    def test_copper_within_the_start_tolerance_is_clear(
+        self, inside_nm: int, kept: bool
+    ) -> None:
+        y = 5 + WIDTH + CLEARANCE - inside_nm * 1e-6
+        beside = kipy_track("x", "PWR", (0, y), (15, y))
+
+        judged = judge(board_of(straight(), tracks=[beside]))
+
+        assert outcome(judged) == (([HOP], []) if kept else left_for(Reason.CLEARANCE))
+
+    def test_two_moved_paths_of_different_nets_crossing_are_both_left(
+        self,
+    ) -> None:
+        across = hop("h", [(5, 5), (10, 5)], layer=F, to=IN1)
+        down = hop("k", [(7.5, 2.5), (7.5, 7.5)], "PWR", layer=B, to=IN1)
+
+        judged = judge(board_of(across, down, layers=FOUR_LAYERS))
+
+        assert outcome(judged) == (
+            [],
+            [(HOP, Reason.CONFLICT), (("k.v1", "k.v2"), Reason.CONFLICT)],
+        )
+
+    def test_two_moved_paths_of_one_net_crossing_both_move(self) -> None:
+        across = hop("h", [(5, 5), (10, 5)], layer=F, to=IN1)
+        down = hop("k", [(7.5, 2.5), (7.5, 7.5)], layer=B, to=IN1)
+
+        judged = judge(board_of(across, down, layers=FOUR_LAYERS))
+
+        assert moved(judged) == [HOP, ("k.v1", "k.v2")]
