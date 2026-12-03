@@ -52,7 +52,9 @@ exactly a clearance (`START_TOLERANCE`).
 
 `optimize.optimize_chains` raises `InsideClearanceError` naming each place
 (`Violation`); `run.run_smooth` gives it the run's frame, in which its
-message prints positions.
+message prints positions, and the free vias the run added, which its
+places name as added by the option that added them
+(`InsideClearanceError.places`).
 """
 
 import math
@@ -82,7 +84,7 @@ from kibends.obstacles import (
     via_via_inflation,
 )
 from kibends.pair_blocks import PairBlock
-from kibends.snapshot import Arc, Via, circle_centre
+from kibends.snapshot import Arc, circle_centre
 from kibends.vias import ViaInput
 
 INSIDE_MESSAGE = (
@@ -139,43 +141,66 @@ class Violation:
         None where no single clearance applies."""
         return None if self.required is None else self.required - self.depth
 
-    def describe(self, frame: UserFrame) -> str:
+    def describe(
+        self, frame: UserFrame, name: Callable[[str], str] = lambda n: n
+    ) -> str:
         """The place as one line, positions in `frame`, led by where it is,
-        since the subject may name another point of the chain."""
+        since the subject may name another point of the chain; `name` words
+        the subject's and the obstacle's names."""
         where = f"at {frame.point(self.at)} mm:"
+        subject, obstacle = name(self.subject), name(self.obstacle)
         distance = self.distance
         if self.required is None or distance is None:
             return (
-                f"{where} {self.subject} is {self.depth:.3f} mm inside its "
-                f"clearance of {self.obstacle}"
+                f"{where} {subject} is {self.depth:.3f} mm inside its "
+                f"clearance of {obstacle}"
             )
         required = f"{self.required:.3f} mm required"
         if distance < 0.0:
             return (
-                f"{where} {self.subject} overlaps {self.obstacle} by "
+                f"{where} {subject} overlaps {obstacle} by "
                 f"{-distance:.3f} mm, {required}"
             )
-        return (
-            f"{where} {self.subject} is {distance:.3f} mm from {self.obstacle}, "
-            f"{required}"
-        )
+        return f"{where} {subject} is {distance:.3f} mm from {obstacle}, {required}"
 
 
 class InsideClearanceError(RuntimeError):
     """The selected copper starts inside a clearance; nothing optimized or
-    committed. Its message names each place, positions in `frame`."""
+    committed. Its message names each place, positions in `frame`, and
+    each via of `added`, by id, the vias the run added to the selection,
+    as added by the run (`message`)."""
 
     def __init__(
-        self, violations: Sequence[Violation], frame: UserFrame = BOARD_FRAME
+        self,
+        violations: Sequence[Violation],
+        frame: UserFrame = BOARD_FRAME,
+        added: Iterable[str] = (),
     ) -> None:
         self.violations = tuple(violations)
         self.frame = frame
-        lines = (f"  {v.describe(frame)}" for v in self.violations)
-        super().__init__("\n".join([INSIDE_MESSAGE, *lines]))
+        self.added = frozenset(added)
+        super().__init__(self.message("the run"))
 
-    def in_frame(self, frame: UserFrame) -> InsideClearanceError:
-        """The same places, printed in `frame`."""
-        return InsideClearanceError(self.violations, frame)
+    def places(self, switch: str) -> list[str]:
+        """Each place as one line, a via of `added` named as added by
+        `switch`, the option that added it as the user knows it."""
+        added = {_via_name(i) for i in self.added}
+
+        def name(n: str) -> str:
+            return f"{n} (added by {switch})" if n in added else n
+
+        return [v.describe(self.frame, name) for v in self.violations]
+
+    def message(self, switch: str) -> str:
+        """`INSIDE_MESSAGE` and each place (`places`)."""
+        return "\n".join([INSIDE_MESSAGE, *(f"  {p}" for p in self.places(switch))])
+
+    def in_frame(
+        self, frame: UserFrame, added: Iterable[str] = ()
+    ) -> InsideClearanceError:
+        """The same places, printed in `frame`, the vias `added` by the
+        run named so."""
+        return InsideClearanceError(self.violations, frame, added)
 
 
 @dataclass(frozen=True)
@@ -318,8 +343,8 @@ def _member_name(member: Member) -> str:
     return member.centreline.description
 
 
-def _via_name(via: Via) -> str:
-    return f"via {via.id}"
+def _via_name(via_id: str) -> str:
+    return f"via {via_id}"
 
 
 def _tracks(member: Member) -> tuple[ChainCentreline, ...]:
@@ -486,7 +511,7 @@ def _via_and_member(
     depth, keep, track = worst
     required = keep - track.width / 2 - via.via.diameter / 2
     return Violation(
-        _via_name(via.via), _member_name(member), via.via.position, depth, required
+        _via_name(via.via.id), _member_name(member), via.via.position, depth, required
     )
 
 
@@ -518,7 +543,11 @@ def _two_vias(
         else keep - via.via.diameter / 2 - other.via.diameter / 2
     )
     return Violation(
-        _via_name(via.via), _via_name(other.via), via.via.position, depth, required
+        _via_name(via.via.id),
+        _via_name(other.via.id),
+        via.via.position,
+        depth,
+        required,
     )
 
 
@@ -551,11 +580,11 @@ def _via_and_stops(
             continue
         depth = keep - math.dist(via.via.position, other.position)
         if worst is None or depth > worst[0]:
-            worst = (depth, _via_name(other))
+            worst = (depth, _via_name(other.id))
     if worst is None or worst[0] <= START_TOLERANCE:
         return None
     depth, obstacle = worst
-    return Violation(_via_name(via.via), obstacle, via.via.position, depth, None)
+    return Violation(_via_name(via.via.id), obstacle, via.via.position, depth, None)
 
 
 def _via_and_static(via: ViaInput) -> Violation | None:
@@ -617,7 +646,7 @@ def _via_and_static(via: ViaInput) -> Violation | None:
         obstacle = item.description
         if item.net is not None:
             required = item.inflation - via.via.diameter / 2 - item.extent
-    return Violation(_via_name(via.via), obstacle, via.via.position, depth, required)
+    return Violation(_via_name(via.via.id), obstacle, via.via.position, depth, required)
 
 
 def _skipped(item: Obstacle) -> bool:

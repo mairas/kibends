@@ -366,7 +366,9 @@ class Selection:
     """The selected arcs as read, for the commit to compare."""
     nets: frozenset[str] = frozenset()
     """The names of the board's nets, read only when an unlocked via is
-    selected, to tell which vias are on a diff pair (`pairs.in_diff_pair`)."""
+    selected, or a free via is in range of a run that adds them
+    (`run._free_candidates`), to tell which vias are on a diff pair
+    (`pairs.in_diff_pair`)."""
     whole_board: bool = False
     """Read from the whole board rather than the selection (`read_board`)."""
 
@@ -735,20 +737,28 @@ def read_board(board: kipy.board.Board) -> Selection:
     board's groups and tuning patterns, at any depth, are held as a
     selected group's are.
 
-    `get_groups` leaves tuning patterns out and KiCad refuses a query for
-    generators, so their ids come from the board file's `(generated (uuid
-    ...))` blocks; fetched by id, each is a group, as when selected."""
+    The held members are `grouped_ids`'."""
     items: list[Wrapper] = [*board.get_tracks(), *board.get_vias()]
-    ids = [KIID(value=i) for i in _GENERATED.findall(board.get_as_string())]
-    patterns = items_by_id(board, ids)
-    groups = [*board.get_groups(), *(p for p in patterns if isinstance(p, kbt.Group))]
-    held = {cast(kbt.BoardItem, i).id.value for i in _grouped(board, groups)}
+    held = grouped_ids(board)
     selection = _selection(
         board, [(i, cast(kbt.BoardItem, i).id.value in held) for i in items]
     )
     if selection is None:
         raise SelectionError("board has no tracks or vias")
     return replace(selection, whole_board=True)
+
+
+def grouped_ids(board: kipy.board.Board) -> frozenset[str]:
+    """The ids of the members of the board's groups and tuning patterns,
+    at any depth, groups left out.
+
+    `get_groups` leaves tuning patterns out and KiCad refuses a query for
+    generators, so their ids come from the board file's `(generated (uuid
+    ...))` blocks; fetched by id, each is a group, as when selected."""
+    ids = [KIID(value=i) for i in _GENERATED.findall(board.get_as_string())]
+    patterns = items_by_id(board, ids)
+    groups = [*board.get_groups(), *(p for p in patterns if isinstance(p, kbt.Group))]
+    return frozenset(cast(kbt.BoardItem, i).id.value for i in _grouped(board, groups))
 
 
 def _selection(

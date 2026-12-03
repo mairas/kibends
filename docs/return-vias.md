@@ -60,7 +60,9 @@ then spread around it instead of bunching up. A selected grid of ground
 stitching vias that is denser than that spreads, as far as the zones it
 connects to allow, and moves out of the way of signal routes that pass
 through it. Selecting the stitching vias lets the routes become shorter,
-but the run takes longer, the more so the more vias move.
+but the run takes longer, the more so the more vias move. Add free vias
+(`--add-free-vias`) selects the stitching vias near the selection for you
+([Stitching vias](selection.md#stitching-vias)).
 
 A ground pad pushes the ground vias of its net away in the same way,
 from the wall of its hole. A pad of another ground net is only copper to
@@ -73,4 +75,5 @@ each other like other copper.
 
 Attraction 0 turns off both the pull and the push between ground vias,
 and the pads' pull and push with them. Ground nets are then not looked
-for, and the Ground nets field (`--ground-nets`) is ignored.
+for, and the Ground nets field (`--ground-nets`) and Add free vias
+(`--add-free-vias`) are ignored.

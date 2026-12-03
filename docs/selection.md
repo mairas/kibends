@@ -219,6 +219,21 @@ nets' copper close by until the pushes balance. Ground vias are also drawn
 toward signal vias near them, and toward through-hole signal pins that
 change layers ([Return vias](return-vias.md)).
 
+Unselected stitching vias near the selection can be added to it: Add free
+vias in the panel, on by default, or `--add-free-vias` on the command
+line, off by default. A run then also moves each free via, one no track
+touches and no copper but a zone of its net reaches, that lies within the
+attraction range of a selected via, centre to centre, or of a selected
+track's copper edge. Only what you selected counts: an added via does not
+widen the range. Locked vias, vias on a net of a differential pair, and
+vias of a group or tuning pattern are never added. The option does
+nothing while Attraction is 0 and in a whole-board run. The run's summary
+and the panel's Scope row count the vias added, and `--verbose` names
+each with its position. An added via that starts inside a clearance
+refuses the run, as selected copper does, and the refusal names it as
+added by the option. After a run the added vias are left out of the
+selection, so a second run adds from what you selected, not from them.
+
 ### Vias in zones
 
 A moved via stays inside the zones of its net that reached its ring, on

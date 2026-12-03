@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Literal, NoReturn, assert_never, cast, get_args
 
 import conftest
 import kipy.board
@@ -5453,6 +5453,269 @@ def test_says_when_setup_and_optimization_start(
         r"set up in \d+\.\d s: length \d+\.\d{3} mm, energy \d+\.\d{3}",
         infos[starting],
     )
+
+
+FREE_AT = (5.0, 2.5)
+"""Where `free_via_board`'s GND via sits: 2.5 mm across the route from its
+SIG via, within the default attraction range."""
+ADD = "--add-free-vias"
+
+
+def free_via_board(
+    ground: tuple[float, float] = FREE_AT, *, signal_selected: bool = True
+) -> CommitBoard:
+    """`return_via_board` with its GND via at `ground` in the plane, free
+    and not selected; the route is selected, and its SIG via unless not
+    `signal_selected`."""
+    board = return_via_board(ground, stitching=True)
+    signal = [v for v in board.vias if v.id.value == "v"]
+    board.selection = [*board.tracks, *(signal if signal_selected else [])]
+    return board
+
+
+def ground_via(board: CommitBoard) -> kbt.Via:
+    (via,) = [v for v in board.vias if v.id.value == "g"]
+    return via
+
+
+NotFree = Literal[
+    "track",
+    "pad",
+    "via",
+    "no zone",
+    "locked",
+    "group",
+    "pattern",
+    "nested group",
+    "diff pair",
+    "diff pair, tracks only",
+]
+
+
+def group_reads(board: CommitBoard) -> int:
+    return board.reads["get_groups"] + board.reads["get_as_string"]
+
+
+@pytest.mark.usefixtures("coarse_optimizer")
+class TestFreeVias:
+    def test_a_free_via_near_a_selected_via_is_added_and_moves_and_commits(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        board = connect.to(off_grid(free_via_board()))
+
+        run(ADD, "--verbose")
+
+        (report,) = reports
+        assert report.scope.added_vias == 1
+        assert report.scope.vias == 1
+        vias = {v.id: v for v in report.vias}
+        assert vias["g"].moved
+        assert math.dist(vias["g"].end, RETURN_SIGNAL_VIA) < math.dist(
+            FREE_AT, RETURN_SIGNAL_VIA
+        )
+        assert report.committed
+        assert "g" in board.deleted
+        x, y = FREE_AT
+        origin_x, origin_y = GRID_ORIGIN
+        assert (
+            f"DEBUG Added free via g at ({x - origin_x:.3f}, {y - origin_y:.3f})\n"
+            in log
+        )
+
+    def test_a_free_via_beyond_the_range_is_not_added(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        # 4 mm from the SIG via, over 3.6 mm from the route's copper.
+        board = connect.to(free_via_board((5.0, 4.0)))
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert "g" not in {v.id for v in report.vias}
+        assert group_reads(board) == 0
+
+    def test_a_smaller_range_leaves_a_near_via_out(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        connect.to(free_via_board())
+
+        run("--dry-run", ADD, "--attraction-range=2")
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+
+    @pytest.mark.parametrize(
+        ("beyond", "added"), [(-0.01, True), (0.01, False)], ids=["in", "out"]
+    )
+    def test_a_track_s_range_counts_from_its_copper_edge(
+        self,
+        connect: Connector,
+        reports: list[pipeline.RunReport],
+        beyond: float,
+        added: bool,
+    ) -> None:
+        # A lone straight GND-free SIG track, selected without a via; the
+        # GND via sits the range plus the track's half width from its
+        # centreline, give or take `beyond`.
+        width = 0.5
+        track = kipy_track("t", "SIG", (0, 0), (10, 0), width=width)
+        at = (5.0, 3.0 + width / 2 + beyond)
+        via = kipy_via("g", "GND", *at)
+        plane = kipy_copper_zone(
+            "plane", "GND", kipy_rect(-2, -6, 12, 6), [BL.BL_In1_Cu, BL.BL_In2_Cu]
+        )
+        connect.to(
+            CommitBoard(
+                selection=[track],
+                tracks=[track],
+                vias=[via],
+                zones=[plane],
+                enabled_layers=[BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In2_Cu, BL.BL_B_Cu],
+            )
+        )
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == (1 if added else 0)
+
+    def test_a_free_via_near_selected_tracks_alone_is_added(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        # The SIG via, unselected, is in range too, but its tracks touch it.
+        connect.to(free_via_board(signal_selected=False))
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 1
+        assert [v.id for v in report.vias] == ["g"]
+
+    @pytest.mark.parametrize("change", get_args(NotFree))
+    def test_a_via_that_is_not_free_or_may_not_move_is_not_added(
+        self, connect: Connector, reports: list[pipeline.RunReport], change: NotFree
+    ) -> None:
+        # Without a selected via the run reads the board's nets to tell a
+        # diff pair.
+        board = free_via_board(signal_selected=change != "diff pair, tracks only")
+        ground = ground_via(board)
+        match change:
+            case "track":
+                board.tracks.append(kipy_track("gt", "GND", FREE_AT, (5.0, 5.0)))
+            case "pad":
+                board.pads.append(kipy_pad("gp", "GND", *FREE_AT))
+            case "via":
+                board.vias.append(kipy_via("g2", "GND", FREE_AT[0], FREE_AT[1] + 0.5))
+            case "no zone":
+                board.zones = []
+            case "locked":
+                ground.locked = True
+            case "group":
+                board.groups = [kipy_group("Stitching", [ground])]
+            case "pattern":
+                board.patterns = [kipy_group("Tuning Pattern", [ground])]
+            case "nested group":
+                inner = kipy_group("Inner", [ground])
+                board.groups = [inner]
+                board.top_groups = [kipy_group("Outer", [inner])]
+            case "diff pair" | "diff pair, tracks only":
+                ground.net = kbt.Net(name="USB_P")
+                board.zones = [
+                    kipy_copper_zone(
+                        "plane",
+                        "USB_P",
+                        kipy_rect(-2, -6, 12, 6),
+                        [BL.BL_In1_Cu, BL.BL_In2_Cu],
+                    )
+                ]
+                board.vias.append(kipy_via("n", "USB_N", 30, 30))
+            case _:
+                assert_never(change)
+        connect.to(board)
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert {v.id for v in report.vias} <= {"v"}
+
+    def test_a_selected_free_via_is_not_added_again(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        connect.to(return_via_board(FREE_AT, stitching=True))
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert report.scope.vias == 2
+        assert sorted(v.id for v in report.vias) == ["g", "v"]
+
+    @pytest.mark.parametrize(
+        "args",
+        [(), (ADD, "--attraction=0")],
+        ids=["option off", "attraction 0"],
+    )
+    def test_nothing_is_added_and_no_group_is_read_without_the_option_or_attraction(
+        self,
+        connect: Connector,
+        reports: list[pipeline.RunReport],
+        args: tuple[str, ...],
+    ) -> None:
+        board = connect.to(free_via_board())
+
+        run("--dry-run", *args)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert "g" not in {v.id for v in report.vias}
+        assert group_reads(board) == 0
+
+    def test_an_added_via_inside_a_clearance_fails_the_run_named_as_added(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # An unselected track of another net passes within the GND via's
+        # clearance, which the run without the option never judges.
+        board = free_via_board()
+        board.tracks.append(kipy_track("o", "OTHER", (4.0, 2.95), (6.0, 2.95)))
+        connect.to(board)
+
+        run("--dry-run")
+        message = exit_message(log, "--dry-run", ADD)
+
+        assert "starts inside the clearance" in message
+        assert f"via g (added by {ADD})" in message
+
+    def test_added_vias_are_left_out_of_the_selection_after_the_commit(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = connect.to(free_via_board())
+
+        run(ADD)
+
+        (report,) = reports
+        assert {v.id for v in report.vias if v.moved} == {"g", "v"}
+        (added,) = (
+            v.id.value
+            for v in board.created
+            if isinstance(v, kbt.Via) and v.net.name == "GND"
+        )
+        assert sorted(board.selected_ids()) == sorted(
+            i for i in board.assigned_ids if i != added
+        )
+
+    def test_a_whole_board_run_adds_nothing_and_reads_the_groups_once(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = connect.to(free_via_board())
+
+        run("--dry-run", "--all", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert board.reads["get_groups"] == 1
+        assert board.reads["get_as_string"] == 1
 
 
 PAIR_WIDTH = 0.2

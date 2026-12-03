@@ -3,8 +3,9 @@
 another, and brings its own window forward at start (`instance`).
 
 `PanelWindow` lays out one column: the scope line (what Run touches),
-the settings (Ground nets, Time limit and Weight by width, then the rest
-behind an Advanced disclosure, collapsed at launch), the activity area
+the settings (Ground nets, Time limit, Weight by width, Add free vias and
+Allow via in pad, then the rest behind an Advanced disclosure, collapsed
+at launch), the activity area
 (the progress line with the elapsed time, the graph's header, the graph
 (`curve`) and the report area), then Run and Stop. It mirrors its `Controller` on every
 change and keeps no state of its own beyond what the widgets hold and
@@ -188,11 +189,18 @@ WEIGHT_BY_WIDTH_TIP = (
     "for room. Turn it off where width does not follow current, such as wide "
     "ground returns or impedance-set widths."
 )
+FREE_VIAS_TIP = (
+    "Also move the free vias within attraction range of a selected via or a "
+    "selected track's copper: vias no track touches and no copper but a zone "
+    "of their net reaches. Locked and grouped vias, and those of a diff pair, "
+    "stay. Not for the whole board."
+)
 VIA_IN_PAD_TIP = (
     "Let a moving via settle inside a pad of its own net. KiCad's DRC does not "
     "check via-in-pad, so this is the only guard: use it only where the "
     "fabricator fills and caps vias in pads."
 )
+VIA_IN_PAD_CAPTION = "Only for filled, capped vias; DRC does not check it."
 ICONS = {
     Icon.SUCCESS: QStyle.StandardPixmap.SP_DialogApplyButton,
     Icon.INFO: QStyle.StandardPixmap.SP_MessageBoxInformation,
@@ -542,6 +550,9 @@ class PanelWindow(QWidget):
         self.use_detected.setCursor(Qt.CursorShape.PointingHandCursor)
         self.weight_by_width = QCheckBox("Weight by &width")
         self.via_in_pad = QCheckBox("Allow via in pad")
+        self.via_in_pad_caption = QLabel(VIA_IN_PAD_CAPTION)
+        self.free_vias = QCheckBox("Add free vias")
+        self.free_vias_caption = QLabel()
         self.restore = QPushButton("Restore defaults")
         self.disclosure = QToolButton()
         self.disclosure.setAutoRaise(True)
@@ -566,7 +577,11 @@ class PanelWindow(QWidget):
         self.stop_button.setToolTip(
             "Stop optimizing and commit the best result so far (Esc)"
         )
-        self.captions: list[QLabel] = [self.ground_caption]
+        self.captions: list[QLabel] = [
+            self.ground_caption,
+            self.free_vias_caption,
+            self.via_in_pad_caption,
+        ]
         self.rows: list[Row] = []
         self._lay_out()
         self._describe()
@@ -583,6 +598,8 @@ class PanelWindow(QWidget):
         self.weight_by_width.toggled.connect(self._edited)
         self.via_in_pad.setChecked(fields.allow_via_in_pad)
         self.via_in_pad.toggled.connect(self._edited)
+        self.free_vias.setChecked(fields.add_free_vias)
+        self.free_vias.toggled.connect(self._edited)
         self.restore.clicked.connect(self.controller.restore_defaults)
         self.disclosure.clicked.connect(
             lambda: self._disclose(not self.advanced.isVisible())
@@ -642,6 +659,11 @@ class PanelWindow(QWidget):
         settings.addWidget(time.message, 3, 1)
         self.rows.append(time)
         settings.addWidget(self.weight_by_width, 4, 1)
+        settings.addWidget(self.free_vias, 5, 1)
+        self.free_vias_caption.setWordWrap(True)
+        settings.addWidget(self.free_vias_caption, 6, 1)
+        settings.addWidget(self.via_in_pad, 7, 1)
+        settings.addWidget(self.via_in_pad_caption, 8, 1)
         column.addLayout(settings)
 
         column.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
@@ -688,17 +710,7 @@ class PanelWindow(QWidget):
             "Distance between track points: coarse levels straighten long tracks "
             "fast, the last adds detail.",
         )
-        box = QHBoxLayout()
-        box.addWidget(self.via_in_pad)
-        box.addStretch(1)
-        box.addWidget(self.restore)
-        advanced.addLayout(box, line, 0, 1, 2)
-        self._caption_rows(
-            advanced,
-            line + 1,
-            (),
-            "KiCad's DRC does not check via-in-pad: only for filled, capped vias.",
-        )
+        advanced.addWidget(self.restore, line, 0, 1, 2, Qt.AlignmentFlag.AlignRight)
         column.addWidget(self.advanced)
         column.addWidget(rule())
 
@@ -730,9 +742,11 @@ class PanelWindow(QWidget):
             self.use_detected,
             self.edits[Field.TIME_LIMIT],
             self.weight_by_width,
-            self.disclosure,
-            *(self.edits[f] for f in Field if f in ADVANCED),
+            self.free_vias,
             self.via_in_pad,
+            self.disclosure,
+            *(self.edits[f] for f in Field if f in ADVANCED and f is not Field.SPACING),
+            self.edits[Field.SPACING],
             self.restore,
             self.run_button,
             self.stop_button,
@@ -770,6 +784,9 @@ class PanelWindow(QWidget):
         self.weight_by_width.setAccessibleName("Weight by width")
         self.weight_by_width.setToolTip(WEIGHT_BY_WIDTH_TIP)
         self.weight_by_width.setAccessibleDescription(WEIGHT_BY_WIDTH_TIP)
+        self.free_vias.setAccessibleName("Add free vias")
+        self.free_vias.setToolTip(FREE_VIAS_TIP)
+        self.free_vias.setAccessibleDescription(FREE_VIAS_TIP)
         self.via_in_pad.setAccessibleName("Allow via in pad")
         self.via_in_pad.setToolTip(VIA_IN_PAD_TIP)
         self.via_in_pad.setAccessibleDescription(VIA_IN_PAD_TIP)
@@ -807,6 +824,10 @@ class PanelWindow(QWidget):
         self.weight_by_width.setEnabled(editable)
         self.via_in_pad.setChecked(fields.allow_via_in_pad)
         self.via_in_pad.setEnabled(editable)
+        free = c.free_vias
+        self.free_vias.setChecked(fields.add_free_vias)
+        self.free_vias.setEnabled(editable and free.enabled)
+        self.free_vias_caption.setText(free.caption)
         self.restore.setEnabled(editable)
         self._label_disclosure()
 
@@ -892,6 +913,7 @@ class PanelWindow(QWidget):
                 **texts,
                 weight_by_width=self.weight_by_width.isChecked(),
                 allow_via_in_pad=self.via_in_pad.isChecked(),
+                add_free_vias=self.free_vias.isChecked(),
             )
         )
 

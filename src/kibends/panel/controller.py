@@ -69,6 +69,7 @@ from kibends.present import (
     figures,
     normalised,
     read_panel,
+    scope_counts,
     smooth_options,
 )
 from kibends.results import Termination
@@ -119,6 +120,8 @@ UNREACHABLE = (
 )
 NO_BOARD = "No board open in KiCad's PCB editor"
 BUSY = " (KiCad is busy)"
+FREE_VIAS_CAPTION = "Also moves the stitching vias near the selection."
+ATTRACTION_OFF = "Ignored while Attraction is 0"
 
 
 class State(Enum):
@@ -176,6 +179,14 @@ class GroundNets:
     enabled: bool
     use_detected: bool
     """Whether the field holds a typed list detection can replace."""
+
+
+@dataclass(frozen=True)
+class FreeVias:
+    """What the Add free vias checkbox shows besides its state."""
+
+    enabled: bool
+    caption: str
 
 
 @dataclass(frozen=True)
@@ -382,9 +393,7 @@ class Controller:
         detected = totals.ground
         off = self._attraction_off
         if self._typed:
-            caption = (
-                "Ignored while Attraction is 0" if off else "Your list, not detection."
-            )
+            caption = ATTRACTION_OFF if off else "Your list, not detection."
             return GroundNets(self._fields.ground_nets, "", caption, not off, not off)
         text = ", ".join(sorted(detected.nets))
         placeholder = ""
@@ -401,8 +410,13 @@ class Controller:
         if self._dropped:
             caption = "Detected for this board; your list was for the previous board"
         if off:
-            caption = "Ignored while Attraction is 0"
+            caption = ATTRACTION_OFF
         return GroundNets(text, placeholder, caption, not off, False)
+
+    @property
+    def free_vias(self) -> FreeVias:
+        off = self._attraction_off
+        return FreeVias(not off, ATTRACTION_OFF if off else FREE_VIAS_CAPTION)
 
     @property
     def _attraction_off(self) -> bool:
@@ -634,6 +648,8 @@ class Controller:
                 ground_nets=f.ground_nets,
                 time_limit=f.time_limit,
                 weight_by_width=f.weight_by_width,
+                add_free_vias=f.add_free_vias,
+                allow_via_in_pad=f.allow_via_in_pad,
             )
         )
 
@@ -856,11 +872,7 @@ class Controller:
             f"({duration(total)} in all)",
         )
         kind = "Selection" if f.scope.kind is ScopeKind.SELECTION else "Whole board"
-        scope = (
-            "Scope",
-            f"{kind} of {counted(f.scope.tracks, 'track')}, "
-            f"{counted(f.scope.vias, 'via')}",
-        )
+        scope = ("Scope", f"{kind} of {scope_counts(f.scope)}")
         ran = (optimized,) if f.iterations else ()
         if not report.changes:
             if report.termination is Termination.STOPPED:
@@ -1020,7 +1032,7 @@ def failure(error: BaseException) -> Outcome:
                 NOTHING_COMMITTED,
                 "Move the copper apart or relax the rules, then Run again. "
                 f"{counted(len(places), 'place')}:",
-                detail="\n".join(v.describe(error.frame) for v in places),
+                detail="\n".join(error.places("Add free vias")),
             )
         case BoardChangedError():
             return Outcome(

@@ -458,6 +458,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "overlaps a pad",
     )
     smooth_parser.add_argument(
+        "--add-free-vias",
+        action="store_true",
+        help="Also move the free vias within --attraction-range of a selected "
+        "via or a selected track's copper: those no track touches and no "
+        "copper but a zone of their net reaches, which are not locked, in a "
+        "group or on a diff pair. Ignored with --attraction 0 and with --all",
+    )
+    smooth_parser.add_argument(
         "--ground-nets",
         nargs="+",
         default=(),
@@ -530,6 +538,7 @@ def smooth_options(args: argparse.Namespace) -> SmoothOptions:
             dry_run=args.dry_run,
             plot=args.plot,
             allow_via_in_pad=args.allow_via_in_pad,
+            add_free_vias=args.add_free_vias,
             ground_nets=tuple(args.ground_nets),
         )
     )

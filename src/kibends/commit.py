@@ -5,8 +5,9 @@ The changed chains' tracks and the moved vias are re-read in one request,
 and the run refuses if any changed since it read them; a selected arc,
 which the run smoothed as straight segments, is compared as the arc it was
 read as. Every created track is straight. After the push, the created
-items are added to the editor's selection (`_select`), unless the run read
-the whole board, which adds nothing to it; KiCad deselects the deleted
+items are added to the editor's selection (`_select`), but for the vias
+the caller leaves out, unless the run read the whole board, which adds
+nothing to it; KiCad deselects the deleted
 ones. The selection is outside the undo history, so the run stays
 one undo step, and since the commit has landed by then, a failure to
 select is logged at debug and the run reports committed. A dry run, or one
@@ -17,7 +18,7 @@ trimmed from kistitch's commit.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import astuple, dataclass
 from datetime import datetime
 from itertools import pairwise
@@ -114,9 +115,11 @@ def commit_chains(
     vias: Sequence[ViaMove] = (),
     *,
     select: bool = True,
+    unselected: Collection[str] = (),
 ) -> None:
     """Replace each chain's tracks with straight tracks along its polyline
-    (mm), and move each of `vias`, then select what it created if `select`.
+    (mm), and move each of `vias`, then select what it created if `select`,
+    but for the vias of `unselected`, by id.
 
     All chains and vias go into one KiCad commit, so the run is one undo
     step, and each IPC step is one request for all of them. A via moves as
@@ -153,7 +156,15 @@ def commit_chains(
     # Outside the try above: once pushed, the commit can't be dropped.
     push_checked(board, commit, label)
     if select:
-        _select(board, created)
+        tracks = len(created) - len(vias)
+        moved = zip(vias, created[tracks:], strict=True)
+        _select(
+            board,
+            [
+                *created[:tracks],
+                *(kiid for m, kiid in moved if m.via.id not in unselected),
+            ],
+        )
     parts: list[str] = []
     if track_ids:
         parts.append(
