@@ -1,0 +1,475 @@
+import math
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field, replace
+from itertools import pairwise
+from typing import cast
+
+import kipy.board
+import kipy.board_types as kbt
+import pytest
+from conftest import (
+    FakeBoard,
+    kipy_arc,
+    kipy_copper_zone,
+    kipy_pad,
+    kipy_rect,
+    kipy_segment,
+    kipy_track,
+    kipy_via,
+)
+from kipy.proto.board.board_types_pb2 import BoardLayer as BL
+from kipy.proto.board.board_types_pb2 import PadType
+
+from kibends import detours
+from kibends.chain import Point2
+from kibends.detours import Detour, Found, Judged, Reason
+from kibends.snapshot import (
+    BoardSnapshot,
+    arc_from_kipy,
+    read_vias,
+    segment_from_track,
+)
+
+F, IN1, IN2, B = BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In2_Cu, BL.BL_B_Cu
+FOUR_LAYERS = [F, IN1, IN2, B]
+WIDTH = 0.25
+CLEARANCE = 0.2
+"""FakeBoard's Default netclass clearance, mm."""
+JOIN = 5.0
+"""How far each A track runs from its via, mm."""
+
+
+@dataclass
+class Hop:
+    """A net that leaves layer `to` at via `.v1`, runs on `layer` through
+    the path tracks `.p0`, `.p1`, ... and comes back to `to` at via `.v2`,
+    each via joined by an A track `.a1` or `.a2` that runs on straight
+    ahead."""
+
+    tracks: list[kbt.Track | kbt.ArcTrack] = field(
+        default_factory=list[kbt.Track | kbt.ArcTrack]
+    )
+    vias: list[kbt.Via] = field(default_factory=list[kbt.Via])
+
+
+def hop(
+    name: str,
+    points: Sequence[Point2],
+    net: str = "SIG",
+    *,
+    layer: BL.ValueType = B,
+    to: BL.ValueType = F,
+    widths: Sequence[float] = (WIDTH,),
+    join_width: float = WIDTH,
+    diameter: float = 0.6,
+) -> Hop:
+    """A hop on `points`, the first and the last the vias' centres."""
+
+    def ahead(a: Point2, b: Point2) -> Point2:
+        d = math.dist(a, b)
+        return (b[0] + (b[0] - a[0]) / d * JOIN, b[1] + (b[1] - a[1]) / d * JOIN)
+
+    first, last = points[0], points[-1]
+    path: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"{name}.p{k}", net, a, b, widths[k % len(widths)], layer)
+        for k, (a, b) in enumerate(pairwise(points))
+    ]
+    joins: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"{name}.a1", net, ahead(points[1], first), first, join_width, to),
+        kipy_track(f"{name}.a2", net, last, ahead(points[-2], last), join_width, to),
+    ]
+    vias = [
+        kipy_via(f"{name}.v1", net, *first, diameter),
+        kipy_via(f"{name}.v2", net, *last, diameter),
+    ]
+    return Hop([*joins, *path], vias)
+
+
+def straight(name: str = "h", y: float = 5.0, net: str = "SIG") -> Hop:
+    """A hop from (5, y) to (10, y) on B.Cu, one path track."""
+    return hop(name, [(5, y), (10, y)], net)
+
+
+def board_of(
+    *hops: Hop,
+    tracks: Sequence[kbt.Track | kbt.ArcTrack] = (),
+    vias: Sequence[kbt.Via] = (),
+    pads: Sequence[kbt.Pad] = (),
+    shapes: Sequence[kbt.BoardShape] = (),
+    zones: Sequence[kbt.Zone] = (),
+    layers: Sequence[BL.ValueType] = (F, B),
+) -> FakeBoard:
+    return FakeBoard(
+        tracks=[*(t for h in hops for t in h.tracks), *tracks],
+        vias=[*(v for h in hops for v in h.vias), *vias],
+        pads=list(pads),
+        shapes=list(shapes),
+        zones=list(zones),
+        enabled_layers=list(layers),
+    )
+
+
+def board(fake: FakeBoard) -> kipy.board.Board:
+    return cast(kipy.board.Board, fake)
+
+
+def find(fake: FakeBoard, selected: Collection[str] | None = None) -> Found:
+    """`detours.find` over every track, arc and via of `fake`."""
+    return detours.find(
+        [segment_from_track(t) for t in fake.tracks if isinstance(t, kbt.Track)],
+        [arc_from_kipy(a) for a in fake.tracks if isinstance(a, kbt.ArcTrack)],
+        read_vias(board(fake)),
+        selected,
+    )
+
+
+def judge(
+    fake: FakeBoard,
+    selected: Collection[str] | None = None,
+    *,
+    grouped: Collection[str] = frozenset(),
+) -> Judged:
+    """`detours.judge` over `find`'s detours and a read of their layers."""
+    return judge_found(fake, find(fake, selected), grouped=grouped)
+
+
+def judge_found(
+    fake: FakeBoard,
+    found: Found,
+    *,
+    grouped: Collection[str] = frozenset(),
+) -> Judged:
+    snapshot = BoardSnapshot.read(
+        board(fake), found.layers, found.vias, moved_tracks=found.moved_tracks
+    )
+    nets = frozenset(n.name for n in fake.get_nets())
+    return detours.judge(found, snapshot, nets=nets, grouped=grouped)
+
+
+def pair(detour: Detour) -> tuple[str, str]:
+    return detour.vias[0].id, detour.vias[1].id
+
+
+def moved(judged: Judged) -> list[tuple[str, str]]:
+    return [pair(d) for d in judged.moved]
+
+
+def left(judged: Judged) -> list[tuple[tuple[str, str], Reason]]:
+    return [(pair(d), reason) for d, reason in judged.left]
+
+
+def outcome(
+    judged: Judged,
+) -> tuple[list[tuple[str, str]], list[tuple[tuple[str, str], Reason]]]:
+    return moved(judged), left(judged)
+
+
+HOP = ("h.v1", "h.v2")
+NOTHING: tuple[list[tuple[str, str]], list[tuple[tuple[str, str], Reason]]] = ([], [])
+
+
+def left_for(reason: Reason) -> tuple[list[tuple[str, str]], list[object]]:
+    return [], [(HOP, reason)]
+
+
+def two_hops() -> FakeBoard:
+    """F, B, F, B, F: vias v0 to v3 along y = 5."""
+    points = [(5.0, 5.0), (10.0, 5.0), (15.0, 5.0), (20.0, 5.0)]
+    layers = [B, F, B]
+    tracks: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"p{k}", "SIG", a, b, layer=layer)
+        for k, ((a, b), layer) in enumerate(zip(pairwise(points), layers, strict=True))
+    ]
+    tracks += [
+        kipy_track("in", "SIG", (0, 5), (5, 5)),
+        kipy_track("out", "SIG", (20, 5), (25, 5)),
+    ]
+    vias = [kipy_via(f"v{k}", "SIG", *p) for k, p in enumerate(points)]
+    return board_of(tracks=tracks, vias=vias)
+
+
+class TestFind:
+    def test_one_track_between_two_vias_is_a_detour_back_to_f(self) -> None:
+        found = find(board_of(straight()))
+
+        [detour] = found.detours
+        assert pair(detour) == HOP
+        assert (detour.layer, detour.to_layer, detour.net) == ("B.Cu", "F.Cu", "SIG")
+        assert [p.id for p in detour.path] == ["h.p0"]
+        assert [j.id for j in detour.joins] == ["h.a1", "h.a2"]
+
+    def test_a_long_path_of_mixed_widths_is_one_detour(self) -> None:
+        points = [(5.0 + 1.6 * k, 5.0 + (k % 2) * 0.4) for k in range(11)]
+        long = hop("h", points, widths=(0.25, 0.4, 0.3))
+
+        [detour] = find(board_of(long)).detours
+
+        assert [p.id for p in detour.path] == [f"h.p{k}" for k in range(10)]
+        assert {p.width for p in detour.path} == {250_000, 400_000, 300_000}
+
+    def test_it_is_found_once_from_both_vias(self) -> None:
+        fake = board_of(straight())
+
+        assert [pair(d) for d in find(fake).detours] == [HOP]
+        assert [pair(d) for d in find(fake, {"h.v1", "h.v2", "h.p0"}).detours] == [HOP]
+
+    def test_its_path_runs_from_the_smaller_via_id(self) -> None:
+        backwards = hop("h", [(10, 5), (7, 6), (5, 5)])
+        for via, name in zip(backwards.vias, ("h.v2", "h.v1"), strict=True):
+            via.proto.id.value = name
+
+        [detour] = find(board_of(backwards)).detours
+
+        assert pair(detour) == HOP
+        assert [p.id for p in detour.path] == ["h.p1", "h.p0"]
+        assert [j.id for j in detour.joins] == ["h.a2", "h.a1"]
+
+    def test_an_inner_layer_path_is_not_a_detour(self) -> None:
+        inner = hop("h", [(5, 5), (10, 5)], layer=IN1)
+
+        assert find(board_of(inner, layers=FOUR_LAYERS)).detours == ()
+
+    def test_a_via_that_does_not_span_the_path_layer_is_not_one(self) -> None:
+        blind = straight()
+        blind.vias[0].padstack.drill.end_layer = IN1
+
+        assert find(board_of(blind, layers=FOUR_LAYERS)).detours == ()
+
+    def test_vias_joined_on_different_layers_are_not_one(self) -> None:
+        split = straight()
+        split.tracks[1].layer = IN1
+
+        assert find(board_of(split, layers=FOUR_LAYERS)).detours == ()
+
+    def test_a_branching_path_is_not_one(self) -> None:
+        bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])
+        branch = kipy_track("branch", "SIG", (7.5, 6), (7.5, 9), layer=B)
+
+        assert find(board_of(bent, tracks=[branch])).detours == ()
+
+    def test_a_via_at_a_joint_is_not_one(self) -> None:
+        bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])
+        joint = kipy_via("joint", "SIG", 7.5, 6)
+
+        assert find(board_of(bent, vias=[joint])).detours == ()
+
+    def test_a_path_short_of_the_via_centre_is_not_one(self) -> None:
+        short = hop("h", [(5.1, 5), (10, 5)])
+        short.vias[0].position = kipy_via("x", "SIG", 5, 5).position
+        short.tracks[0].end = short.vias[0].position
+
+        assert find(board_of(short)).detours == ()
+
+    def test_a_via_with_two_tracks_on_the_other_layer_is_not_one(self) -> None:
+        tee = kipy_track("tee", "SIG", (5, 5), (5, 0))
+
+        assert find(board_of(straight(), tracks=[tee])).detours == ()
+
+    def test_a_path_looping_back_to_its_via_is_not_one(self) -> None:
+        loop = hop("h", [(5, 5), (7, 7), (9, 5), (5, 5)])
+
+        assert find(board_of(loop)).detours == ()
+
+    def test_one_track_joining_both_vias_on_the_other_layer_is_not_one(self) -> None:
+        both = Hop(
+            [
+                kipy_track("h.a", "SIG", (5, 5), (10, 5), layer=F),
+                kipy_track("h.p0", "SIG", (5, 5), (10, 5), layer=B),
+            ],
+            straight().vias,
+        )
+
+        assert find(board_of(both)).detours == ()
+
+    def test_two_hops_in_a_row_are_all_overlapping(self) -> None:
+        found = find(two_hops())
+
+        assert found.detours == ()
+        assert [(pair(d), d.layer) for d in found.overlapping] == [
+            (("v0", "v1"), "B.Cu"),
+            (("v1", "v2"), "F.Cu"),
+            (("v2", "v3"), "B.Cu"),
+        ]
+
+    def test_a_selection_run_starts_only_from_selected_vias(self) -> None:
+        fake = board_of(straight())
+
+        assert find(fake, {"h.p0"}).detours == ()
+        assert [pair(d) for d in find(fake, {"h.v2"}).detours] == [HOP]
+
+    def test_the_read_covers_both_layers_the_vias_and_the_path(self) -> None:
+        found = find(board_of(straight()))
+
+        assert sorted(found.layers) == ["B.Cu", "F.Cu"]
+        assert [v.id for v in found.vias] == ["h.v1", "h.v2"]
+        assert found.moved_tracks == {"h.p0": "F.Cu"}
+
+
+class TestJudge:
+    def test_a_clear_detour_moves(self) -> None:
+        assert outcome(judge(board_of(straight()))) == ([HOP], [])
+
+    def test_a_long_path_of_mixed_widths_moves(self) -> None:
+        points = [(5.0 + 1.6 * k, 5.0 + (k % 2) * 0.4) for k in range(11)]
+        long = hop("h", points, widths=(0.25, 0.4, 0.3))
+
+        assert outcome(judge(board_of(long))) == ([HOP], [])
+
+    def test_a_board_without_detours_gives_nothing(self) -> None:
+        plain = kipy_track("t", "SIG", (0, 5), (10, 5))
+
+        assert outcome(judge(board_of(tracks=[plain], vias=straight().vias))) == NOTHING
+
+    def test_the_short_case_with_overlapping_rings_moves(self) -> None:
+        """Each via is the other's contact, and v1's A track reaches v2's
+        ring."""
+        short = hop("h", [(5, 5), (5.52, 5)], widths=(0.52,), join_width=0.52)
+
+        assert outcome(judge(board_of(short))) == ([HOP], [])
+
+    def test_short_first_segments_touching_the_ring_still_move(self) -> None:
+        short = hop("h", [(5, 5), (5.1, 5), (10, 5)])
+        short.tracks[0].start = kipy_via("x", "SIG", 4.9, 5).position
+        extension = kipy_track("h.a0", "SIG", (0, 5), (4.9, 5))
+
+        assert outcome(judge(board_of(short, tracks=[extension]))) == ([HOP], [])
+
+    def test_a_path_holding_an_arc_is_left(self) -> None:
+        arced = straight()
+        arced.tracks[2] = kipy_arc("h.p0", "SIG", (5, 5), (7.5, 6), (10, 5), layer=B)
+
+        assert outcome(judge(board_of(arced))) == left_for(Reason.ARC)
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            kipy_track("tee", "SIG", (7.5, 8), (7.5, 5), layer=B),
+            kipy_pad("pad", "SIG", 7.5, 5.2, layers=(B,)),
+            kipy_segment((7.5, 4), (7.5, 6), layer=B, width=0.2, net="SIG"),
+            kipy_via("via", "SIG", 7.5, 5.3),
+        ],
+        ids=["track ending inside it", "pad", "copper shape", "via"],
+    )
+    def test_copper_of_its_net_touching_the_path_makes_it_none(
+        self, other: kbt.Track | kbt.Pad | kbt.BoardSegment | kbt.Via
+    ) -> None:
+        h = straight()
+        match other:
+            case kbt.Track():
+                fake = board_of(h, tracks=[other])
+            case kbt.Pad():
+                fake = board_of(h, pads=[other])
+            case kbt.BoardSegment():
+                fake = board_of(h, shapes=[other])
+            case kbt.Via():
+                fake = board_of(h, vias=[other])
+
+        assert outcome(judge(fake)) == NOTHING
+
+    def test_a_pad_on_a_joint_makes_it_none(self) -> None:
+        bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])
+        pad = kipy_pad("pad", "SIG", 7.5, 6, layers=(B,))
+
+        assert outcome(judge(board_of(bent, pads=[pad]))) == NOTHING
+
+    def test_copper_of_another_net_touching_the_path_does_not_count(self) -> None:
+        pad = kipy_pad("pad", "PWR", 7.5, 5.2, layers=(B,))
+
+        assert outcome(judge(board_of(straight(), pads=[pad]))) == ([HOP], [])
+
+    def test_a_track_touching_a_ring_off_its_centre_makes_it_none(self) -> None:
+        near = kipy_track("near", "SIG", (5, 8), (5, 5.4))
+
+        assert outcome(judge(board_of(straight(), tracks=[near]))) == NOTHING
+
+    def test_a_pad_at_a_via_makes_it_none(self) -> None:
+        pad = kipy_pad("pad", "SIG", 10, 5, layers=(F,), pad_type=PadType.PT_SMD)
+
+        assert outcome(judge(board_of(straight(), pads=[pad]))) == NOTHING
+
+    def test_a_zone_of_its_net_reaching_a_via_leaves_it(self) -> None:
+        zone = kipy_copper_zone("z", "SIG", kipy_rect(9.8, 5.2, 12, 8), [F])
+
+        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
+            Reason.ZONE
+        )
+
+    def test_a_zone_of_its_net_meeting_the_path_leaves_it(self) -> None:
+        zone = kipy_copper_zone("z", "SIG", kipy_rect(7, 5, 8, 8), [B])
+
+        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
+            Reason.ZONE
+        )
+
+    def test_another_nets_zone_where_the_path_lands_leaves_it(self) -> None:
+        zone = kipy_copper_zone("z", "PWR", kipy_rect(7, 5, 8, 8), [F])
+
+        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
+            Reason.ZONE_ON_A
+        )
+
+    @pytest.mark.parametrize("item", ["h.v1", "h.p0"])
+    def test_a_locked_via_or_path_track_leaves_it(self, item: str) -> None:
+        h = straight()
+        for i in [*h.vias, *h.tracks]:
+            if i.id.value == item:
+                i.locked = True
+
+        assert outcome(judge(board_of(h))) == left_for(Reason.LOCKED)
+
+    @pytest.mark.parametrize("item", ["h.v2", "h.p0"])
+    def test_a_grouped_via_or_path_track_leaves_it(self, item: str) -> None:
+        h = straight()
+        # As read_board reads a grouped via.
+        h.vias[1].locked = item == "h.v2"
+
+        assert outcome(judge(board_of(h), grouped={item})) == left_for(Reason.GROUPED)
+
+    def test_a_path_track_held_as_read_board_holds_it_leaves_it(self) -> None:
+        fake = board_of(straight())
+        found = find(fake)
+        held = replace(
+            found,
+            detours=tuple(
+                replace(d, path=tuple(replace(p, held=True) for p in d.path))
+                for d in found.detours
+            ),
+        )
+
+        assert outcome(judge_found(fake, held)) == left_for(Reason.GROUPED)
+
+    def test_a_diff_pair_net_leaves_it(self) -> None:
+        other = kipy_track("n", "X_N", (0, 20), (5, 20))
+
+        judged = judge(board_of(straight(net="X_P"), tracks=[other]))
+
+        assert outcome(judged) == left_for(Reason.DIFF_PAIR)
+
+    @pytest.mark.parametrize(
+        "selected",
+        [{"h.v1", "h.p0", "h.p1"}, {"h.v1", "h.v2", "h.p0"}],
+        ids=["one via", "part of the path"],
+    )
+    def test_a_partly_selected_detour_is_left(self, selected: set[str]) -> None:
+        bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])
+
+        judged = judge(board_of(bent), selected)
+
+        assert outcome(judged) == left_for(Reason.PARTLY_SELECTED)
+
+    def test_a_whole_selection_moves(self) -> None:
+        selected = {"h.v1", "h.v2", "h.p0"}
+
+        assert outcome(judge(board_of(straight()), selected)) == ([HOP], [])
+
+    def test_a_whole_board_run_finds_every_detour_by_via_id(self) -> None:
+        fake = board_of(straight("k", 20), straight("h", 5, "PWR"))
+
+        assert moved(judge(fake)) == [HOP, ("k.v1", "k.v2")]
+
+    def test_two_hops_in_a_row_are_left_overlapping(self) -> None:
+        judged = judge(two_hops())
+
+        assert moved(judged) == []
+        assert {reason for _, reason in judged.left} == {Reason.OVERLAPPING}
+        assert len(judged.left) == 3

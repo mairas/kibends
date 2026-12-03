@@ -1,0 +1,398 @@
+"""Finding layer-change detours, and judging which of them may move.
+
+A detour is a path of tracks on an outer layer B between two vias of its
+net, where each via spans B and another layer A and holds exactly two
+track ends on its centre, the path's on B and one on A, and each joint of
+the path is exactly two track ends of the net on B. Unhop moves the path
+to A as drawn and deletes both vias, so the path's ends meet the A tracks
+end to end at the former via centres.
+
+`find` works before the board read, on every track, arc and via in
+integer nanometres, so that ends match exactly; it does not go through
+`chain.split_chains`, which cuts at vias and splits at width changes. A
+via qualifies by its topology alone (`find`'s `hop_tracks`); the walk
+starts from qualifying vias only, from selected ones in a selection run,
+and goes along each of their tracks on an outer layer to a qualifying via
+whose other track is on the start's layer A and is not the start's A
+track. A detour found from both of its vias is kept once. Detours that
+share a via, or where one's path is another's A track, as two hops in a
+row give, are all left ("overlapping"): moving them would delete a via
+twice or leave a path end on the wrong layer.
+
+`judge` works on the board as read for the found detours' layers and vias
+(`Found.layers`, `Found.vias`, `Found.moved_tracks`). It first drops what
+is not a detour after all (`_is_detour`): a via that same-net copper other
+than the detour's own tracks and its partner via touches, or a path whose
+copper touches same-net copper on B other than its own tracks and the two
+vias, since moving it would drop that connection. Then it leaves, with a
+reason, what may not move (`_reason`): a partly selected detour, a path
+holding an arc, a grouped or locked item, a diff-pair net, a via a zone of
+its net reaches or a path such a zone meets on B ("zone"), and a path that
+would meet another net's zone on A ("zone on A").
+
+One pass: each detour is judged against the board as read, so a nested
+detour, or a path blocked by copper the same run removes, is found by a
+second run.
+"""
+
+import enum
+from collections import Counter, defaultdict
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from typing import NamedTuple
+
+import numpy as np
+import shapely
+from shapely.geometry import Point
+from shapely.geometry.base import BaseGeometry
+
+from kibends.chain import NM_PER_MM, NmPoint, Point2, Segment
+from kibends.energy import FloatArray
+from kibends.pairs import in_diff_pair
+from kibends.snapshot import (
+    OUTER_COPPER,
+    Arc,
+    BoardSnapshot,
+    Track,
+    Via,
+    touching_line,
+)
+
+Piece = Segment | Arc
+"""A track as read, straight or an arc, in integer nanometres."""
+
+HOP_TRACKS = 2
+"""Track ends a via of a detour holds on its centre: the path's and the A
+track's."""
+
+
+class Reason(enum.Enum):
+    """Why a detour is left as it is."""
+
+    LOCKED = "locked"
+    GROUPED = "grouped"
+    ZONE = "zone"
+    ZONE_ON_A = "zone on A"
+    DIFF_PAIR = "diff pair"
+    CLEARANCE = "clearance"
+    CONFLICT = "conflict"
+    OVERLAPPING = "overlapping"
+    ARC = "arc"
+    PARTLY_SELECTED = "partly selected"
+
+
+@dataclass(frozen=True)
+class Detour:
+    """A path on `layer` between two vias of `net`, which may move to
+    `to_layer`."""
+
+    net: str
+    vias: tuple[Via, Via]
+    """The smaller id first."""
+    path: tuple[Piece, ...]
+    """The tracks on `layer` from `vias[0]` to `vias[1]`, in order, each as
+    drawn."""
+    joins: tuple[Piece, Piece]
+    """The track on `to_layer` at each of `vias`, in their order."""
+    layer: str
+    """B, an outer layer."""
+    to_layer: str
+    """A."""
+
+    @cached_property
+    def path_ids(self) -> frozenset[str]:
+        return frozenset(p.id for p in self.path)
+
+    @cached_property
+    def track_ids(self) -> frozenset[str]:
+        """The path's and both A tracks'."""
+        return self.path_ids | {j.id for j in self.joins}
+
+    @property
+    def order(self) -> tuple[str, str]:
+        """Its vias' ids, by which results are ordered."""
+        return self.vias[0].id, self.vias[1].id
+
+
+class Left(NamedTuple):
+    detour: Detour
+    reason: Reason
+
+
+@dataclass(frozen=True)
+class Found:
+    """What `find` found, before the read."""
+
+    detours: tuple[Detour, ...]
+    """To judge, by `Detour.order`."""
+    overlapping: tuple[Detour, ...]
+    """Left, by `Detour.order`, once the read shows they are detours."""
+    selected: frozenset[str] | None
+    """The ids of the selected tracks, arcs and vias; None for the whole
+    board."""
+
+    @property
+    def vias(self) -> list[Via]:
+        """Every found detour's vias, for the read to give their contacts
+        and zones (`BoardSnapshot.read`'s `selected_vias`)."""
+        return [v for d in (*self.detours, *self.overlapping) for v in d.vias]
+
+    @property
+    def layers(self) -> list[str]:
+        """The layers the read covers: each found detour's B and A."""
+        every = (*self.detours, *self.overlapping)
+        return sorted({layer for d in every for layer in (d.layer, d.to_layer)})
+
+    @property
+    def moved_tracks(self) -> dict[str, str]:
+        """By id of each path track to judge, the layer it moves to, for
+        the read's `moved_zones`."""
+        return {p.id: d.to_layer for d in self.detours for p in d.path}
+
+
+class Judged(NamedTuple):
+    moved: tuple[Detour, ...]
+    """The detours that may move, by `Detour.order`."""
+    left: tuple[Left, ...]
+    """The detours left as they are, each with its reason, by
+    `Detour.order`."""
+
+
+def find(
+    tracks: Sequence[Segment],
+    arcs: Sequence[Arc],
+    vias: Sequence[Via],
+    selected: Collection[str] | None = None,
+) -> Found:
+    """The detours among the board's straight `tracks`, `arcs` and `vias`,
+    walked from the vias among the ids `selected`, or from every via for
+    None."""
+    ends: dict[tuple[str, NmPoint], list[Piece]] = defaultdict(list)
+    for p in (*tracks, *arcs):
+        ends[p.net, p.start].append(p)
+        ends[p.net, p.end].append(p)
+    vias_at: dict[tuple[str, NmPoint], list[Via]] = defaultdict(list)
+    for v in vias:
+        vias_at[v.net, _nm(v.position)].append(v)
+
+    def hop_tracks(via: Via) -> tuple[Piece, Piece] | None:
+        """`via`'s two tracks, if it qualifies: no other via of its net on
+        its centre, and exactly two track ends there, on two layers it
+        spans, one of them outer."""
+        centre = _nm(via.position)
+        on = ends[via.net, centre]
+        if len(vias_at[via.net, centre]) != 1 or len(on) != HOP_TRACKS:
+            return None
+        a, b = on
+        if a.layer == b.layer or not (via.reaches(a.layer) and via.reaches(b.layer)):
+            return None
+        if not {a.layer, b.layer} & OUTER_COPPER:
+            return None
+        return a, b
+
+    def walk(v1: Via, start: Piece, join: Piece) -> Detour | None:
+        """The detour from `v1` along `start`, on B, back to `join`'s layer
+        A: each joint exactly two track ends of the net on B, and no via."""
+        path = [start]
+        at = _far_end(start, _nm(v1.position))
+        while not vias_at[v1.net, at]:
+            onward = [p for p in ends[v1.net, at] if p.layer == start.layer]
+            onward.remove(path[-1])
+            if len(onward) != 1 or any(p is onward[0] for p in path):
+                return None
+            path.append(onward[0])
+            at = _far_end(onward[0], at)
+        here = vias_at[v1.net, at]
+        if len(here) != 1 or here[0] is v1:
+            return None
+        v2 = here[0]
+        pair = hop_tracks(v2)
+        if pair is None or not any(p is path[-1] for p in pair):
+            return None
+        other = pair[1] if pair[0] is path[-1] else pair[0]
+        if other.layer != join.layer or other.id == join.id:
+            return None
+        if v2.id < v1.id:
+            return Detour(
+                v1.net,
+                (v2, v1),
+                tuple(reversed(path)),
+                (other, join),
+                start.layer,
+                join.layer,
+            )
+        return Detour(
+            v1.net, (v1, v2), tuple(path), (join, other), start.layer, join.layer
+        )
+
+    chosen = None if selected is None else frozenset(selected)
+    found: dict[tuple[str, str, str], Detour] = {}
+    for via in vias:
+        if chosen is not None and via.id not in chosen:
+            continue
+        pair = hop_tracks(via)
+        if pair is None:
+            continue
+        for start, join in (pair, (pair[1], pair[0])):
+            if start.layer in OUTER_COPPER and (d := walk(via, start, join)):
+                found.setdefault((*d.order, d.layer), d)
+    detours = sorted(found.values(), key=lambda d: d.order)
+    over = _overlapping(detours)
+    return Found(
+        tuple(d for d in detours if d not in over),
+        tuple(d for d in detours if d in over),
+        chosen,
+    )
+
+
+def _nm(position: Point2) -> NmPoint:
+    """A via's centre in the integer nanometres it was read in."""
+    return round(position[0] * NM_PER_MM), round(position[1] * NM_PER_MM)
+
+
+def _far_end(piece: Piece, at: NmPoint) -> NmPoint:
+    """The end of `piece` that is not `at`."""
+    return piece.end if piece.start == at else piece.start
+
+
+def _overlapping(detours: Sequence[Detour]) -> list[Detour]:
+    """Those of `detours` that share a via with another, or whose path is
+    another's A track, or whose A track is another's path."""
+    by_via = Counter(v.id for d in detours for v in d.vias)
+    joins = {j.id for d in detours for j in d.joins}
+    paths = {i for d in detours for i in d.path_ids}
+    return [
+        d
+        for d in detours
+        if any(by_via[v.id] > 1 for v in d.vias)
+        or d.path_ids & joins
+        or any(j.id in paths for j in d.joins)
+    ]
+
+
+def judge(
+    found: Found,
+    snapshot: BoardSnapshot,
+    *,
+    nets: Collection[str],
+    grouped: Collection[str] = frozenset(),
+) -> Judged:
+    """Which of `found` may move, by `snapshot`, read for `found`'s layers,
+    vias and moved tracks. `nets` are the board's net names, which tell its
+    diff pairs, and `grouped` the ids of the members of its groups and
+    tuning patterns, at any depth (`snapshot.grouped_ids`). A detour that
+    is not one after all is in neither result."""
+    left = [
+        Left(d, Reason.OVERLAPPING)
+        for d in found.overlapping
+        if _is_detour(d, snapshot)
+    ]
+    candidates: list[Detour] = []
+    for d in found.detours:
+        if not _is_detour(d, snapshot):
+            continue
+        reason = _reason(d, snapshot, found.selected, nets, grouped)
+        if reason is None:
+            candidates.append(d)
+        else:
+            left.append(Left(d, reason))
+    return Judged(
+        tuple(candidates),
+        tuple(sorted(left, key=lambda k: k.detour.order)),
+    )
+
+
+def _is_detour(detour: Detour, snapshot: BoardSnapshot) -> bool:
+    """Whether nothing else of its net needs either via or touches the
+    path on B.
+
+    A via's contacts count every same-net track whose copper reaches its
+    ring, so every track of the detour and the partner via are exempt, and
+    so is a track on A whose copper meets that via's A track, which keeps
+    it connected once the via goes."""
+    on_a = {t.id: t for t in snapshot.tracks[detour.to_layer]}
+    for k, via in enumerate(detour.vias):
+        partner = detour.vias[1 - k].id
+        join = on_a[detour.joins[k].id]
+        for contact in snapshot.via_contacts[via.id]:
+            track = contact.track_id
+            if contact.via_id == partner or (track in detour.track_ids):
+                continue
+            if track not in on_a or not _meet(on_a[track], join):
+                return False
+    return not _path_touched(detour, snapshot)
+
+
+def _meet(a: Track, b: Track) -> bool:
+    """Whether the copper of `a` and `b` meets."""
+    gap = touching_line(a.centreline).distance(touching_line(b.centreline))
+    return gap <= (a.width + b.width) / 2
+
+
+def _path_touched(detour: Detour, snapshot: BoardSnapshot) -> bool:
+    """Whether same-net copper on B other than the path's own tracks and
+    the detour's vias touches a path track's copper: a track, a via, a pad
+    or a copper shape. Moving the path would drop that connection."""
+    layer = detour.layer
+    own = {v.id for v in detour.vias}
+    others: list[tuple[BaseGeometry, float]] = [
+        *(
+            (touching_line(t.centreline), t.width / 2)
+            for t in snapshot.tracks[layer]
+            if t.net == detour.net and t.id not in detour.path_ids
+        ),
+        *(
+            (Point(v.position), v.diameter / 2)
+            for v in snapshot.vias
+            if v.net == detour.net and v.reaches(layer) and v.id not in own
+        ),
+        *(
+            (p.shape, 0.0)
+            for p in snapshot.pads[layer]
+            if p.net == detour.net and p.shape is not None
+        ),
+        *((g.geometry, 0.0) for g in snapshot.graphics[layer] if g.net == detour.net),
+    ]
+    if not others:
+        return False
+    geometries = np.empty(len(others), dtype=object)
+    geometries[:] = [g for g, _ in others]
+    reach = np.array([r for _, r in others])
+    for t in snapshot.tracks[layer]:
+        if t.id not in detour.path_ids:
+            continue
+        line = touching_line(t.centreline)
+        gaps: FloatArray = shapely.distance(line, geometries)  # pyright: ignore[reportUnknownMemberType]
+        if bool((gaps <= reach + t.width / 2).any()):
+            return True
+    return False
+
+
+def _reason(
+    detour: Detour,
+    snapshot: BoardSnapshot,
+    selected: frozenset[str] | None,
+    nets: Collection[str],
+    grouped: Collection[str],
+) -> Reason | None:
+    """Why `detour` may not move, clearance aside, or None."""
+    vias = {v.id for v in detour.vias}
+    if selected is not None and not (vias | detour.path_ids) <= selected:
+        return Reason.PARTLY_SELECTED
+    if any(isinstance(p, Arc) for p in detour.path):
+        return Reason.ARC
+    if any(i in grouped for i in vias | detour.path_ids) or any(
+        p.held for p in detour.path
+    ):
+        return Reason.GROUPED
+    if any(v.locked for v in detour.vias) or any(p.locked for p in detour.path):
+        return Reason.LOCKED
+    if in_diff_pair(detour.net, nets):
+        return Reason.DIFF_PAIR
+    zones = [snapshot.moved_zones[p.id] for p in detour.path]
+    if any(snapshot.via_zones[v] for v in vias) or any(z.own for z in zones):
+        return Reason.ZONE
+    if any(z.other for z in zones):
+        return Reason.ZONE_ON_A
+    return None
