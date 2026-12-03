@@ -14,7 +14,9 @@ the search are handed to that read, so the board's tracks are fetched once.
 Each detour left is logged at debug with its reason, its net and its vias'
 positions in the run's frame; the report counts them. The moved ones go to
 `commit.commit_detours` in one commit, which a selection's run follows by
-selecting the moved tracks. `run_unhop` tells `on_stage` `Stage.READING`,
+selecting the moved tracks. The commit re-reads every item it deletes
+and both A tracks, but not copper added at the vias' centres between the
+read and the push, a window `smooth`'s commit leaves too. `run_unhop` tells `on_stage` `Stage.READING`,
 then `Stage.COMMITTING` when there is something to commit; a caller's
 `stop`, asked before the commit, ends the run with nothing committed.
 Positions in the report stay in the board frame; the `coords.UserFrame` it

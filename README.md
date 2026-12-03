@@ -166,12 +166,20 @@ kibends smooth --all       # the whole board, whatever is selected
 Ctrl-C stops a run and commits the best result so far.
 [Command line](https://github.com/mairas/kibends/blob/main/docs/cli.md) lists every option.
 
+`kibends unhop` removes layer-change detours: a track that drops to the
+other outer layer through a via and comes straight back through another
+moves back onto the layer it left, as drawn, and both vias go. It covers
+the selection, or the whole board when nothing is selected; smooth the
+changed nets afterwards. See
+[Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md).
+
 ## Documentation
 
 - [The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md)
 - [What gets smoothed](https://github.com/mairas/kibends/blob/main/docs/selection.md)
 - [Differential pairs](https://github.com/mairas/kibends/blob/main/docs/differential-pairs.md)
 - [Return vias](https://github.com/mairas/kibends/blob/main/docs/return-vias.md)
+- [Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md)
 - [Clearances](https://github.com/mairas/kibends/blob/main/docs/clearances.md)
 - [Command line](https://github.com/mairas/kibends/blob/main/docs/cli.md)
 - [Development](https://github.com/mairas/kibends/blob/main/docs/development.md)
