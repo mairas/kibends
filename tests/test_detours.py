@@ -363,12 +363,12 @@ class TestJudge:
             Reason.ZONE
         )
 
-    def test_another_nets_zone_where_the_path_lands_leaves_it(self) -> None:
+    def test_another_nets_zone_where_the_path_lands_does_not_leave_it(
+        self,
+    ) -> None:
         zone = kipy_copper_zone("z", "PWR", kipy_rect(7, 5, 8, 8), [F])
 
-        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
-            Reason.ZONE_ON_A
-        )
+        assert outcome(judge(board_of(straight(), zones=[zone]))) == ([HOP], [])
 
     @pytest.mark.parametrize("item", ["h.v1", "h.p0"])
     def test_a_locked_via_or_path_track_leaves_it(self, item: str) -> None:

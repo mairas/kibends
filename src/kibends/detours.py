@@ -28,10 +28,9 @@ copper touches same-net copper on B other than its own tracks and the two
 vias, since moving it would drop that connection. Then it leaves, with a
 reason, what may not move (`_reason`): a partly selected detour, a path
 holding an arc, a grouped or locked item, a diff-pair net, a via a zone of
-its net reaches or a path such a zone meets on B ("zone"), and a path that
-would meet another net's zone on A ("zone on A"). Last comes clearance on
-A (`_MovedTo`): a path whose copper there would come inside a clearance of
-the static field by more than the start check allows
+its net reaches or a path such a zone meets on B ("zone"). Last comes
+clearance on A (`_MovedTo`): a path whose copper there would come inside a
+clearance of the static field by more than the start check allows
 (`inside.START_TOLERANCE`) is left, and so are both of two moved paths of
 different nets on one layer that would come inside each other's clearance
 ("conflict"), so that the result does not depend on order.
@@ -90,7 +89,6 @@ class Reason(enum.Enum):
     LOCKED = "locked"
     GROUPED = "grouped"
     ZONE = "zone"
-    ZONE_ON_A = "zone on A"
     DIFF_PAIR = "diff pair"
     CLEARANCE = "clearance"
     CONFLICT = "conflict"
@@ -422,8 +420,6 @@ def _reason(
     zones = [snapshot.moved_zones[p.id] for p in detour.path]
     if any(snapshot.via_zones[v] for v in vias) or any(z.own for z in zones):
         return Reason.ZONE
-    if any(z.other for z in zones):
-        return Reason.ZONE_ON_A
     return None
 
 
