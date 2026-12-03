@@ -287,8 +287,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         metavar="WEIGHT",
         help="Weight of the pull between ground vias and other vias, and between "
         "vias and plated through-hole pads, so that signal vias keep their "
-        "return vias near. While it is above 0, ground vias of one net also "
-        "repel each other and that net's pads, with --repulsion and --range. "
+        "return vias near. While it is above 0, vias of one net that is a ground "
+        "net or has a copper zone also repel each other and that net's pads, "
+        "with --repulsion and --range. "
         f"0 turns off both (default: {DEFAULT_ATTRACTION:g})",
     )
     smooth_parser.add_argument(
