@@ -1161,6 +1161,7 @@ mod tests {
         let (a, b) = (field.edges(), again.edges());
         assert_eq!(a.obstacles(), b.obstacles());
         assert_eq!(a.clearance_obstacles(), b.clearance_obstacles());
+        assert_eq!(a.clearance_obstacles(), a.unfiltered_clearance_obstacles());
         let mut random = Random(195);
         let points: Vec<V2> = (0..POINTS).map(|_| random.point(SIDE)).collect();
         let ends: Vec<V2> = (0..POINTS).map(|_| random.point(SIDE)).collect();
@@ -1293,9 +1294,16 @@ mod tests {
     }
 
     /// Three busy layers, the through via "moving" moving, and a blind
-    /// via standing on the inner and bottom layers only.
+    /// via standing on the inner and bottom layers only. On the top layer
+    /// a track of each other via's net touches its ring: one ending on the
+    /// through via's centre, one passing beside the blind via, which is
+    /// not on the top layer but counts there.
     fn stack() -> (BoardItems, Via) {
-        let top = busy("F.Cu", 0);
+        let mut top = busy("F.Cu", 0);
+        top.tracks.extend([
+            track("SIG", (3.0, 7.0), (1.5, 7.0), 0.25),
+            track("HV", (6.0, 8.4), (8.0, 8.4), 0.25),
+        ]);
         let mut inner = busy("In1.Cu", 1);
         let mut bottom = busy("B.Cu", 2);
         let blind = Via {
@@ -1351,6 +1359,124 @@ mod tests {
             .unwrap();
         // Last met on the bottom layer, its copper is the top layer's.
         assert_eq!((ring.layer, ring.copper), (2, Some(0)));
+    }
+
+    #[test]
+    fn a_ring_counted_on_the_first_layer_joins_the_copper_it_touches_there() {
+        let (board, me) = stack();
+        let fields = via_obstacles(&board, &me, &HashSet::new(), RULES, &[]).unwrap();
+        let picked = fields.field.picked().unwrap();
+        let joined = fields.field.edges().clearance_obstacles();
+        let of = |source: Source, layer: usize, index: usize| {
+            let k = picked
+                .iter()
+                .position(|p| p.source == source && p.layer == layer && p.index == index)
+                .unwrap();
+            joined[k]
+        };
+        let ring = |id: &str| {
+            let k = picked
+                .iter()
+                .position(|p| {
+                    p.source == Source::ViaRing && board.layer(p.layer).vias[p.index].id == id
+                })
+                .unwrap();
+            joined[k]
+        };
+        // The top layer's two added tracks follow its six busy ones.
+        assert_eq!(ring("signal"), of(Source::Track, 0, 6));
+        assert_eq!(ring("blind"), of(Source::Track, 0, 7));
+        assert_ne!(ring("signal"), ring("blind"));
+        answers_as_owned(&board, &fields.field);
+    }
+
+    /// Three layers of random copper of three nets, net-less among them:
+    /// through and blind vias, every other one moving, tracks of widths up
+    /// to 2 mm, some starting on a via of their net, and pads.
+    fn random_board(random: &mut Random) -> BoardItems {
+        const NETS: [&str; 3] = ["", "A", "B"];
+        const WIDTHS: [f64; 4] = [0.2, 0.25, 0.5, 2.0];
+        let mut layers: Vec<Layer> = ["F.Cu", "In1.Cu", "B.Cu"]
+            .into_iter()
+            .zip(0..)
+            .map(|(name, ordinal)| layer(name, ordinal))
+            .collect();
+        let mut moving = Vec::new();
+        for k in 0..8 {
+            let p = random.point(SIDE);
+            let blind = k % 3 == 2;
+            let v = Via {
+                span: Span {
+                    low: i32::from(blind),
+                    high: 2,
+                },
+                ..via(&format!("v{k}"), NETS[random.below(NETS.len())], (p.x, p.y))
+            };
+            if k % 2 == 0 {
+                moving.push(v.id.clone());
+            }
+            for l in &mut layers[usize::from(blind)..] {
+                l.vias.push(v.clone());
+            }
+        }
+        for l in &mut layers {
+            for _ in 0..12 {
+                let starts = &l.vias;
+                let (net, from) = if random.unit() < 0.3 && !starts.is_empty() {
+                    let v = &starts[random.below(starts.len())];
+                    (v.net.clone(), v.position)
+                } else {
+                    (
+                        NETS[random.below(NETS.len())].to_owned(),
+                        random.point(SIDE),
+                    )
+                };
+                let to = random.point(SIDE);
+                let width = WIDTHS[random.below(WIDTHS.len())];
+                l.tracks
+                    .push(track(&net, (from.x, from.y), (to.x, to.y), width));
+            }
+            for _ in 0..10 {
+                let at = random.point(SIDE);
+                let net = NETS[random.below(NETS.len())];
+                l.pads.push(Pad {
+                    shape: Some(square(at.x, at.y, random.uniform(0.3, 1.0))),
+                    ..pad(net, (at.x, at.y), random.unit() < 0.5)
+                });
+            }
+        }
+        let ids: Vec<&str> = moving.iter().map(String::as_str).collect();
+        board(layers, &ids)
+    }
+
+    #[test]
+    fn every_via_field_joins_copper_as_measuring_every_pair_does() {
+        let mut joins = 0;
+        for seed in 1..=4 {
+            let mut random = Random(seed);
+            let board = random_board(&mut random);
+            let movers: Vec<Via> = (0..board.layers().len())
+                .flat_map(|l| board.layer(l).vias.iter())
+                .filter(|v| board.is_moving(v))
+                .cloned()
+                .collect();
+            for me in &movers {
+                let fields = via_obstacles(&board, me, &HashSet::new(), RULES, &[]).unwrap();
+                let stops = own_net_stops(&board, me, HOLES, true).unwrap();
+                for field in [Some(fields.field), stops.items].into_iter().flatten() {
+                    let edges = field.edges();
+                    let joined = edges.clearance_obstacles();
+                    assert_eq!(joined, edges.unfiltered_clearance_obstacles());
+                    joins += edges
+                        .obstacles()
+                        .iter()
+                        .zip(joined)
+                        .filter(|(o, j)| o != j)
+                        .count();
+                }
+            }
+        }
+        assert!(joins > 0);
     }
 
     #[test]
