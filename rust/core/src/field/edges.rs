@@ -457,9 +457,17 @@ impl StaticEdges {
             .collect()
     }
 
-    /// Whether items `a` and `b`, a below b, lie within `reach`.
+    /// Whether items `a` and `b`, a below b, lie within `reach`, measured.
+    #[cfg(test)]
     fn touch(&self, a: usize, b: usize, reach: f64) -> bool {
         self.shape(a).shape_distance(self.shape(b)) <= reach
+    }
+
+    /// `touch` as a's set remembers it, shared by every field of the set.
+    fn remembered_touch(&self, a: usize, b: usize, reach: f64) -> bool {
+        let (set, k) = self.at(a);
+        let (of, other) = self.at(b);
+        set.touch(k, of, other, reach)
     }
 
     /// Each pair of pieces is looked for from the wider, or of two as wide
@@ -468,7 +476,10 @@ impl StaticEdges {
     /// more than BOX_ROUND_OFF, is left apart unmeasured, since copper lies
     /// in its box grown by its extent. Among many close pads, such as a
     /// proto area, a wide piece elsewhere so widens no pad's search, and
-    /// what a wide piece's search finds is mostly such a pair.
+    /// what a wide piece's search finds is mostly such a pair. The pairs
+    /// left are measured once per set they are asked of
+    /// (`ItemSet::touch`), not once per field: the fields of a run's
+    /// moving vias each span the board and ask the same pairs.
     fn joined_copper(&self) -> Vec<u32> {
         let pieces = self.pieces();
         let bounds = |item: usize| {
@@ -492,7 +503,9 @@ impl StaticEdges {
                 }
                 let reach = p.reach(q);
                 let apart = (u0 - x1).max(x0 - u1).max(v0 - y1).max(y0 - v1);
-                if apart <= reach + BOX_ROUND_OFF && self.touch(a.min(b), a.max(b), reach) {
+                if apart <= reach + BOX_ROUND_OFF
+                    && self.remembered_touch(a.min(b), a.max(b), reach)
+                {
                     sets.join(self.obstacles[a] as usize, self.obstacles[b] as usize);
                 }
             }

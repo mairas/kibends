@@ -1390,6 +1390,44 @@ mod tests {
         answers_as_owned(&board, &fields.field);
     }
 
+    /// The pairs the board's sets remember.
+    fn touches_known(board: &BoardItems) -> usize {
+        board.sets.iter().map(|s| s.touches_known()).sum()
+    }
+
+    #[test]
+    fn via_fields_of_different_nets_join_as_measured_sharing_touches() {
+        let (board, me) = stack();
+        let signal = board.layer(0).vias[2].clone();
+        assert_ne!(signal.net, me.net);
+        let field = |via: &Via| {
+            via_obstacles(&board, via, &HashSet::new(), RULES, &[])
+                .unwrap()
+                .field
+        };
+        let first = field(&me);
+        let joined = first.edges().clearance_obstacles().to_vec();
+        let known = touches_known(&board);
+        assert!(known > 0);
+        let second = field(&signal);
+        let edges = second.edges();
+        assert_eq!(
+            edges.clearance_obstacles(),
+            edges.unfiltered_clearance_obstacles()
+        );
+        // Built again, its join empty, the first field finds every pair it
+        // asks remembered.
+        let known = touches_known(&board);
+        let again = field(&me);
+        let edges = again.edges();
+        assert_eq!(edges.clearance_obstacles(), joined);
+        assert_eq!(
+            edges.clearance_obstacles(),
+            edges.unfiltered_clearance_obstacles()
+        );
+        assert_eq!(touches_known(&board), known);
+    }
+
     /// Three layers of random copper of three nets, net-less among them:
     /// through and blind vias, every other one moving, tracks of widths up
     /// to 2 mm, some starting on a via of their net, and pads.
@@ -1449,6 +1487,8 @@ mod tests {
         board(layers, &ids)
     }
 
+    /// The fields of one board share the pairs their sets remember, so
+    /// each field after the first joins mostly from them.
     #[test]
     fn every_via_field_joins_copper_as_measuring_every_pair_does() {
         let mut joins = 0;
