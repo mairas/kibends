@@ -518,7 +518,9 @@ class ReportArea(QWidget):
     def toggle_warnings(self) -> None:
         self.warnings_shown = not self.warnings_shown
         self._label_warnings()
-        self._show_detail("\n".join(self.warnings) if self.warnings_shown else "")
+        outcome = self.outcome
+        detail = outcome.detail if isinstance(outcome, Outcome) else ""
+        self._show_detail("\n".join(self.warnings) if self.warnings_shown else detail)
         self.updateGeometry()
 
     def _label_warnings(self) -> None:

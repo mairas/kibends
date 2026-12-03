@@ -790,6 +790,23 @@ class TestRunning:
         assert w.report.detail.isVisible()
         assert w.report.detail.toPlainText() == "No copper on net GND3"
 
+    def test_hiding_the_warnings_brings_the_detail_back(self, window: Make) -> None:
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+        unhop.during = lambda stage: (
+            logger.warning("No copper on net GND3") if stage is Stage.READING else None
+        )
+        w.unhop_button.click()
+        settle()
+        detail = w.report.detail.toPlainText()
+        assert detail.startswith("Nets changed: CLK, SIG")
+
+        w.report.toggle_warnings()
+        w.report.toggle_warnings()
+
+        assert w.report.detail.isVisible()
+        assert w.report.detail.toPlainText() == detail
+
     def test_a_failure_shows_its_detail_to_copy(self, window: Make) -> None:
         w = window(Scripted(outcome=RuntimeError("boom")))
 
