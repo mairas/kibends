@@ -8182,7 +8182,10 @@ class TestRunLog:
         message = exit_message(log)
 
         (path,) = run_files(run_logs)
-        assert path.read_text().endswith(f"{message.removeprefix('ERROR ')}")
+        text = path.read_text()
+        assert "Traceback (most recent call last)" in text
+        assert text.rstrip().endswith("ConnectionError: Failed to connect")
+        assert message.startswith("ERROR ")
         assert capsys.readouterr().err == f"{RUN_LOG_MESSAGE.format(path=path)}\n"
 
     @pytest.mark.parametrize(
@@ -8233,12 +8236,36 @@ class TestRunLog:
     ) -> None:
         connect.failing(RuntimeError("odd board"))
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(SystemExit) as raised:
             run_unhop()
 
+        assert raised.value.code == 1
         (path,) = run_files(run_logs)
         assert path.read_text().rstrip().endswith("RuntimeError: odd board")
-        assert capsys.readouterr().err == f"{RUN_LOG_MESSAGE.format(path=path)}\n"
+        traceback, named = capsys.readouterr().err.rstrip("\n").rsplit("\n", 1)
+        assert traceback.startswith("Traceback (most recent call last)")
+        assert traceback.endswith("RuntimeError: odd board")
+        assert named == RUN_LOG_MESSAGE.format(path=path)
+
+    def test_an_interrupt_while_opening_the_log_commits_nothing(
+        self,
+        connect: Connector,
+        monkeypatch: pytest.MonkeyPatch,
+        run_logs: Path,
+        log: list[str],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        board = connect.to(l_board())
+
+        def interrupted(_directory: Path) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(run_log, "_prune", interrupted)
+
+        assert exit_message(log) == "ERROR Interrupted: nothing committed\n"
+        assert "push_commit" not in board.calls
+        assert not run_logs.exists() or not run_files(run_logs)
+        assert capsys.readouterr().err == ""
 
     def test_a_log_that_cannot_be_written_warns_and_the_run_goes_on(
         self,
