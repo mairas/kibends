@@ -231,3 +231,7 @@ A run of either operation is one undo step in KiCad. A failure says what
 failed and what to do, with any long detail in a box with a Copy button;
 the operation's button tries again. "KiCad is busy" means a tool or
 dialog is open in the PCB editor: close it and run again.
+
+Each run logs what it did to a file of its own, and the detail of a
+failure shown with the error icon ends with the file's path; [Run logs](cli.md#run-logs) says where
+the files are and how many are kept.
