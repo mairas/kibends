@@ -3,9 +3,10 @@ from the run's start, in mm, against the outer iteration, as the
 controller's `Graph` gives it.
 
 The x axis starts at iteration 0, the start, and reaches at least 10; the
-y axis always holds 0, the start, and spans at least `floor` below it, so
+y axis always holds 0, the start, and spans at least `FLOOR` below it, so
 that a run that hardly moves the tracks shows as a nearly flat line rather
-than noise filling the plot. Both take steps of 1, 2 or 5 times a power of ten
+than noise filling the plot; beyond that it fits the change, however long
+the tracks are. Both take steps of 1, 2 or 5 times a power of ten
 (`nice_step`): at most 5 intervals across, 4 up. The y range only grows
 during a run, so the line never jumps back as it rescales. A dashed line
 marks where each finer spacing level starts, its spacing above it; the line
@@ -51,8 +52,6 @@ X_INTERVALS = 5
 Y_INTERVALS = 4
 FLOOR = 0.1
 """The least the y axis spans below 0, mm."""
-FLOOR_SHARE = 0.01
-"""...or this share of the starting length, if more."""
 REPAINT_MS = 50
 SECONDARY = 0.65
 """The share of the window's text colour in captions and labels."""
@@ -119,12 +118,6 @@ def x_axis(last: int) -> Axis:
     return Axis(0.0, math.ceil(reach / step) * step, step)
 
 
-def floor(start: float) -> float:
-    """How far below 0 the y axis reaches at least, for a run starting at
-    `start` mm."""
-    return max(FLOOR, FLOOR_SHARE * start)
-
-
 def y_axis(low: float, high: float) -> Axis:
     """An axis that holds `low` to `high` in at most `Y_INTERVALS` steps,
     each end rounded out to a step."""
@@ -182,7 +175,7 @@ class LengthGraph(QWidget):
             self.across = x_axis(0)
         else:
             changes = [change for _, change in points]
-            low = min(-floor(graph.start), *changes)
+            low = min(-FLOOR, *changes)
             high = max(0.0, *changes)
             ongoing = (
                 self.up is not None
