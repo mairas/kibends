@@ -50,9 +50,10 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     ItemStatusCode,
     SelectionResponse,
 )
+from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 from kipy.util.proto import pack_any
-from kipy.wrapper import Wrapper
+from kipy.wrapper import Item, Wrapper
 from loguru import logger
 
 from kibends.chain import (
@@ -302,7 +303,7 @@ def _unchanged_items(
     items = [
         item
         for chunk in batched(ids, CHUNK_SIZE, strict=False)
-        for item in board.get_items_by_id([KIID(value=i) for i in chunk])
+        for item in _found_items(board, chunk)
     ]
     tracks = {i.id.value: i for i in items if isinstance(i, (kbt.Track, kbt.ArcTrack))}
     found_vias = {i.id.value: i for i in items if isinstance(i, kbt.Via)}
@@ -445,6 +446,17 @@ def _between(a: NmPoint, q: NmPoint, b: NmPoint) -> bool:
         0 <= qx * dx + qy * dy <= length_sq
         and cross * cross <= STRAIGHT_TOLERANCE_NM**2 * length_sq
     )
+
+
+def _found_items(board: kipy.board.Board, ids: Sequence[str]) -> Sequence[Item]:
+    """The items of `ids` that KiCad still has; KiCad refuses a request in
+    which it finds none as a bad request, which here means all are gone."""
+    try:
+        return board.get_items_by_id([KIID(value=i) for i in ids])
+    except ApiError as e:
+        if e.code == ApiStatusCode.AS_BAD_REQUEST:
+            return []
+        raise
 
 
 def _nm(v: float) -> int:

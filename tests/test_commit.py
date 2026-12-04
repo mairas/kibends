@@ -861,6 +861,26 @@ class TestChunks:
         assert e.value.changed == ("d",)
         assert board.calls == []
 
+    def test_a_chunk_whose_items_are_all_gone_refuses_the_commit(self) -> None:
+        board, chains, selected = two_chains()
+        del board.tracks[2:4]
+
+        with pytest.raises(commit.BoardChangedError) as e:
+            run_commit_chains(board, chains, selected)
+
+        assert e.value.changed == ("c", "d")
+        assert board.calls == []
+
+    def test_a_busy_kicad_while_re_reading_is_kicads_error(self) -> None:
+        board, chains, selected = two_chains()
+        board.read_error = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+
+        with pytest.raises(ApiError) as e:
+            run_commit_chains(board, chains, selected)
+
+        assert e.value.code == ApiStatusCode.AS_BUSY
+        assert board.calls == []
+
     def test_a_refused_create_in_a_later_chunk_drops_the_commit(self) -> None:
         board, chains, selected = two_chains(refuse_create_nets=frozenset({"PWR"}))
 

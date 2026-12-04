@@ -28,6 +28,7 @@ import shapely
 from google.protobuf import any_pb2
 from google.protobuf.message import Message
 from kipy.common_types import Commit, Text, TextBox
+from kipy.errors import ApiError
 from kipy.geometry import ArcStartMidEnd, PolygonWithHoles, PolyLineNode, Vector2
 from kipy.project_types import NetClass
 from kipy.proto.board.board_commands_pb2 import BoardOriginType
@@ -47,6 +48,7 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     ItemStatusCode,
     SelectionResponse,
 )
+from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types import base_types_pb2, project_settings_pb2
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentSpecifier
 from kipy.util.proto import pack_any
@@ -985,6 +987,8 @@ class FakeBoard:
     sizes: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
     """The number of items in each request, by kind: `get_items_by_id`, and
     on a `CommitBoard` also `delete` and `create`."""
+    read_error: ApiError | None = None
+    """What `get_items_by_id` raises instead of answering, if set."""
 
     def get_origin(self, origin_type: BoardOriginType.ValueType) -> Vector2:
         self.reads["get_origin"] += 1
@@ -1019,11 +1023,20 @@ class FakeBoard:
         return response
 
     def get_items_by_id(self, ids: Sequence[KIID]) -> list[Wrapper]:
-        """As kipy reads the answer, failing on items it cannot read."""
+        """As kipy reads the answer, failing on items it cannot read; as
+        KiCad, refusing a request in which no id is found."""
         command = GetItemsById()
         command.header.document.CopyFrom(self.document)
         command.items.extend(ids)
-        return [kbt.unwrap(i) for i in self.answer_items_by_id(command).items]
+        if self.read_error is not None:
+            raise self.read_error
+        items = self.answer_items_by_id(command).items
+        if ids and not items:
+            raise ApiError(
+                "KiCad returned error: none of the requested IDs were found or valid",
+                code=ApiStatusCode.AS_BAD_REQUEST,
+            )
+        return [kbt.unwrap(i) for i in items]
 
     def get_as_string(self) -> str:
         self.reads["get_as_string"] += 1
