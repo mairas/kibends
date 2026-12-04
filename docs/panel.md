@@ -45,7 +45,7 @@ commit, after which it says the commit may have landed. Opening another
 board clears both status lines.
 
 Outside its fold, the Smooth card also holds the graph, then its progress
-line with the time, then Stop.
+line with the time, then Next level and Stop.
 
 ## Scope line
 
@@ -133,9 +133,10 @@ otherwise push the signals beside them aside.
 A card's button starts its operation. While either runs, both buttons and
 every field are disabled. Return presses the button that has the focus;
 in a field, or with no button focused, it does nothing. When
-a smooth starts, the focus moves to Stop, and Return never presses Stop,
-so a held Return cannot stop the run it started; when the run ends, the
-focus goes back to the button of the operation that ran.
+a smooth starts, the focus moves to Stop, and Return never presses Stop
+or Next level, so a held Return cannot change the run it started; when
+the run ends, the focus goes back to the button of the operation that
+ran.
 
 Smooth's progress line names the stage: reading, building obstacles,
 optimizing (with the spacing level and the iteration), simplifying and
@@ -153,6 +154,15 @@ it differs slightly from the figure in the report.
 Stop, or Esc, ends optimizing and commits the best result so far. A stop
 before optimizing commits nothing. Once the run simplifies the result,
 it can no longer stop.
+
+Next level ends the coarse spacing level the run optimizes at and goes
+on at the next, finer one from the best result so far, as the time limit
+does when it runs out at a coarse level; the time limit then counts
+again. Use it when the graph has flattened at a coarse level: stopping
+there would commit a result laid out at the last spacing but never
+refined at it. It is enabled only while optimizing before the last
+level, and after a press it reads "Moving on…" and stays disabled until
+the run reaches the next level. At the last level, Stop ends the run.
 
 An unhop cannot be stopped: it takes a few seconds even on a large
 board, nearly all of it reading the board from KiCad. Stop stays
