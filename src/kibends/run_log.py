@@ -3,9 +3,11 @@
 `run_log` opens one file per run, a smooth or an unhop from the CLI or the
 panel, in `log_directory` (the platform's user log directory), named by
 the run's start time and operation (`2026-12-04T10-15-03-smooth.log`; a
-second run in the same second gets `_2` after the time). Names sort in
-start order, and before opening one it deletes the oldest run files so
-that `KEPT_LOGS` remain with the new one; no other file there is touched.
+second run in the same second gets `_2` after the time). Before opening
+one it deletes the oldest run files, by modification time, since a clock
+set back gives a newer run an earlier name, so that `KEPT_LOGS` remain
+with the new one; no other file there is touched, and one that cannot be
+deleted stays.
 The file gets every record logged during the run at DEBUG, of one thread
 when given one, and, for an exception leaving the run other than
 `SystemExit`, its traceback. Past `MAX_LOG_BYTES` it stops writing and
@@ -84,10 +86,18 @@ class _CappedFile:
 
 
 def _prune(directory: Path) -> None:
-    """Delete the oldest run files so that `KEPT_LOGS - 1` remain."""
-    runs = sorted(p for p in directory.iterdir() if RUN_FILE.fullmatch(p.name))
-    for old in runs[: max(0, len(runs) - (KEPT_LOGS - 1))]:
-        old.unlink(missing_ok=True)
+    """Delete the oldest run files, by modification time and then name, so
+    that `KEPT_LOGS - 1` remain; one that cannot be deleted is left."""
+    runs = sorted(
+        (p.stat().st_mtime_ns, p.name, p)
+        for p in directory.iterdir()
+        if RUN_FILE.fullmatch(p.name)
+    )
+    for *_, old in runs[: max(0, len(runs) - (KEPT_LOGS - 1))]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as e:
+            logger.debug(f"Cannot delete the old run log {old}: {e}")
 
 
 def _open(directory: Path, operation: str, started: datetime) -> tuple[Path, TextIO]:

@@ -13,6 +13,8 @@ from kibends.run_log import CUT_NOTICE, KEPT_LOGS, RUN_FILE, run_log
 
 OLD_RUNS = tuple(f"2026-01-01T00-00-{s:02d}-smooth.log" for s in range(KEPT_LOGS))
 """Earlier runs' files, oldest first."""
+OLD_RUN_TIME = datetime(2026, 1, 1).timestamp()
+"""When the newest of the earlier runs was last written."""
 
 
 def files(directory: Path) -> list[str]:
@@ -53,6 +55,42 @@ class TestRunLog:
             pass
         assert path is not None
         assert files(run_logs) == sorted((*OLD_RUNS[1:], *others, path.name))
+
+    def test_keeps_the_newest_runs_by_time_whatever_their_names(
+        self, run_logs: Path
+    ) -> None:
+        run_logs.mkdir()
+        # A run after the clock went back, named before the older runs.
+        newest = "2025-12-31T23-59-59-smooth.log"
+        names = (*OLD_RUNS[1:], newest)
+        for age, name in enumerate(reversed(names)):
+            (run_logs / name).write_text("")
+            when = OLD_RUN_TIME - age
+            os.utime(run_logs / name, (when, when))
+        with run_log("smooth") as path:
+            pass
+        assert path is not None
+        assert files(run_logs) == sorted((*OLD_RUNS[2:], newest, path.name))
+
+    def test_an_old_file_that_cannot_be_deleted_leaves_the_new_one(
+        self, run_logs: Path, monkeypatch: pytest.MonkeyPatch, log: list[str]
+    ) -> None:
+        run_logs.mkdir()
+        for name in OLD_RUNS:
+            (run_logs / name).write_text("")
+        stuck = run_logs / OLD_RUNS[0]
+        unlink = Path.unlink
+
+        def refusing(self: Path, missing_ok: bool = False) -> None:
+            if self == stuck:
+                raise PermissionError(f"{self} is open")
+            unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", refusing)
+        with run_log("smooth") as path:
+            logger.info("the run")
+        assert path is not None and "the run" in path.read_text()
+        assert not [line for line in log if line.startswith("WARNING")]
 
     def test_cuts_the_file_at_its_cap_with_a_notice_last(self, run_logs: Path) -> None:
         cap = 200
