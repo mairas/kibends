@@ -33,6 +33,9 @@ Each net's clearance is its netclass's. Between the two nets of a diff
 pair whose netclass sets a diff-pair gap narrower than its clearance, the
 clearance is that gap instead (`pair_gaps`), as KiCad's DRC applies it.
 
+Copper of no net reads with the empty net name and counts as one net, as
+KiCad's DRC counts it, but copper text matches no net (`TEXT_NET`).
+
 The same read records the copper layers each net's zones cover
 (`zone_layers`, rule areas left out) and the nets with zones, vias or pads
 (`copper_nets`). From these `BoardSnapshot.ground_nets` resolves the
@@ -376,9 +379,17 @@ class Selection:
     """Read from the whole board rather than the selection (`read_board`)."""
 
 
+TEXT_NET = "<copper text>"
+"""The net copper text reads with. KiCad's DRC counts copper text as
+sharing no net, not even with copper of no net, so text gets a name that
+no copper's net equals and that pairs with no net (`pairs.complementary_net`).
+The netclass request leaves it out, so text keeps the Default clearance."""
+
+
 @dataclass(frozen=True, eq=False)
 class Graphic:
-    """Copper drawn as a shape or text; `net` is empty for no net."""
+    """Copper drawn as a shape or text. A shape's `net` is empty for no
+    net; text's is `TEXT_NET`."""
 
     description: str
     net: str
@@ -586,7 +597,7 @@ class BoardSnapshot:
             *(t.net.name for t in all_tracks),
             *(v.net for v in vias),
             *(g.net for gs in graphics.values() for g in gs),
-        } - {""}
+        } - {"", TEXT_NET}
         classes = _read_netclasses(board, sorted(nets))
         clearances = _clearances(classes, default_clearance)
         tracks = {
@@ -1210,7 +1221,7 @@ def _read_copper_text(
         ]
         geometry = unary_union([p for p in parts if p is not None])
         if not geometry.is_empty:
-            graphics.append(Graphic(f"copper text '{t.value}'", "", geometry))
+            graphics.append(Graphic(f"copper text '{t.value}'", TEXT_NET, geometry))
     return graphics
 
 

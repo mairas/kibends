@@ -54,7 +54,9 @@ from shapely.geometry.base import BaseGeometry
 from kibends import snapshot as snapshot_module
 from kibends.chain import NM_PER_MM, AnchoredCopper, SameNetTrack, Segment
 from kibends.coords import UserFrame
+from kibends.pairs import complementary_net
 from kibends.snapshot import (
+    TEXT_NET,
     Arc,
     BoardSnapshot,
     Disc,
@@ -810,11 +812,47 @@ class TestGraphicsAndText:
             "copper text 'TOP'",
             "copper text 'R1'",
         ]
-        assert all(g.net == "" for g in graphics)
+        assert all(g.net == TEXT_NET for g in graphics)
         assert graphics[0].geometry.area == pytest.approx(
             4 * TEXT_HALF_WIDTH * TEXT_HALF_HEIGHT
         )
         assert graphics[1].geometry.contains(Point(5, 5))
+
+    def test_text_matches_no_net_and_keeps_the_default_clearance(self) -> None:
+        fake = FakeBoard(
+            texts=[kipy_text("TOP", 10, 10)],
+            netclasses={"SIG": netclass("Wide", 0.5)},
+        )
+
+        snap = snapshot(fake)
+
+        (text,) = snap.graphics
+        assert text.net not in {"", "SIG"}
+        assert snap.clearance(text.net) == snap.default_clearance
+        assert complementary_net(TEXT_NET) is None
+
+    def test_netclass_request_asks_for_neither_text_nor_no_net(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeBoard(
+            texts=[kipy_text("TOP", 10, 10)],
+            tracks=[
+                kipy_track("loose", "", (0, 0), (1, 0)),
+                kipy_track("sig", "SIG", (0, 1), (1, 1)),
+            ],
+        )
+        asked: list[str] = []
+        answer = fake.get_netclass_for_nets
+
+        def recording(nets: Sequence[kbt.Net]) -> dict[str, NetClass]:
+            asked.extend(n.name for n in nets)
+            return answer(nets)
+
+        monkeypatch.setattr(fake, "get_netclass_for_nets", recording)
+
+        snapshot(fake)
+
+        assert asked == ["SIG"]
 
     def test_text_the_api_cannot_render_is_skipped_with_a_warning(
         self, log: list[str]

@@ -249,12 +249,25 @@ class TestObstacleSet:
             "hole of via v2": pytest.approx(0.2 + HOLE_CLEARANCE + HALF),
         }
 
-    def test_copper_text_of_a_footprint_is_an_obstacle(self) -> None:
+    @pytest.mark.parametrize("net", [NET, ""], ids=["of a net", "of no net"])
+    def test_copper_text_is_an_obstacle(self, net: str) -> None:
         fake = FakeBoard(texts=[kipy_text("LOGO", 10, 10)])
+        snap = layer_snapshot(fake, LAYER)
 
-        assert by_description(obstacles_of(fake)) == {
+        assert by_description(build_obstacles(snap, net, WIDTH)) == {
             "copper text 'LOGO'": pytest.approx(DEFAULT_CLEARANCE + HALF)
         }
+
+    def test_no_net_copper_is_no_obstacle_to_a_chain_of_no_net(self) -> None:
+        # KiCad's DRC treats all copper of no net as one net.
+        fake = FakeBoard(
+            pads=[kipy_pad("p", "", 3, 0)],
+            tracks=[kipy_track("t", "", (0, 2), (5, 2))],
+            shapes=[kipy_segment((0, 4), (5, 4), shape_id="s")],
+        )
+        snap = layer_snapshot(fake, LAYER)
+
+        assert by_description(build_obstacles(snap, "", WIDTH)) == {}
 
     def test_copper_shapes_of_other_nets_and_no_net_only(self) -> None:
         fake = FakeBoard(

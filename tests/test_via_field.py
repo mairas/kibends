@@ -11,6 +11,7 @@ import pytest
 from conftest import (
     NM_TOLERANCE,
     PAD_HALF_SIZE,
+    TEXT_HALF_WIDTH,
     FakeBoard,
     build_via_obstacles,
     contained,
@@ -18,6 +19,7 @@ from conftest import (
     kipy_pad,
     kipy_rect,
     kipy_segment,
+    kipy_text,
     kipy_track,
     kipy_via,
     kipy_zone,
@@ -230,6 +232,18 @@ class TestViaField:
         assert distance[0] == pytest.approx(pad_edge - RADIUS, abs=NM_TOLERANCE)
         to_pad = math.hypot(3 - (1 + PAD_HALF_SIZE), 3 - PAD_HALF_SIZE) - RADIUS
         assert distance[1] == pytest.approx(to_pad, abs=NM_TOLERANCE)
+
+    def test_copper_text_limits_a_via_of_no_net(self) -> None:
+        fake = FakeBoard(
+            texts=[kipy_text("LOGO", 5, 0)],
+            vias=[kipy_via(VIA_ID, "", 0, 0, diameter=DIAMETER, drill=DRILL)],
+        )
+
+        distance, _ = field_of(fake).signed_distance(points((2, 0)))
+
+        text_edge = 5 - TEXT_HALF_WIDTH
+        expected = text_edge - 2 - (DEFAULT_CLEARANCE + RADIUS)
+        assert distance[0] == pytest.approx(expected, abs=NM_TOLERANCE)
 
     def test_the_via_is_no_obstacle_to_itself(self) -> None:
         distance, _ = field_of(FakeBoard(vias=[moving_via()])).signed_distance(

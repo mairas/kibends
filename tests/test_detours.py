@@ -15,6 +15,7 @@ from conftest import (
     kipy_pad,
     kipy_rect,
     kipy_segment,
+    kipy_text,
     kipy_track,
     kipy_via,
 )
@@ -328,6 +329,13 @@ class TestJudge:
 
         assert outcome(judge(fake)) == NOTHING
 
+    def test_copper_text_touching_a_path_of_no_net_does_not_count(self) -> None:
+        # KiCad's DRC counts copper text as sharing no net.
+        fake = board_of(straight(net=""))
+        fake.texts = [kipy_text("LOGO", 7.5, 5.5, layer=B)]
+
+        assert outcome(judge(fake)) == ([HOP], [])
+
     def test_a_pad_on_a_joint_makes_it_none(self) -> None:
         bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])
         pad = kipy_pad("pad", "SIG", 7.5, 6, layers=(B,))
@@ -464,6 +472,12 @@ class TestClearance:
         judged = judge(board_of(straight(), tracks=[crossing]))
 
         assert outcome(judged) == left_for(Reason.CLEARANCE)
+
+    def test_copper_text_where_a_path_of_no_net_lands_leaves_it(self) -> None:
+        fake = board_of(straight(net=""))
+        fake.texts = [kipy_text("LOGO", 7.5, 5.5, layer=F)]
+
+        assert outcome(judge(fake)) == left_for(Reason.CLEARANCE)
 
     def test_its_own_nets_copper_where_the_path_lands_does_not_count(self) -> None:
         crossing = kipy_track("x", "SIG", (7.5, 3), (7.5, 4.8))
