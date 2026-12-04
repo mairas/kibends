@@ -69,7 +69,8 @@ It tells an `on_stage` callback each `Stage` as it begins, and an
 iteration 0, then after each outer iteration. A caller's `stop`
 ends the run before optimizing with nothing changed, or ends the
 optimizer with its best state, which goes on to the commit
-(`Termination.STOPPED`). Positions in reports stay in the board
+(`Termination.STOPPED`); a caller's `skip` ends the optimizer's coarse
+level and goes on at the next. Positions in reports stay in the board
 frame; the `coords.UserFrame` they carry is what messages print positions
 in.
 """
@@ -471,6 +472,7 @@ def run_smooth(
     on_optimized: Callable[[OptimizerReport], None] = lambda _report: None,
     *,
     stop: Callable[[], bool] | None = None,
+    skip: Callable[[], bool] | None = None,
     on_stage: Callable[[Stage], None] = lambda _stage: None,
     on_progress: Callable[[Progress], None] | None = None,
 ) -> RunReport:
@@ -492,7 +494,9 @@ def run_smooth(
     optimizer's setup included, ends the run there, `Termination.STOPPED`
     with nothing changed; while optimizing
     it ends the optimizer with its best state, which the run simplifies and
-    commits as any other. `on_progress` hears where the optimizer stands,
+    commits as any other. `skip` goes to the optimizer, where each true
+    answer ends the coarse level it runs at and goes on at the next
+    (`optimize.optimize_chains`). `on_progress` hears where the optimizer stands,
     first at its start as iteration 0, then after each outer iteration,
     its seconds counted from the optimize stage's start.
     """
@@ -526,7 +530,7 @@ def run_smooth(
     if stop is not None and stop():
         return _stopped(read)
     on_stage(Stage.OPTIMIZING)
-    optimized = _optimize(read, built, options, stop, on_progress)
+    optimized = _optimize(read, built, options, stop, skip, on_progress)
     if optimized is None:
         return _stopped(read)
     on_stage(Stage.SIMPLIFYING)
@@ -931,6 +935,7 @@ def _optimize(
     built: _Built,
     options: SmoothOptions,
     stop: Callable[[], bool] | None,
+    skip: Callable[[], bool] | None,
     on_progress: Callable[[Progress], None] | None,
 ) -> _Optimized | None:
     """Optimize the chains of `read` from what `_build` made of them; None
@@ -956,6 +961,7 @@ def _optimize(
             static_pads=built.pads,
             to_hold=_bent_too_tightly,
             stop=stop,
+            skip=skip,
             on_progress=on_progress,
             arc_chords=arc_chords(read.arcs),
         )

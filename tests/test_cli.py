@@ -1372,6 +1372,20 @@ class TestStop:
         assert not any("Nothing to do" in line for line in log)
         assert "begin_commit" not in board.calls
 
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_skip_ends_coarse_levels_and_the_run_commits_from_the_final_one(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(l_board())
+        options = cli.smooth_options(cli.parse_args(["smooth"]))
+
+        report = pipeline.run_smooth(options, skip=lambda: True)
+
+        assert report.termination is not Termination.STOPPED
+        assert report.committed
+        assert "push_commit" in board.calls
+        assert any(line.startswith("INFO Next level asked for") for line in log)
+
 
 class TestStages:
     @pytest.mark.usefixtures("coarse_optimizer")
