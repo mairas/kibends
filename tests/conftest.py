@@ -982,6 +982,9 @@ class FakeBoard:
     )
     """Which board this is, as KiCad names it in every request."""
     reads: Counter[str] = field(default_factory=Counter[str])
+    sizes: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
+    """The number of items in each request, by kind: `get_items_by_id`, and
+    on a `CommitBoard` also `delete` and `create`."""
 
     def get_origin(self, origin_type: BoardOriginType.ValueType) -> Vector2:
         self.reads["get_origin"] += 1
@@ -1003,6 +1006,7 @@ class FakeBoard:
     def answer_items_by_id(self, command: GetItemsById) -> GetItemsResponse:
         assert command.header.document == self.document
         self.reads["get_items_by_id"] += 1
+        self.sizes.setdefault("get_items_by_id", []).append(len(command.items))
         wanted = {i.value for i in command.items}
         items = [*self.tracks, *self.vias, *self.groups, *self.patterns]
         response = GetItemsResponse()
@@ -1205,6 +1209,7 @@ class CommitBoard(FakeBoard):
 
     def answer_create(self, command: CreateItems) -> CreateItemsResponse:
         self.calls.append("create")
+        self.sizes.setdefault("create", []).append(len(command.items))
         response = CreateItemsResponse()
         answered = command.items[:-1] if self.short_create else command.items
         for packed in answered:
@@ -1242,6 +1247,7 @@ class CommitBoard(FakeBoard):
 
     def answer_delete(self, command: DeleteItems) -> DeleteItemsResponse:
         self.calls.append("delete")
+        self.sizes.setdefault("delete", []).append(len(command.item_ids))
         response = DeleteItemsResponse()
         for kiid in command.item_ids:
             if kiid.value in self.unanswered_delete:
