@@ -62,12 +62,13 @@ from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType, ViaType
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.util.board_layer import iter_copper_layers
+from loguru import logger
 from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import linemerge, unary_union
 
 import kibends.optimize as optimize_module
-from kibends import _core, cli, commit, plot
+from kibends import _core, cli, commit, plot, run_log
 from kibends import run as pipeline
 from kibends import unhop as unhop_module
 from kibends.bursts import (
@@ -98,10 +99,12 @@ from kibends.pair_blocks import Hold, PairBlock
 from kibends.pairs import GAP_TOLERANCE, BendCheck, offset_pair
 from kibends.polylines import measure
 from kibends.results import PairResult, PolylineStats, RunResult, Termination
+from kibends.run_log import RUN_LOG_MESSAGE
 from kibends.snapshot import (
     KICAD_MAX_ERROR,
     BoardSnapshot,
     Disc,
+    SelectionError,
     Via,
 )
 from kibends.via_moves import MovingVias
@@ -8127,3 +8130,159 @@ class TestUnhop:
 
         assert "Interrupted" in message and "may have landed" in message
         assert "drop_commit" not in board.calls
+
+
+def run_files(directory: Path) -> list[Path]:
+    return sorted(directory.iterdir())
+
+
+class TestRunLog:
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_smooth_logs_at_debug_to_its_file_whatever_the_console(
+        self, connect: Connector, run_logs: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        connect.to(l_board())
+        console = logger.add(sys.stderr, level=cli.log_level(verbose=False))
+        try:
+            run("--dry-run")
+        finally:
+            logger.remove(console)
+
+        (path,) = run_files(run_logs)
+        assert path.name.endswith("-smooth.log")
+        text = path.read_text()
+        assert " | DEBUG    | kibends.optimize:_burst_done:" in text
+        assert "Dry run: nothing committed" in text
+        err = capsys.readouterr().err
+        assert "Dry run: nothing committed" in err
+        assert "DEBUG" not in err and str(path) not in err
+
+    def test_an_unhop_gets_a_file_of_its_own(
+        self, connect: Connector, run_logs: Path
+    ) -> None:
+        connect.to(unhop_board(unhopping()))
+
+        run_unhop()
+        run_unhop()
+
+        paths = run_files(run_logs)
+        assert len(paths) == 2
+        assert all(p.name.endswith("-unhop.log") for p in paths)
+        assert "moved 2 tracks from B.Cu to F.Cu" in paths[0].read_text()
+
+    def test_an_error_names_the_file(
+        self,
+        connect: Connector,
+        run_logs: Path,
+        log: list[str],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        connect.failing(KiCadConnectionError("Failed to connect"))
+
+        message = exit_message(log)
+
+        (path,) = run_files(run_logs)
+        text = path.read_text()
+        assert "Traceback (most recent call last)" in text
+        assert text.rstrip().endswith("ConnectionError: Failed to connect")
+        assert message.startswith("ERROR ")
+        assert capsys.readouterr().err == f"{RUN_LOG_MESSAGE.format(path=path)}\n"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ApiError("busy", code=ApiStatusCode.AS_BUSY),
+            SelectionError("selection has no tracks or vias"),
+        ],
+        ids=lambda e: type(e).__name__,
+    )
+    def test_guidance_names_no_file(
+        self,
+        error: Exception,
+        connect: Connector,
+        run_logs: Path,
+        log: list[str],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        connect.failing(error)
+
+        exit_message(log)
+
+        assert len(run_files(run_logs)) == 1
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.usefixtures("sigint_handler")
+    def test_an_interrupt_names_no_file(
+        self,
+        connect: Connector,
+        monkeypatch: pytest.MonkeyPatch,
+        run_logs: Path,
+        log: list[str],
+        capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        connect.to(unhop_board(unhopping()))
+        monkeypatch.setattr(unhop_module, "find", interrupting(2, unhop_module.find))
+
+        unhop_exit_message(log)
+
+        assert len(run_files(run_logs)) == 1
+        assert capfd.readouterr().err == ""
+
+    def test_an_unexpected_failure_names_the_file_after_its_traceback(
+        self,
+        connect: Connector,
+        run_logs: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        connect.failing(RuntimeError("odd board"))
+
+        with pytest.raises(SystemExit) as raised:
+            run_unhop()
+
+        assert raised.value.code == 1
+        (path,) = run_files(run_logs)
+        assert path.read_text().rstrip().endswith("RuntimeError: odd board")
+        traceback, named = capsys.readouterr().err.rstrip("\n").rsplit("\n", 1)
+        assert traceback.startswith("Traceback (most recent call last)")
+        assert traceback.endswith("RuntimeError: odd board")
+        assert named == RUN_LOG_MESSAGE.format(path=path)
+
+    def test_an_interrupt_while_opening_the_log_commits_nothing(
+        self,
+        connect: Connector,
+        monkeypatch: pytest.MonkeyPatch,
+        run_logs: Path,
+        log: list[str],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        board = connect.to(l_board())
+
+        def interrupted(_directory: Path) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(run_log, "_prune", interrupted)
+
+        assert exit_message(log) == "ERROR Interrupted: nothing committed\n"
+        assert "push_commit" not in board.calls
+        assert not run_logs.exists() or not run_files(run_logs)
+        assert capsys.readouterr().err == ""
+
+    def test_a_log_that_cannot_be_written_warns_and_the_run_goes_on(
+        self,
+        connect: Connector,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        log: list[str],
+    ) -> None:
+        connect.to(unhop_board(unhopping()))
+        blocker = tmp_path / "file"
+        blocker.write_text("")
+        monkeypatch.setattr(run_log, "log_directory", lambda: blocker / "logs")
+
+        run_unhop()
+
+        assert capsys.readouterr().out == "Removed 1 detour (2 vias) on 1 net\n"
+        about_the_log = [line for line in log if "run's log" in line]
+        assert len(about_the_log) == 1
+        assert about_the_log[0].startswith("WARNING Cannot write the run's log")

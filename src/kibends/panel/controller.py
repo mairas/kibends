@@ -34,8 +34,10 @@ through the injected `post`, which runs a callable on that thread; the
 work itself goes to `spawn`, which runs it on a new worker thread, a
 daemon one for a probe. A run worker calls `smooth` or `unhop`,
 `run.run_smooth` and `unhop.run_unhop` in the app, a smooth with the
-run's stop flag; it reports stages, progress, the outcome and the warnings the run
-logged on its thread. Between runs,
+run's stop flag; it reports stages, progress, the outcome and the warnings
+the run logged on its thread, and logs that thread's records at DEBUG to
+the run's file (`run_log`), which the detail of a failure shown with the
+error icon names; probes get no file. Between runs,
 `tick`, called several times a second, sends `probe` off about once a
 second, never two at once: a probe still out when the next is due skips
 it. The probe reads the board it does not know, on opening, on a board
@@ -73,6 +75,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import partial
+from pathlib import Path
 from time import monotonic
 from typing import Protocol, assert_never
 
@@ -120,6 +123,7 @@ from kibends.run import (
     Stage,
     run_smooth,
 )
+from kibends.run_log import RUN_LOG_MESSAGE, run_log
 from kibends.snapshot import GroundSource, SelectionError
 from kibends.unhop import UnhopReport, run_unhop
 
@@ -896,6 +900,7 @@ class Controller:
         worker thread, and report how it ended."""
         stop = self._stop
         post = self._post
+        operation = self._operation.value.lower()
 
         def work() -> None:
             thread = threading.get_ident()
@@ -906,10 +911,12 @@ class Controller:
                 filter=lambda record: record["thread"].id == thread,
                 format="{message}",
             )
+            log: Path | None = None
             try:
-                ending: RunReport | UnhopReport | BaseException = call(
-                    stop.is_set, lambda stage: post(partial(self._staged, stage))
-                )
+                with run_log(operation, thread=thread) as log:
+                    ending: RunReport | UnhopReport | BaseException = call(
+                        stop.is_set, lambda stage: post(partial(self._staged, stage))
+                    )
             except BaseException as e:  # as the probe's
                 ending = e
             finally:
@@ -919,7 +926,7 @@ class Controller:
                 return
             if not isinstance(ending, MAPPED_ERRORS):
                 logger.opt(exception=ending).error("The panel's run failed")
-            post(partial(self._failed, ending, tuple(warnings)))
+            post(partial(self._failed, ending, tuple(warnings), log))
 
         self._spawn(work, daemon=False)
 
@@ -1150,8 +1157,14 @@ class Controller:
         """`headline` as the latest result of the run's operation."""
         self._results[self._operation] = (headline, self._clock())
 
-    def _failed(self, error: BaseException, warnings: tuple[str, ...]) -> None:
+    def _failed(
+        self, error: BaseException, warnings: tuple[str, ...], log: Path | None
+    ) -> None:
         outcome = replace(failure(error, self._operation), warnings=warnings)
+        if log is not None and outcome.icon is Icon.CRITICAL:
+            named = RUN_LOG_MESSAGE.format(path=log)
+            detail = f"{outcome.detail}\n\n{named}" if outcome.detail else named
+            outcome = replace(outcome, detail=detail)
         if self._operation is Operation.SMOOTH:
             self._failed_optimizing = self._stage is Stage.OPTIMIZING
             if not self._lengths:

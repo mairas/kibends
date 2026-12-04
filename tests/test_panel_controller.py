@@ -1,6 +1,7 @@
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import cast
 
 import kipy.board_types as kbt
@@ -79,7 +80,7 @@ from kibends.panel.controller import (
     signed,
 )
 from kibends.panel.probe import BoardId, Probe
-from kibends.present import MAPPED_ERRORS, Field, PanelFields
+from kibends.present import MAPPED_ERRORS, Field, PanelFields, is_guidance
 from kibends.results import Termination
 from kibends.run import (
     NoBoardError,
@@ -92,6 +93,7 @@ from kibends.run import (
     SmoothOptions,
     Stage,
 )
+from kibends.run_log import RUN_LOG_MESSAGE
 from kibends.snapshot import SelectionError
 from kibends.unhop import RemovedDetour, UnhopReport
 
@@ -227,6 +229,13 @@ class Spawned:
     def finish(self) -> None:
         while self.waiting:
             self.waiting.pop(0)()
+
+
+def logged(detail: str, directory: Path) -> str:
+    """`detail` naming the latest run's log in `directory`, as a failure's
+    detail does."""
+    named = RUN_LOG_MESSAGE.format(path=max(directory.iterdir()))
+    return f"{detail}\n\n{named}" if detail else named
 
 
 def text(line: Line) -> str:
@@ -2135,7 +2144,13 @@ class TestErrors:
         ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else "",
     )
     def test_a_failure_says_what_failed_and_what_to_do(
-        self, error: Exception, icon: Icon, title: str, body: str, detail: str
+        self,
+        error: Exception,
+        icon: Icon,
+        title: str,
+        body: str,
+        detail: str,
+        run_logs: Path,
     ) -> None:
         c = opened(run=Scripted(outcome=error)).controller
         c.edit(EDITED)
@@ -2144,7 +2159,12 @@ class TestErrors:
 
         assert c.state is State.FAILED
         assert outcome(c) == Outcome(
-            icon, title, " — nothing committed", body, (), detail
+            icon,
+            title,
+            " — nothing committed",
+            body,
+            (),
+            logged(detail, run_logs) if icon is Icon.CRITICAL else detail,
         )
         assert c.fields == EDITED
         assert c.smooth_enabled and not c.stop_enabled
@@ -2163,6 +2183,14 @@ class TestErrors:
             "at (3.000, 4.000) mm: via v is 0.100 mm from track t, "
             "0.200 mm required"
         )
+
+    @pytest.mark.parametrize("error", PANEL_FAILURES, ids=lambda e: type(e).__name__)
+    def test_guidance_is_what_the_panel_shows_without_the_error_icon(
+        self, error: BaseException
+    ) -> None:
+        icon = failure(error, Operation.SMOOTH).icon
+
+        assert is_guidance(error) == (icon is not Icon.CRITICAL)
 
     def test_every_mapped_error_a_run_can_raise_is_sampled(self) -> None:
         sampled = {type(e) for e in PANEL_FAILURES}
@@ -2593,3 +2621,67 @@ class TestUnhopPipeline:
             body="Scope: whole board",
         )
         assert [w.startswith(NO_OUTLINE) for w in o.warnings] == [True]
+
+
+class TestRunLog:
+    def test_each_run_logs_its_threads_records_at_debug_to_a_file(
+        self, run_logs: Path
+    ) -> None:
+        p = opened()
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.READING:
+                logger.debug("our burst")
+                elsewhere = threading.Thread(target=lambda: logger.debug("theirs"))
+                elsewhere.start()
+                elsewhere.join()
+
+        p.scripted.during = during
+        p.unhopping.during = during
+        p.controller.smooth()
+        p.controller.unhop()
+
+        smoothed, unhopped = sorted(run_logs.iterdir())
+        assert smoothed.name.endswith("-smooth.log")
+        assert unhopped.name.endswith("-unhop.log")
+        for path in (smoothed, unhopped):
+            (line,) = path.read_text().splitlines()
+            assert line.endswith(" - our burst")
+        assert str(unhopped) not in outcome(p.controller).detail
+
+    def test_a_probe_gets_no_file(self, run_logs: Path) -> None:
+        opened()
+
+        assert not run_logs.exists()
+
+    def test_an_unexpected_failure_leaves_its_traceback_in_the_file(
+        self, run_logs: Path
+    ) -> None:
+        c = opened(run=Scripted(outcome=Panic("boom"))).controller
+
+        c.smooth()
+
+        (path,) = run_logs.iterdir()
+        assert path.read_text().rstrip().endswith("Panic: boom")
+        assert outcome(c).detail.endswith(f"\n\n{RUN_LOG_MESSAGE.format(path=path)}")
+
+    def test_an_error_names_the_file_in_its_detail(self, run_logs: Path) -> None:
+        refused = CreateItemsError("KiCad created 0 of 2 tracks")
+        c = opened(run=Scripted(outcome=refused)).controller
+
+        c.smooth()
+
+        (path,) = run_logs.iterdir()
+        assert outcome(c).detail == (
+            f"{refused}\n\n{RUN_LOG_MESSAGE.format(path=path)}"
+        )
+
+    def test_guidance_names_no_file(self, run_logs: Path) -> None:
+        busy = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+        c = opened(run=Scripted(outcome=busy, stages=())).controller
+
+        c.smooth()
+
+        (path,) = run_logs.iterdir()
+        assert str(path) not in outcome(c).detail
+        assert outcome(c).detail == ""

@@ -12,6 +12,7 @@ dependencies = [
     "kicad-python >= 0.8.0",
     "loguru>=0.7.3",
     "numpy>=2.4.6",
+    "platformdirs>=4.14.9",
     "shapely>=2.2.0",
 ]
 

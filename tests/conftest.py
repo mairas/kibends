@@ -17,6 +17,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from itertools import pairwise
+from pathlib import Path
 from typing import NamedTuple, cast
 
 import kipy.board
@@ -53,7 +54,7 @@ from kipy.wrapper import Wrapper
 from loguru import logger
 
 import kibends.optimize as optimize_module
-from kibends import _core
+from kibends import _core, run_log
 from kibends.bursts import (
     DEFAULT_CHORD_TOLERANCE,
     FALLBACK_WARNING,
@@ -237,6 +238,20 @@ def no_burst_moved_back_whole(request: pytest.FixtureRequest) -> Iterator[None]:
     reached = warned or _uses_a_fallback_fixture(request.node)
     if reached and request.node.get_closest_marker("fallback") is None:
         pytest.fail("a burst reached the fallback that moves it all back")
+
+
+_LOG_DIRS = itertools.count()
+
+
+@pytest.fixture(autouse=True)
+def run_logs(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """The directory the test's runs log to, not yet created, in place of
+    the user's log directory, which no test writes to."""
+    directory = tmp_path_factory.getbasetemp() / "run-logs" / str(next(_LOG_DIRS))
+    monkeypatch.setattr(run_log, "log_directory", lambda: directory)
+    return directory
 
 
 @pytest.fixture

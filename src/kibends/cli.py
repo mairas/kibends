@@ -21,6 +21,11 @@ has no stop: a Ctrl-C raises `KeyboardInterrupt`, which ends the run with
 nothing committed, or, during the push, as one that may have landed. Its
 failures are worded by `present.unhop_error_message`.
 
+Each run of either logs at DEBUG to a file of its own (`run_log`), which
+gets the traceback of a failure; a run that fails with an error, not
+guidance (`present.is_guidance`), names it on stderr after the error
+(`_logged_run`). An unexpected failure prints its traceback and exits 1.
+
 `kibends-panel` (`panel_main`) opens the panel (`kibends.panel`), imported
 only then, since PySide6 comes with the `gui` extra; without it the command
 says how to install it. `kibends` never imports it. Both commands take
@@ -35,6 +40,7 @@ import importlib.metadata
 import os
 import signal
 import sys
+import traceback
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -56,6 +62,7 @@ from kibends.present import (
     MAX_SPACING,
     SmoothValues,
     error_message,
+    is_guidance,
     non_negative_problem,
     positive_problem,
     removed_detours,
@@ -72,6 +79,7 @@ from kibends.run import (
     Stage,
     run_smooth,
 )
+from kibends.run_log import RUN_LOG_MESSAGE, run_log
 from kibends.unhop import run_unhop
 
 CLEARANCE_FLAGS = {
@@ -103,16 +111,45 @@ def _fail(message: str, code: int = 1) -> NoReturn:
     raise SystemExit(code)
 
 
+def _name_log(logs: list[Path]) -> None:
+    """Name the run's log, if it has one, on stderr, outside the log
+    itself."""
+    for log in logs:
+        print(RUN_LOG_MESSAGE.format(path=log), file=sys.stderr)
+
+
 @contextmanager
 def _exit_on_failure(
-    message: Callable[[BaseException], str] = error_message,
+    message: Callable[[BaseException], str], logs: list[Path]
 ) -> Generator[None]:
     """Report an expected failure as one log line, worded by `message`, and
-    exit 1."""
+    an unexpected one by its traceback, then name the run's log in `logs`
+    unless the failure is guidance (`is_guidance`), and exit 1."""
     try:
         yield
     except MAPPED_ERRORS as e:
-        _fail(message(e))
+        logger.error(message(e))
+        if not is_guidance(e):
+            _name_log(logs)
+        raise SystemExit(1) from None
+    except Exception as e:
+        traceback.print_exception(e)
+        _name_log(logs)
+        raise SystemExit(1) from None
+
+
+@contextmanager
+def _logged_run(
+    operation: str, message: Callable[[BaseException], str] = error_message
+) -> Generator[None]:
+    """Run `operation` under `run_log` inside `_exit_on_failure`, so that
+    a failure leaves its traceback in the log before it is reported, and a
+    Ctrl-C while the log opens is reported like any other."""
+    logs: list[Path] = []
+    with _exit_on_failure(message, logs), run_log(operation) as log:
+        if log is not None:
+            logs.append(log)
+        yield
 
 
 @contextmanager
@@ -583,12 +620,12 @@ def smooth_options(args: argparse.Namespace) -> SmoothOptions:
 
 def execute_smooth(args: argparse.Namespace) -> None:
     options = smooth_options(args)
-    with _exit_on_failure():
+    with _logged_run("smooth"):
         smooth(options)
 
 
 def execute_unhop() -> None:
-    with _exit_on_failure(unhop_error_message):
+    with _logged_run("unhop", unhop_error_message):
         unhop()
 
 

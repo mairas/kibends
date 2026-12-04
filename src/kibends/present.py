@@ -448,6 +448,29 @@ def summary(report: RunReport) -> str:
     )
 
 
+def is_guidance(error: BaseException) -> bool:
+    """Whether `error` tells the user what to do rather than reporting an
+    error, so that the run's log would not help them: KiCad busy, a
+    selection with nothing to run on, a board edited during the run, a
+    commit that may have landed, a plot without its extra and the user's
+    own interrupt. The panel shows these without its error icon."""
+    match error:
+        case KeyboardInterrupt():
+            return True
+        case ApiError() if error.code == ApiStatusCode.AS_BUSY:
+            return True
+        case (
+            SelectionError()
+            | ChainError()
+            | BoardChangedError()
+            | CommitUncertainError()
+            | PlotUnavailableError()
+        ):
+            return True
+        case _:
+            return False
+
+
 def error_message(error: BaseException) -> str:
     """The one line that tells the user of `error`. An error outside
     `MAPPED_ERRORS` is unexpected, named by its type; the caller logs its

@@ -42,6 +42,27 @@ after optimizing, ends the run with "nothing committed". A Ctrl-C while
 KiCad applies the commit may leave it landed, and the run says to check
 KiCad's undo history.
 
+## Run logs
+
+Every run, of `smooth` or `unhop`, from the command line or the
+[panel](panel.md), writes a log of its own at the debug level to a file,
+whatever `-v` or `LOGURU_LEVEL` sets for the console. The files are in
+the user log directory:
+
+- macOS: `~/Library/Logs/kibends`
+- Linux: `~/.local/state/kibends/log`
+- Windows: `%LOCALAPPDATA%\kibends\Logs`
+
+Each is named by the run's start time and operation, such as
+`2026-12-04T10-15-03-smooth.log`. A run keeps the newest 10 and deletes
+older ones when it starts. A file stops at 50 MB, with a last line
+saying it was cut there. A run that fails with an error ends its file
+with the error's traceback and names the file on stderr, after the error.
+A run ended by Ctrl-C, or refused with something to do instead, such as
+KiCad being busy, an empty selection or a board edited during the run,
+does not name it. A log that cannot be written
+gives one warning, and the run goes on without it.
+
 ## Options
 
 ### Scope and output
