@@ -1069,6 +1069,212 @@ def test_a_time_limit_at_one_spacing_ends_the_run(
     assert limit_lines(log) == []
 
 
+class Presses:
+    """A `skip` that answers true once as the bursts `clock` counts reach
+    each of `at`, as a press of the panel's Next level is read once."""
+
+    def __init__(self, clock: BurstClock, *at: int) -> None:
+        self.clock = clock
+        self.pending = list(at)
+
+    def __call__(self) -> bool:
+        if self.pending and self.clock.bursts >= self.pending[0]:
+            self.pending.pop(0)
+            return True
+        return False
+
+
+def skip_lines(log: list[str]) -> list[str]:
+    """The lines that say a skip ended a coarse level."""
+    return [line.strip() for line in log if line.startswith("INFO Next level")]
+
+
+UNFINISHED = replace(
+    COARSE, coarse_spacings=COARSE_LEVELS, burst_maxiter=UNFINISHED_BURST
+)
+"""Three levels, none of which settles in its first burst."""
+OWN_ENDS = (Termination.CONVERGED, Termination.ITERATION_CAP)
+"""How a run with no time limit and no stop ends by its own rules; one of
+`UNFINISHED`'s short bursts may not converge before the cap."""
+
+
+def test_a_skip_at_a_coarse_level_hands_over_and_the_run_goes_on(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    clock = BurstClock(monkeypatch)
+
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        UNFINISHED,
+        skip=Presses(clock, 1),
+        pair_gaps={},
+    )
+
+    assert result.termination in OWN_ENDS
+    assert not result.before_final_spacing
+    levels = levels_of(log, "F.Cu")
+    assert levels[:2] == list(COARSE_LEVELS)
+    assert levels[-1] is None
+    assert skip_lines(log) == [
+        "INFO Next level asked for at 1.2 mm spacing; going on at 0.6 mm spacing "
+        "with the chains on F.Cu",
+    ]
+    assert limit_lines(log) == []
+
+
+def test_two_skips_from_the_coarsest_level_hand_over_as_the_time_limit_does(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    chain_on_front = on_two_layers(*BOWED)[:1]
+    limited: list[Progress] = []
+    optimize_chains(
+        chain_on_front,
+        PARAMS,
+        replace(UNFINISHED, time_limit=ONE_BURST),
+        clock=BurstClock(monkeypatch),
+        on_progress=limited.append,
+        pair_gaps={},
+    )
+    log.clear()
+    clock = BurstClock(monkeypatch)
+    skipped: list[Progress] = []
+
+    result = optimize_chains(
+        chain_on_front,
+        PARAMS,
+        UNFINISHED,
+        skip=Presses(clock, 1, 2),
+        on_progress=skipped.append,
+        pair_gaps={},
+    )
+
+    # The start and the one burst at each level match, and the skipped run
+    # then refines at the final spacing until it ends by its own rules.
+    assert result.termination in OWN_ENDS
+    assert levels_of(log, "F.Cu")[:3] == [*COARSE_LEVELS, None]
+    assert len(skip_lines(log)) == len(COARSE_LEVELS)
+    shared = len(limited)
+    assert [(r.level, r.length, r.energy) for r in skipped[:shared]] == [
+        (r.level, r.length, r.energy) for r in limited
+    ]
+    assert len(skipped) > shared
+
+
+def test_a_skip_asked_throughout_waits_for_each_owed_burst_and_spares_the_final(
+    log: list[str],
+) -> None:
+    bursts: list[Burst] = []
+    counted = optimize_module.run_burst
+
+    def recording(
+        objective: Objective,
+        start: FloatArray,
+        revert: Check,
+        settings: OptimizerSettings,
+        stop: Stop | None = None,
+    ) -> Burst:
+        burst = counted(objective, start, revert, settings, stop)
+        bursts.append(burst)
+        return burst
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(optimize_module, "run_burst", recording)
+        # Bursts long enough to be cut, not ended by their own cap.
+        result = optimize_chains(
+            on_two_layers(*BOWED)[:1],
+            PARAMS,
+            replace(COARSE, coarse_spacings=COARSE_LEVELS),
+            skip=lambda: True,
+            pair_gaps={},
+        )
+
+    # Level 0, not yet entered, is left with no burst; level 1 owes one,
+    # which is cut at its first accepted iteration; the final level runs on.
+    assert result.termination in OWN_ENDS
+    assert not result.before_final_spacing
+    levels = levels_of(log, "F.Cu")
+    assert levels[0] == COARSE_LEVELS[1]
+    assert set(levels[1:]) == {None}
+    owed = bursts[0]
+    assert owed.cut
+    assert owed.iterations == 1
+    assert len(skip_lines(log)) == len(COARSE_LEVELS)
+
+
+def test_a_skip_at_the_final_level_changes_nothing() -> None:
+    settings = replace(COARSE, coarse_spacings=())
+    chains = on_two_layers(*BOWED)
+
+    plain = optimize_chains(chains, PARAMS, settings, pair_gaps={})
+    skipped = optimize_chains(chains, PARAMS, settings, skip=lambda: True, pair_gaps={})
+
+    assert skipped.termination is plain.termination is Termination.CONVERGED
+    assert skipped.iterations == plain.iterations
+    for a, b in zip(skipped.chains, plain.chains, strict=True):
+        np.testing.assert_array_equal(a.polyline, b.polyline)
+
+
+def test_a_stop_after_a_skip_still_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    clock = BurstClock(monkeypatch)
+    stopped_at = 3
+
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        UNFINISHED,
+        skip=Presses(clock, 1),
+        stop=lambda: clock.bursts >= stopped_at,
+        pair_gaps={},
+    )
+
+    assert result.termination is Termination.STOPPED
+    assert clock.bursts == stopped_at
+    assert levels_of(log, "F.Cu") == [COARSE_LEVELS[0], *[COARSE_LEVELS[1]] * 2]
+    assert len(skip_lines(log)) == 1
+
+
+def test_a_skip_as_the_time_limit_runs_out_hands_over_once(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    clock = BurstClock(monkeypatch)
+
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        replace(UNFINISHED, time_limit=ONE_BURST),
+        clock=clock,
+        skip=Presses(clock, 1),
+        pair_gaps={},
+    )
+
+    assert result.termination is Termination.TIME_LIMIT
+    assert levels_of(log, "F.Cu") == [*COARSE_LEVELS, None]
+    assert len(limit_lines(log)) == len(COARSE_LEVELS)
+    assert skip_lines(log) == []
+
+
+def test_a_skip_in_the_iteration_that_reaches_the_cap_hands_nothing_over(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    clock = BurstClock(monkeypatch)
+
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        replace(UNFINISHED, max_iterations=1),
+        skip=Presses(clock, 1),
+        pair_gaps={},
+    )
+
+    assert result.termination is Termination.ITERATION_CAP
+    assert result.before_final_spacing
+    assert levels_of(log, "F.Cu") == [COARSE_LEVELS[0]]
+    assert skip_lines(log) == []
+
+
 def test_bursts_that_all_fail_without_progress_give_up() -> None:
     # Straight and off the walls' midline, the chain is as short as it can
     # be, so every step the misleading gradient takes, towards the nearer
