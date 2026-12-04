@@ -943,15 +943,19 @@ fn anchors(mask: &[bool], loose: &[End]) -> Vec<bool> {
 pub const LEVEL_WINDOW: usize = 5;
 /// The share of the run's energy decrease so far below which a level's
 /// last `LEVEL_WINDOW` bursts count as levelled off.
-pub const LEVEL_GAIN: f64 = 0.001;
+pub const LEVEL_GAIN: f64 = 0.01;
 
 /// Whether a level whose bursts' lowest energies since it began are
 /// `lowest`, its first entry where the level began, has levelled off: its
 /// last `LEVEL_WINDOW` bursts lowered the energy by less than `LEVEL_GAIN`
 /// of how far it has fallen from `start_energy`, where the run began. Measured
 /// against the whole run's decrease, it ends a coarse level once its large
-/// early gains are past and leaves the finer levels to fine-tuning
-/// (https://github.com/mairas/kibends/issues/233).
+/// early gains are past (https://github.com/mairas/kibends/issues/233), and
+/// a finer level, whose gains are small against that decrease, usually after
+/// its first `LEVEL_WINDOW` bursts: on a 68-chain selection 1 % ran the
+/// coarsest level 22 bursts instead of 39 and the run 23 % faster, for 1.3 %
+/// of the run's decrease left unmade
+/// (https://github.com/mairas/kibends/issues/296).
 pub fn levelled_off(lowest: &[f64], start_energy: f64) -> bool {
     let n = lowest.len();
     if n <= LEVEL_WINDOW {
@@ -3864,9 +3868,9 @@ mod tests {
 
     #[test]
     fn a_level_levels_off_once_its_window_gains_under_its_share_of_the_fall() {
-        // The run fell from 200 to 100 before the window; 0.1 % of that is 0.1.
-        assert!(levelled_off(&level_gaining(100.0, 0.09), 200.0));
-        assert!(!levelled_off(&level_gaining(100.0, 0.11), 200.0));
+        // The run fell from 200 to 100 before the window; 1 % of that is 1.
+        assert!(levelled_off(&level_gaining(100.0, 0.9), 200.0));
+        assert!(!levelled_off(&level_gaining(100.0, 1.1), 200.0));
     }
 
     #[test]
