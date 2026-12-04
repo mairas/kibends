@@ -34,7 +34,8 @@ pair whose netclass sets a diff-pair gap narrower than its clearance, the
 clearance is that gap instead (`pair_gaps`), as KiCad's DRC applies it.
 
 Copper of no net reads with the empty net name and counts as one net, as
-KiCad's DRC counts it, but copper text matches no net (`TEXT_NET`).
+KiCad's DRC counts it, but copper text matches no net (`TEXT_NET`) and a
+zone with no net connects nothing (`_zone_net`).
 
 The same read records the copper layers each net's zones cover
 (`zone_layers`, rule areas left out) and the nets with zones, vias or pads
@@ -1363,7 +1364,8 @@ class _ZoneRegions:
         self._regions: dict[tuple[int, str], BaseGeometry] = {}
 
     def of_net(self, net: str) -> list[tuple[int, kbt.Zone]]:
-        """The copper zones of `net`, with their indices."""
+        """The copper zones of `net`, with their indices. A zone with no net
+        is of no net, the empty one included (`_zone_net`)."""
         return [(k, z) for k, z in self.copper() if _zone_net(z) == net]
 
     def copper(self) -> list[tuple[int, kbt.Zone]]:
@@ -1383,9 +1385,11 @@ class _ZoneRegions:
         return self._regions[k, layer]
 
 
-def _zone_net(zone: kbt.Zone) -> str:
-    """`zone`'s net name, empty for none."""
-    return zone.net.name if zone.net is not None else ""
+def _zone_net(zone: kbt.Zone) -> str | None:
+    """`zone`'s net name, or None for a zone with no net, which matches no
+    copper's net, not even copper of no net: KiCad's fill of such a zone
+    connects nothing and keeps the zone's clearance from all copper."""
+    return zone.net.name if zone.net is not None and zone.net.name else None
 
 
 def _via_zones(
@@ -1513,13 +1517,16 @@ def _zone_layers(zones: Iterable[kbt.Zone]) -> dict[str, frozenset[str]]:
 def _zone_region(zones: Sequence[kbt.Zone], zone: kbt.Zone, layer: str) -> BaseGeometry:
     """Where the next refill may fill `zone` on `layer`, before it keeps
     clear of other nets' copper: its outline, with its own cut-outs, less
-    the outline of each copper zone of another net that may fill first,
+    the outline of each other copper zone of another net that may fill first,
     having the higher or the same priority (KiCad breaks a tie by uuid),
     grown by the larger of the two zones' clearances, and the outline of
-    each rule area keeping out copper pour.
+    each rule area keeping out copper pour. A zone with no net is of
+    another net than every other zone (`_zone_net`), so two zones of no net
+    cut each other; KiCad's fill leaves no gap between them, which the
+    clearance here overstates.
 
     Outlines alone, which the run does not move."""
-    net = zone.net.name if zone.net else ""
+    net = _zone_net(zone)
     own_clearance = (zone.clearance or 0) / NM_PER_MM
     areas: list[BaseGeometry] = []
     for z in zones:
@@ -1531,7 +1538,8 @@ def _zone_region(zones: Sequence[kbt.Zone], zone: kbt.Zone, layer: str) -> BaseG
                 areas.extend(outline)
         elif (
             z.type == ZoneType.ZT_COPPER
-            and (z.net.name if z.net else "") != net
+            and z is not zone
+            and (net is None or _zone_net(z) != net)
             and z.priority >= zone.priority
         ):
             gap = max(own_clearance, (z.clearance or 0) / NM_PER_MM)

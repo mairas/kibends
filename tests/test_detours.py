@@ -19,6 +19,7 @@ from conftest import (
     kipy_track,
     kipy_via,
 )
+from kipy.geometry import PolygonWithHoles
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
@@ -370,6 +371,21 @@ class TestJudge:
         assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
             Reason.ZONE
         )
+
+    @pytest.mark.parametrize(
+        ("outline", "layer"),
+        [(kipy_rect(9.8, 5.2, 12, 8), F), (kipy_rect(7, 5, 8, 8), B)],
+        ids=["reaching a via", "meeting the path"],
+    )
+    def test_a_zone_of_no_net_leaves_no_detour_of_no_net(
+        self, outline: PolygonWithHoles, layer: BL.ValueType
+    ) -> None:
+        # KiCad's fill of a zone with no net connects nothing.
+        zone = kipy_copper_zone("z", "", outline, [layer])
+
+        judged = judge(board_of(straight(net=""), zones=[zone]))
+
+        assert outcome(judged) == ([HOP], [])
 
     def test_another_nets_zone_where_the_path_lands_does_not_leave_it(
         self,

@@ -5586,6 +5586,22 @@ class TestFreeVias:
             in log
         )
 
+    def test_a_via_of_no_net_in_a_pour_of_no_net_is_not_added(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        # KiCad's fill of a zone with no net connects nothing.
+        board = free_via_board()
+        ground_via(board).net = kbt.Net(name="")
+        (plane,) = board.zones
+        plane.proto.copper_settings.net.name = ""
+        connect.to(board)
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert "g" not in {v.id for v in report.vias}
+
     def test_a_free_via_beyond_the_range_is_not_added(
         self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:

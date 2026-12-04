@@ -1828,6 +1828,34 @@ MOVED = kipy_track("t", "SIG", (2, 5), (8, 5), layer=BL.BL_B_Cu)
 """A B.Cu track that a run would move to F.Cu, 0.25 mm wide."""
 
 
+class TestZonesOfNoNet:
+    """KiCad's fill of a zone with no net connects nothing and keeps the
+    zone clearance from copper of no net."""
+
+    @pytest.mark.parametrize("net", ["SIG", ""], ids=["of a net", "of no net"])
+    def test_a_pour_is_a_via_s_zone_only_of_a_net(self, net: str) -> None:
+        via = kipy_via("v", net, 5, 5)
+        pour = kipy_copper_zone("pour", net, kipy_rect(0, 0, 10, 10), [BL.BL_F_Cu])
+        fake = FakeBoard(selection=[via], vias=[via], zones=[pour])
+        (read,) = read_selection(board(fake)).vias
+
+        found = BoardSnapshot.read(board(fake), ["F.Cu"], [read]).via_zones["v"]
+
+        assert [z.name for z in found] == (["pour"] if net else [])
+
+    def test_overlapping_zones_of_no_net_leave_out_the_one_filling_first(
+        self,
+    ) -> None:
+        low = kipy_copper_zone("low", "", kipy_rect(0, 0, 10, 10), [BL.BL_F_Cu])
+        high = kipy_copper_zone("high", "", kipy_rect(5, 0, 10, 10), [BL.BL_F_Cu])
+        high.priority = 1
+        zones = [low, high]
+        region = snapshot_module._zone_region  # pyright: ignore[reportPrivateUsage]
+
+        assert region(zones, low, LAYER).equals(box(0, 0, 5, 10))
+        assert region(zones, high, LAYER).equals(box(5, 0, 10, 10))
+
+
 def moved_zones(*zones: kbt.Zone) -> Mapping[str, bool]:
     fake = FakeBoard(tracks=[MOVED], zones=list(zones))
     return BoardSnapshot.read(
