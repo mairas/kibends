@@ -121,6 +121,6 @@ or ``No detours removed; 3 left (`kibends unhop -v` gives reasons)`` when it
 found detours but none could move, or `No detours found`. With `-v` it logs
 each detour it leaves, with its reason.
 
-The first Ctrl-C while it reads the board stops it with nothing committed.
-A Ctrl-C while KiCad applies the commit may leave it landed, as with
-`smooth`.
+`unhop` cannot be stopped. A Ctrl-C before the commit ends it with
+"Interrupted: nothing committed" and exit status 1. A Ctrl-C while KiCad
+applies the commit may leave it landed, as with `smooth`.

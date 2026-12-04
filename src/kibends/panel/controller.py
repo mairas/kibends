@@ -14,8 +14,9 @@ Stop, and closing during one waits for it to end without asking. A run
 that fails drops a pending close, so the window stays open on the failure.
 
 Smooth's progress line (`progress_line`) and its elapsed time follow the
-latest smooth, and are empty while an unhop runs; an unhop's progress
-shows in its status line instead (`status`).
+latest smooth until an unhop starts, are empty while the unhop runs and
+say "Ready" after it; an unhop's progress shows in its status line instead
+(`status`).
 
 All methods run on one thread, the controller's. Workers report back
 through the injected `post`, which runs a callable on that thread; the
