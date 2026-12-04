@@ -185,6 +185,7 @@ class TestLayout:
         assert not w.nets.isVisible() and not w.disclosure.isVisible()
         assert w.smooth_card.status.isVisible()
         assert w.graph.isVisible()
+        assert w.progress.isVisible() and w.stop_button.isVisible()
         assert w.report.height() >= REPORT_HEIGHT
 
     def test_the_graph_appears_when_the_first_smooth_starts_and_stays(
