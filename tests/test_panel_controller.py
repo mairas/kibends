@@ -1819,6 +1819,19 @@ class TestStatusLines:
             "The commit may have landed · just now"
         )
 
+    def test_unhops_keeps_its_result_during_a_smooth(self) -> None:
+        seen: list[str] = []
+        p = opened()
+        p.controller.unhop()
+        before = p.controller.status(Operation.UNHOP)
+        p.scripted.during = lambda _stage: seen.append(
+            p.controller.status(Operation.UNHOP)
+        )
+
+        p.controller.smooth()
+
+        assert seen and set(seen) == {before}
+
     def test_say_how_long_ago(self) -> None:
         clock = Manual()
         p = panel(clock=clock)
