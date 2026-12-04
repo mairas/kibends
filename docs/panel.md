@@ -162,7 +162,10 @@ again. Use it when the graph has flattened at a coarse level: stopping
 there would commit a result laid out at the last spacing but never
 refined at it. It is enabled only while optimizing before the last
 level, and after a press it reads "Moving on…" and stays disabled until
-the run reaches the next level. At the last level, Stop ends the run.
+the run reaches the next level. A press ends only the level it was made
+at: if that level settles by itself first, the press is dropped and the
+run optimizes the next level as it would have, with Next level enabled
+again. At the last level, Stop ends the run.
 
 An unhop cannot be stopped: it takes a few seconds even on a large
 board, nearly all of it reading the board from KiCad. Stop stays

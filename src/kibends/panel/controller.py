@@ -15,11 +15,14 @@ that fails drops a pending close, so the window stays open on the failure.
 
 Next level asks a smooth to leave the coarse spacing level it optimizes at
 for the next, as the time limit does when it runs out at a coarse level
-(`optimize.optimize_chains`, its `skip`, which reads each press once). It
-is on while Stop is and the smooth optimizes before its final level, by
-the level and level count of its latest progress; once pressed it stays
-off, its label saying the run is moving on, until the progress shows
-another level.
+(`optimize.optimize_chains`, its `skip`). It is on while Stop is and the
+smooth optimizes before its final level, by the level and level count of
+its latest progress; once pressed it stays off, its label saying the run
+is moving on, until the progress shows another level. A press is made at
+the level the latest progress shows (`_Press`) and ends that level only:
+one the optimizer reads at another, having left the level by itself, is
+dropped, so the button turning on again at the next level never leaves a
+press behind to end that one.
 
 Smooth's progress line (`progress_line`) and its elapsed time follow the
 latest smooth until an unhop starts, are empty while the unhop runs and
@@ -261,7 +264,7 @@ class RunSmooth(Protocol):
         on_optimized: Callable[[OptimizerReport], None] = ...,
         *,
         stop: Callable[[], bool] | None = ...,
-        skip: Callable[[], bool] | None = ...,
+        skip: Callable[[int], bool] | None = ...,
         on_stage: Callable[[Stage], None] = ...,
         on_progress: Callable[[Progress], None] | None = ...,
     ) -> RunReport: ...
@@ -285,12 +288,25 @@ def text(line: Line) -> str:
     return line.bold + line.rest
 
 
-def _take(flag: threading.Event) -> bool:
-    """Whether `flag` is set, clearing it, so that each press is read once."""
-    if not flag.is_set():
-        return False
-    flag.clear()
-    return True
+class _Press:
+    """Next level's latest unread press, made on the GUI thread at the level
+    the smooth's progress showed, and read on the run's thread (`take`)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._level: int | None = None
+
+    def press(self, level: int) -> None:
+        with self._lock:
+            self._level = level
+
+    def take(self, level: int) -> bool:
+        """Whether a press was made at `level`, the level the optimizer runs
+        at, clearing it whatever level it was made at, so that each press
+        is read once and ends no level but its own."""
+        with self._lock:
+            pressed, self._level = self._level, None
+        return pressed == level
 
 
 def signed(value: float, decimals: int) -> str:
@@ -378,7 +394,7 @@ class Controller:
         """Each operation's latest result for its status line, and when."""
         self._stage: Stage | None = None
         self._stop = threading.Event()
-        self._skip = threading.Event()
+        self._press = _Press()
         self._skip_level: int | None = None
         """The level Next level was last pressed at in this run."""
         self._run_scope = Line("")
@@ -834,7 +850,7 @@ class Controller:
         self._begin(Operation.SMOOTH)
         run = self._smooth
         post = self._post
-        skip = partial(_take, self._skip)
+        skip = self._press.take
         self._launch(
             lambda stop, on_stage: run(
                 options,
@@ -863,7 +879,7 @@ class Controller:
         self._state = State.RUNNING
         self._stage = None
         self._stop = threading.Event()
-        self._skip = threading.Event()
+        self._press = _Press()
         self._skip_level = None
         self._started = self._clock()
         self._ended = None
@@ -926,7 +942,7 @@ class Controller:
         last = self._last
         if last is None or not self.next_level_enabled:
             return
-        self._skip.set()
+        self._press.press(last.level)
         self._skip_level = last.level
         self._notify()
 

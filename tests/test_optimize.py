@@ -34,6 +34,7 @@ from distance_fields import (
     ReachIgnored,
     Union,
 )
+from loguru import logger
 from scenarios import PARAMS, Scenario, chain, path
 from shapely import wkt
 
@@ -1077,7 +1078,7 @@ class Presses:
         self.clock = clock
         self.pending = list(at)
 
-    def __call__(self) -> bool:
+    def __call__(self, _level: int) -> bool:
         if self.pending and self.clock.bursts >= self.pending[0]:
             self.pending.pop(0)
             return True
@@ -1185,7 +1186,7 @@ def test_a_skip_asked_throughout_waits_for_each_owed_burst_and_spares_the_final(
             on_two_layers(*BOWED)[:1],
             PARAMS,
             replace(COARSE, coarse_spacings=COARSE_LEVELS),
-            skip=lambda: True,
+            skip=lambda _level: True,
             pair_gaps={},
         )
 
@@ -1207,12 +1208,95 @@ def test_a_skip_at_the_final_level_changes_nothing() -> None:
     chains = on_two_layers(*BOWED)
 
     plain = optimize_chains(chains, PARAMS, settings, pair_gaps={})
-    skipped = optimize_chains(chains, PARAMS, settings, skip=lambda: True, pair_gaps={})
+    skipped = optimize_chains(
+        chains, PARAMS, settings, skip=lambda _level: True, pair_gaps={}
+    )
 
     assert skipped.termination is plain.termination is Termination.CONVERGED
     assert skipped.iterations == plain.iterations
     for a, b in zip(skipped.chains, plain.chains, strict=True):
         np.testing.assert_array_equal(a.polyline, b.polyline)
+
+
+class Press:
+    """A press of the panel's Next level, tagged with the level its progress
+    showed when it was made, which `skip` reads once: true only when asked
+    at that level."""
+
+    def __init__(self, level: int | None = None) -> None:
+        self.level = level
+
+    def __call__(self, level: int) -> bool:
+        pressed, self.level = self.level, None
+        return pressed == level
+
+
+SETTLING = replace(COARSE, coarse_spacings=COARSE_LEVELS)
+"""Three levels, each coarse one settling by itself."""
+
+
+def pressed_when_logged(line: str, level: int) -> RunResult:
+    """`BOWED` on F.Cu optimized at `SETTLING`, with a press made at `level`
+    as the run logs a line holding `line`, between the run's reads of
+    `skip`, and read by the run."""
+    press = Press()
+    made: list[bool] = []
+
+    def sink(message: str) -> None:
+        if line in message and not made:
+            made.append(True)
+            press.level = level
+
+    sink_id = logger.add(sink, format="{message}", level="INFO")
+    try:
+        result = optimize_chains(
+            on_two_layers(*BOWED)[:1], PARAMS, SETTLING, skip=press, pair_gaps={}
+        )
+    finally:
+        logger.remove(sink_id)
+    assert made
+    assert press.level is None
+    return result
+
+
+def assert_same_run(a: RunResult, b: RunResult) -> None:
+    assert a.termination is b.termination
+    assert a.iterations == b.iterations
+    for x, y in zip(a.chains, b.chains, strict=True):
+        np.testing.assert_array_equal(x.polyline, y.polyline)
+
+
+def test_a_press_from_a_level_the_run_left_by_itself_is_dropped(
+    log: list[str],
+) -> None:
+    plain = optimize_chains(on_two_layers(*BOWED)[:1], PARAMS, SETTLING, pair_gaps={})
+    assert stage_lines(log)[1:2] == [
+        "INFO Optimizing the chains on F.Cu coarsely, "
+        f"at {COARSE_LEVELS[1]:g} mm spacing"
+    ]
+    log.clear()
+
+    # Made at level 0 as level 0 settles, read at level 1.
+    pressed = pressed_when_logged(f"coarsely, at {COARSE_LEVELS[1]:g} mm", 0)
+
+    assert_same_run(pressed, plain)
+    assert skip_lines(log) == []
+
+
+def test_a_press_at_the_start_leaves_the_coarsest_level_with_no_burst(
+    log: list[str],
+) -> None:
+    # The start's progress shows level 0, which the first step enters.
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1], PARAMS, SETTLING, skip=Press(0), pair_gaps={}
+    )
+
+    assert result.termination in OWN_ENDS
+    assert levels_of(log, "F.Cu")[0] == COARSE_LEVELS[1]
+    assert skip_lines(log) == [
+        f"INFO Next level asked for at {COARSE_LEVELS[0]:g} mm spacing; going on "
+        f"at {COARSE_LEVELS[1]:g} mm spacing with the chains on F.Cu",
+    ]
 
 
 def test_a_stop_after_a_skip_still_ends_the_run(

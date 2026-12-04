@@ -674,10 +674,10 @@ class TestRunning:
             w.next_button.setFocus()
             QTest.keyClick(w.next_button, Qt.Key.Key_Return)
             settle()
-            asked.append(run.skip())
+            asked.append(run.skip(0))
             w.next_button.click()
             settle()
-            asked.extend([run.skip(), run.skip(), w.next_button.isEnabled()])
+            asked.extend([run.skip(0), run.skip(0), w.next_button.isEnabled()])
             labels.append(w.next_button.text())
 
         labels: list[str] = []

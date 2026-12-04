@@ -168,7 +168,7 @@ def test_a_burst_moved_back_whole_is_logged_as_a_warning(log: list[str]) -> None
         [chain], [], moving, scenarios.PARAMS, OptimizerSettings(spacing=0.3)
     )
     report = optimize_module._Report(  # pyright: ignore[reportPrivateUsage]
-        placed, Ticking(), 0.0, 0.0, lambda _owing: None, lambda: None
+        placed, Ticking(), 0.0, 0.0, lambda _owing: None
     )
 
     report(_core.FallbackNotice())

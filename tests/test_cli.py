@@ -1379,7 +1379,7 @@ class TestStop:
         board = connect.to(l_board())
         options = cli.smooth_options(cli.parse_args(["smooth"]))
 
-        report = pipeline.run_smooth(options, skip=lambda: True)
+        report = pipeline.run_smooth(options, skip=lambda _level: True)
 
         assert report.termination is not Termination.STOPPED
         assert report.committed

@@ -155,7 +155,7 @@ class Scripted:
     during: Callable[[Stage], None] = lambda _stage: None
     options: list[SmoothOptions] = field(default_factory=list[SmoothOptions])
     stop: Callable[[], bool] | None = None
-    skip: Callable[[], bool] | None = None
+    skip: Callable[[int], bool] | None = None
 
     def __call__(
         self,
@@ -163,7 +163,7 @@ class Scripted:
         on_optimized: Callable[[OptimizerReport], None] = lambda _report: None,
         *,
         stop: Callable[[], bool] | None = None,
-        skip: Callable[[], bool] | None = None,
+        skip: Callable[[int], bool] | None = None,
         on_stage: Callable[[Stage], None] = lambda _stage: None,
         on_progress: Callable[[Progress], None] | None = None,
     ) -> RunReport:
@@ -1529,7 +1529,7 @@ class TestNextLevel:
                 c.next_level()
                 run = p.scripted
                 assert run.skip is not None
-                asked.extend([run.skip(), run.skip()])
+                asked.extend([run.skip(0), run.skip(0)])
                 shown.append((c.next_level_enabled, c.next_level_label))
             if "iteration 3" in last and len(shown) == 1:
                 shown.append((c.next_level_enabled, c.next_level_label))
@@ -1540,6 +1540,38 @@ class TestNextLevel:
         assert asked == [True, False]
         assert shown == [(False, MOVING_ON), (True, NEXT_LEVEL)]
 
+    def test_a_press_the_run_left_its_level_before_reading_is_dropped(
+        self,
+    ) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED
+        asked: list[bool] = []
+        shown: list[tuple[bool, str]] = []
+        pressed: list[int] = []
+
+        def watch() -> None:
+            last = c.progress_line.rest
+            skip = p.scripted.skip
+            if "iteration 2" in last and not pressed:
+                pressed.append(0)
+                # Made at level 0, which then settles by itself.
+                c.next_level()
+                shown.append((c.next_level_enabled, c.next_level_label))
+            if "iteration 3" in last and len(pressed) == 1:
+                pressed.append(1)
+                shown.append((c.next_level_enabled, c.next_level_label))
+                assert skip is not None
+                asked.extend([skip(1), skip(0)])
+                c.next_level()
+                asked.append(skip(1))
+
+        p.watchers.append(watch)
+        c.smooth()
+
+        assert shown == [(False, MOVING_ON), (True, NEXT_LEVEL)]
+        assert asked == [False, False, True]
+
     def test_a_press_while_it_is_off_asks_nothing(self) -> None:
         p = opened()
         c = p.controller
@@ -1548,7 +1580,7 @@ class TestNextLevel:
         c.smooth()
 
         run = p.scripted
-        assert run.skip is not None and not run.skip()
+        assert run.skip is not None and not run.skip(0)
 
     def test_a_stop_turns_it_off(self) -> None:
         p = opened()
@@ -1568,7 +1600,7 @@ class TestNextLevel:
 
         assert after == [False]
         run = p.scripted
-        assert run.skip is not None and not run.skip()
+        assert run.skip is not None and not run.skip(0)
 
     def test_a_stop_after_a_press_no_longer_says_it_moves_on(self) -> None:
         p = opened()
