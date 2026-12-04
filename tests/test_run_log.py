@@ -94,6 +94,19 @@ class TestRunLog:
         assert path is not None and "the run" in path.read_text()
         assert not [line for line in log if line.startswith("WARNING")]
 
+    def test_an_entry_that_cannot_be_read_leaves_the_new_one(
+        self, run_logs: Path, log: list[str]
+    ) -> None:
+        run_logs.mkdir()
+        for name in OLD_RUNS:
+            (run_logs / name).write_text("")
+        (run_logs / OLD_RUNS[0]).unlink()
+        (run_logs / OLD_RUNS[0]).symlink_to(run_logs / "gone")
+        with run_log("smooth") as path:
+            logger.info("the run")
+        assert path is not None and "the run" in path.read_text()
+        assert not [line for line in log if line.startswith("WARNING")]
+
     def test_a_write_failing_mid_run_warns_once_and_the_run_goes_on(
         self, monkeypatch: pytest.MonkeyPatch, log: list[str]
     ) -> None:

@@ -4,10 +4,10 @@
 panel, in `log_directory` (the platform's user log directory), named by
 the run's start time and operation (`2026-12-04T10-15-03-smooth.log`; a
 second run in the same second gets `_2` after the time). Before opening
-one it deletes the oldest run files, by modification time, since a clock
-set back gives a newer run an earlier name, so that `KEPT_LOGS` remain
-with the new one; no other file there is touched, and one that cannot be
-deleted stays.
+one it deletes the oldest run files, by modification time, since the
+local time in a name goes back when daylight saving time ends, so that
+`KEPT_LOGS` remain with the new one; no other file there is touched, and
+one that cannot be read or deleted stays.
 The file gets every record logged during the run at DEBUG, of one thread
 when given one, and, for an exception leaving the run other than
 `SystemExit`, its traceback. Past `MAX_LOG_BYTES` it stops writing and
@@ -87,12 +87,16 @@ class _CappedFile:
 
 def _prune(directory: Path) -> None:
     """Delete the oldest run files, by modification time and then name, so
-    that `KEPT_LOGS - 1` remain; one that cannot be deleted is left."""
-    runs = sorted(
-        (p.stat().st_mtime_ns, p.name, p)
-        for p in directory.iterdir()
-        if RUN_FILE.fullmatch(p.name)
-    )
+    that `KEPT_LOGS - 1` remain; one that cannot be read or deleted is
+    left."""
+    runs: list[tuple[int, str, Path]] = []
+    for p in directory.iterdir():
+        if RUN_FILE.fullmatch(p.name):
+            try:
+                runs.append((p.stat().st_mtime_ns, p.name, p))
+            except OSError as e:
+                logger.debug(f"Cannot read the old run log {p}: {e}")
+    runs.sort()
     for *_, old in runs[: max(0, len(runs) - (KEPT_LOGS - 1))]:
         try:
             old.unlink(missing_ok=True)
