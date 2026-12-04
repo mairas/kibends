@@ -77,6 +77,7 @@ in.
 
 import importlib
 import math
+import secrets
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -179,6 +180,24 @@ from kibends.vias import (
 # kipy's 2 s default is too short for reading a large board as text and for
 # deleting or creating items on one.
 KICAD_TIMEOUT_MS = 30_000
+PUSH_TIMEOUT_MS = 600_000
+"""How long a commit's push may take. KiCad does most of a commit's work
+when it is pushed, and that grows faster than the items changed: on a
+board of about 12,500 tracks, pushing 4000 new tracks and vias took 2 s and
+8000 took 10 s, deleting them again 2 s and 17 s."""
+
+
+def client_name() -> str:
+    """A name for a run's connections to KiCad, which lets only the client
+    that began a commit push it."""
+    return f"kibends-{secrets.token_hex(4)}"
+
+
+def push_board(name: str) -> kipy.board.Board:
+    """The board, through a connection of the client `name` that waits
+    `PUSH_TIMEOUT_MS` for KiCad's answers, for a commit's push."""
+    return open_board(kipy.KiCad(client_name=name, timeout_ms=PUSH_TIMEOUT_MS))
+
 
 MIN_CONNECTED_LAYERS = 2
 """The copper layers a signal pad's barrel connects, at least, for it to
@@ -503,8 +522,8 @@ def run_smooth(
     """
     if options.plot is not None:
         _require_plot()
-    kicad = kipy.KiCad(timeout_ms=KICAD_TIMEOUT_MS)
-    board = open_board(kicad)
+    name = client_name()
+    board = open_board(kipy.KiCad(client_name=name, timeout_ms=KICAD_TIMEOUT_MS))
     on_stage(Stage.READING)
     clearances = read_clearances(
         board,
@@ -555,7 +574,7 @@ def run_smooth(
             read.frame,
         )
     )
-    return _commit(board, read, optimized, outcome, options, on_stage)
+    return _commit(board, name, read, optimized, outcome, options, on_stage)
 
 
 def _stopped(read: _Read) -> RunReport:
@@ -1037,6 +1056,7 @@ def _simplify_and_report(
 
 def _commit(
     board: kipy.board.Board,
+    name: str,
     read: _Read,
     optimized: _Optimized,
     outcome: _Outcome,
@@ -1044,7 +1064,8 @@ def _commit(
     on_stage: Callable[[Stage], None],
 ) -> RunReport:
     """Commit the changed chains and moved vias unless dry-running,
-    telling `on_stage` before committing."""
+    telling `on_stage` before committing, and push the commit through a
+    connection of the client `name` that waits longer (`push_board`)."""
     run = optimized.run
 
     def report(*, committed: bool = False) -> RunReport:
@@ -1085,6 +1106,7 @@ def _commit(
         moves,
         select=read.scope.kind is ScopeKind.SELECTION,
         unselected=read.added,
+        push_board=push_board(name),
     )
     return report(committed=True)
 

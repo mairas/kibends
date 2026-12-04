@@ -307,6 +307,21 @@ def run_commit_chains(
 
 
 class TestCommitChains:
+    def test_pushes_through_the_push_board(self) -> None:
+        board, chains, selected = two_chains()
+        pusher = CommitBoard()
+
+        commit.commit_chains(
+            cast(kipy.board.Board, board),
+            chains,
+            selected,
+            (),
+            push_board=cast(kipy.board.Board, pusher),
+        )
+
+        assert "push_commit" not in board.calls
+        assert pusher.calls == ["push_commit"]
+
     def test_replaces_every_chain_in_one_commit(self) -> None:
         board, chains, selected = two_chains()
 
@@ -325,9 +340,10 @@ class TestCommitChains:
         board, chains, selected = two_chains()
         board.tracks[3] = kipy_track("d", "PWR", (5, 10), (5, 16), width=WIDTH)
 
-        with pytest.raises(commit.BoardChangedError, match="d"):
+        with pytest.raises(commit.BoardChangedError) as e:
             run_commit_chains(board, chains, selected)
 
+        assert e.value.changed == ("d",)
         assert board.calls == []
         assert board.deleted == []
 
@@ -714,6 +730,19 @@ class TestCommitDetours:
         ]
         assert all(t.id.value in board.assigned_ids for t in created)
 
+    def test_pushes_through_the_push_board(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS, widths=(0.25, 0.4)))
+        pusher = CommitBoard()
+
+        commit.commit_detours(
+            cast(kipy.board.Board, board),
+            found(board),
+            push_board=cast(kipy.board.Board, pusher),
+        )
+
+        assert "push_commit" not in board.calls
+        assert pusher.calls == ["push_commit"]
+
     def test_two_detours_go_in_one_commit(self) -> None:
         board = detour_board(
             hop("h", HOP_POINTS), hop("k", [(5, 15), (10, 15)], "OTHER")
@@ -814,3 +843,176 @@ class TestCommitDetours:
             commit.commit_detours(cast(kipy.board.Board, board), [])
 
         assert board.calls == []
+
+
+CHUNK = 2
+"""A chunk size small enough that the test boards need several requests."""
+
+
+class TestChunks:
+    """A commit too large for one request sends its items in chunks, all in
+    one KiCad commit."""
+
+    @pytest.fixture(autouse=True)
+    def small_chunks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(commit, "CHUNK_SIZE", CHUNK)
+
+    def test_sends_every_item_in_chunks_inside_one_commit(self) -> None:
+        board, chains, selected = two_chains()
+
+        run_commit_chains(board, chains, selected)
+
+        assert board.calls == [
+            "begin_commit",
+            *["delete"] * 2,
+            *["create"] * 3,
+            "push_commit",
+            "select",
+        ]
+        assert board.sizes == {
+            "get_items_by_id": [2, 2],
+            "delete": [2, 2],
+            "create": [2, 2, 1],
+        }
+        assert sorted(board.deleted) == ["a", "b", "c", "d"]
+        created = cast(list[kbt.Track], board.created)
+        assert [t.net.name for t in created] == ["SIG"] * 3 + ["PWR"] * 2
+        assert board.selected_ids()[-5:] == board.assigned_ids
+
+    def test_logs_how_long_kicad_took_for_each_request(self, log: list[str]) -> None:
+        board, chains, selected = two_chains()
+
+        run_commit_chains(board, chains, selected)
+
+        timed = [
+            re.sub(r"[0-9.]+ s$", "T s", line.rstrip())
+            for line in log
+            if line.startswith("DEBUG KiCad answered")
+        ]
+        assert timed == [
+            *["DEBUG KiCad answered a re-read of 2 items in T s"] * 2,
+            *["DEBUG KiCad answered a deletion of 2 items in T s"] * 2,
+            *["DEBUG KiCad answered a creation of 2 items in T s"] * 2,
+            "DEBUG KiCad answered a creation of 1 item in T s",
+            "DEBUG KiCad answered the push in T s",
+        ]
+
+    def test_logs_how_long_a_failed_request_was_waited_for(
+        self, log: list[str]
+    ) -> None:
+        board, chains, selected = two_chains()
+        board.read_error = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+
+        with pytest.raises(ApiError):
+            run_commit_chains(board, chains, selected)
+
+        (line,) = [line for line in log if "KiCad failed" in line]
+        assert line.startswith("DEBUG KiCad failed a re-read of 2 items after ")
+        assert "busy" in line
+
+    def test_a_change_read_in_a_later_chunk_refuses_the_commit(self) -> None:
+        board, chains, selected = two_chains()
+        board.tracks[3] = kipy_track("d", "PWR", (5, 10), (5, 16), width=WIDTH)
+
+        with pytest.raises(commit.BoardChangedError) as e:
+            run_commit_chains(board, chains, selected)
+
+        assert e.value.changed == ("d",)
+        assert board.calls == []
+
+    def test_a_moved_via_created_in_a_later_chunk_keeps_its_id(self) -> None:
+        board, chains, selected, vias = via_route()
+
+        run_commit_vias(board, chains, selected, vias)
+
+        assert board.sizes["create"] == [2, 1]
+        (via,) = [i for i in board.created if isinstance(i, kbt.Via)]
+        assert (via.position.x, via.position.y) == (nm(4.0), nm(4.5))
+        assert board.assigned_ids[-1] == via.id.value
+        assert board.selected_ids()[-3:] == board.assigned_ids
+
+    def test_a_chunk_whose_items_are_all_gone_refuses_the_commit(self) -> None:
+        board, chains, selected = two_chains()
+        del board.tracks[2:4]
+
+        with pytest.raises(commit.BoardChangedError) as e:
+            run_commit_chains(board, chains, selected)
+
+        assert e.value.changed == ("c", "d")
+        assert board.calls == []
+
+    def test_a_busy_kicad_while_re_reading_is_kicads_error(self) -> None:
+        board, chains, selected = two_chains()
+        board.read_error = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+
+        with pytest.raises(ApiError) as e:
+            run_commit_chains(board, chains, selected)
+
+        assert e.value.code == ApiStatusCode.AS_BUSY
+        assert board.calls == []
+
+    def test_a_refused_create_in_a_later_chunk_drops_the_commit(self) -> None:
+        board, chains, selected = two_chains(refuse_create_nets=frozenset({"PWR"}))
+
+        with pytest.raises(commit.CreateItemsError, match=r"^KiCad created 3 of 5 "):
+            run_commit_chains(board, chains, selected)
+
+        assert board.calls[-1] == "drop_commit"
+        assert "push_commit" not in board.calls
+
+    def test_a_short_create_reply_counts_over_every_chunk(self) -> None:
+        board, chains, selected = two_chains()
+        board.short_create = True
+
+        with pytest.raises(commit.CreateItemsError, match=r"^KiCad created 2 of 5 "):
+            run_commit_chains(board, chains, selected)
+
+        assert board.calls[-1] == "drop_commit"
+
+    def test_a_refused_delete_in_a_later_chunk_drops_the_commit(self) -> None:
+        board, chains, selected = two_chains()
+        board.refuse_delete = frozenset({"d"})
+
+        with pytest.raises(
+            commit.DeleteItemsError,
+            match=r"^KiCad did not delete 1 of 4 items: d \(IDS_IMMUTABLE\)$",
+        ):
+            run_commit_chains(board, chains, selected)
+
+        assert board.calls == ["begin_commit", "delete", "delete", "drop_commit"]
+
+    def test_unhop_sends_every_item_in_chunks_inside_one_commit(self) -> None:
+        board = detour_board(
+            hop("h", HOP_POINTS), hop("k", [(5, 15), (10, 15)], "OTHER")
+        )
+        detoured = found(board)
+
+        commit.commit_detours(cast(kipy.board.Board, board), detoured)
+
+        assert board.calls == [
+            "begin_commit",
+            *["delete"] * 4,
+            *["create"] * 2,
+            "push_commit",
+            "select",
+        ]
+        assert board.sizes["delete"] == [2, 2, 2, 1]
+        assert board.sizes["create"] == [2, 1]
+        assert board.sizes["get_items_by_id"] == [2] * 5 + [1]
+        assert len(board.deleted) == 7
+        assert board.selected_ids() == board.assigned_ids == ["new-0", "new-1", "new-2"]
+
+    def test_unhop_drops_the_commit_on_a_refusal_in_a_later_chunk(self) -> None:
+        board = detour_board(
+            hop("h", HOP_POINTS),
+            hop("k", [(5, 15), (10, 15)], "OTHER"),
+            refuse_delete=frozenset({"k.v2"}),
+        )
+
+        with pytest.raises(
+            commit.DeleteItemsError, match=r"^KiCad did not delete 1 of 7 items: k\.v2"
+        ):
+            run_unhop_commit(board)
+
+        assert board.calls[-1] == "drop_commit"
+        assert "push_commit" not in board.calls

@@ -3,10 +3,17 @@ KiCad as one undoable commit (`commit_chains`); or move the paths of
 layer-change detours to their shared layer and delete their vias, also as
 one commit (`commit_detours`).
 
-The changed chains' tracks and the moved vias are re-read in one request,
-and the run refuses if any changed since it read them; a selected arc,
-which the run smoothed as straight segments, is compared as the arc it was
-read as. Every created track is straight. After the push, the created
+Every IPC step that carries items (the re-read, the deletion and the
+creation) sends them in requests of at most `CHUNK_SIZE`, so that a
+large board's commit is not one request that must be answered within the
+client's timeout; the deletions and creations
+all go into one open KiCad commit, pushed once, so a run stays one undo
+step, and a refusal in any request drops that commit, so nothing lands.
+
+The changed chains' tracks and the moved vias are re-read before the
+commit begins, and the run refuses if any changed since it read them; a
+selected arc, which the run smoothed as straight segments, is compared as
+the arc it was read as. Every created track is straight. After the push, the created
 items are added to the editor's selection (`_select`), but for the vias
 the caller leaves out, unless the run read the whole board, which adds
 nothing to it; KiCad deselects the deleted
@@ -20,10 +27,12 @@ trimmed from kistitch's commit.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
 import math
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from datetime import datetime
-from itertools import pairwise
+from itertools import batched, pairwise
+from time import monotonic
 from typing import cast
 
 import kipy.board
@@ -38,13 +47,15 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     CreateItemsResponse,
     DeleteItems,
     DeleteItemsResponse,
+    ItemCreationResult,
     ItemDeletionStatus,
     ItemStatusCode,
     SelectionResponse,
 )
+from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 from kipy.util.proto import pack_any
-from kipy.wrapper import Wrapper
+from kipy.wrapper import Item, Wrapper
 from loguru import logger
 
 from kibends.chain import (
@@ -68,6 +79,15 @@ from kibends.snapshot import (
 COMMIT_PREFIX = "kibends"
 # Rounding to KiCad's grid may move a point of a straight path this far off it.
 STRAIGHT_TOLERANCE_NM = 1
+CHUNK_SIZE = 1000
+"""The most items one re-read, deletion or creation request carries.
+
+KiCad must answer each request within the client's timeout
+(`run.KICAD_TIMEOUT_MS`, 30 s), and its time grows with the items the
+request carries: re-reading ids it cannot find costs it about 0.7 ms each.
+A request of 1000 items stays far under the timeout, and a commit of a few
+thousand items still needs only a few requests per step.
+"""
 
 
 class BoardChangedError(RuntimeError):
@@ -119,19 +139,22 @@ def commit_chains(
     *,
     select: bool = True,
     unselected: Collection[str] = (),
+    push_board: kipy.board.Board | None = None,
 ) -> None:
     """Replace each chain's tracks with straight tracks along its polyline
     (mm), and move each of `vias`, then select what it created if `select`,
     but for the vias of `unselected`, by id.
 
     All chains and vias go into one KiCad commit, so the run is one undo
-    step, and each IPC step is one request for all of them. A via moves as
-    a copy at its new position that replaces it. The tracks, the selected
-    `arcs` among them, and the vias are re-read first, so one edited since
-    the selection was read aborts the run instead of being overwritten.
+    step, and each IPC step sends them in chunks of at most `CHUNK_SIZE`
+    items. A via moves as a copy at its new position that replaces it. The
+    tracks, the selected `arcs` among them, and the vias are re-read first,
+    so one edited since the selection was read aborts the run instead of
+    being overwritten.
     Zones are not refilled: a refill would be a second undo step. Empty
     `chains` and `vias` raise ValueError, since they would push an empty
-    undo step.
+    undo step. The push goes through `push_board`, a connection of the same
+    client that waits longer, when one is given.
     """
     if not chains and not vias:
         raise ValueError("Nothing to commit")
@@ -159,7 +182,7 @@ def commit_chains(
         raise
 
     # Outside the try above: once pushed, the commit can't be dropped.
-    push_checked(board, commit, label)
+    push_checked(board if push_board is None else push_board, commit, label)
     if select:
         tracks = len(created) - len(vias)
         moved = zip(vias, created[tracks:], strict=True)
@@ -182,16 +205,22 @@ def commit_chains(
 
 
 def commit_detours(
-    board: kipy.board.Board, detours: Sequence[Detour], *, select: bool = True
+    board: kipy.board.Board,
+    detours: Sequence[Detour],
+    *,
+    select: bool = True,
+    push_board: kipy.board.Board | None = None,
 ) -> None:
     """Move each detour's path to its A layer as drawn and delete both its
     vias, in one KiCad commit, then select the moved tracks if `select`.
 
-    Every path track, both vias and both A tracks are re-read first, in one
-    request, and the run refuses if any changed. A moved track is a copy of
-    the path track on the A track's layer, which KiCad gives a new id.
+    Every path track, both vias and both A tracks are re-read first, in
+    chunks of at most `CHUNK_SIZE` items, and the run refuses if any
+    changed. A moved track is a copy of the path track on the A track's
+    layer, which KiCad gives a new id.
     Empty `detours` raise ValueError, since they would push an empty undo
-    step."""
+    step. The push goes through `push_board` when one is given, as in
+    `commit_chains`."""
     if not detours:
         raise ValueError("Nothing to commit")
     path = [p for d in detours for p in d.path]
@@ -220,7 +249,7 @@ def commit_detours(
         board.drop_commit(commit)
         raise
 
-    push_checked(board, commit, label)
+    push_checked(board if push_board is None else push_board, commit, label)
     if select:
         _select(board, created)
     logger.info(
@@ -271,7 +300,8 @@ def _unchanged_items(
     arcs: Sequence[Arc],
 ) -> tuple[dict[str, kbt.Track | kbt.ArcTrack], dict[str, kbt.Via]]:
     """The tracks and arcs `track_ids` and the `vias` as KiCad has
-    them now, by id, in one request; raise if any changed. An arc is
+    them now, by id, read in chunks of at most `CHUNK_SIZE`; raise if any
+    changed. An arc is
     compared as the arc it was read as, not as its segments."""
     expected_arcs = {a.id: a for a in arcs}
     # An arc's segments are not expected of a straight track, so a track
@@ -279,7 +309,11 @@ def _unchanged_items(
     wanted = set(track_ids) - expected_arcs.keys()
     expected = {s.id: s for s in selected if s.id in wanted}
     ids = [*track_ids, *(v.id for v in vias)]
-    items = board.get_items_by_id([KIID(value=i) for i in ids])
+    items = [
+        item
+        for chunk in batched(ids, CHUNK_SIZE, strict=False)
+        for item in _found_items(board, chunk)
+    ]
     tracks = {i.id.value: i for i in items if isinstance(i, (kbt.Track, kbt.ArcTrack))}
     found_vias = {i.id.value: i for i in items if isinstance(i, kbt.Via)}
 
@@ -423,21 +457,57 @@ def _between(a: NmPoint, q: NmPoint, b: NmPoint) -> bool:
     )
 
 
+def _found_items(board: kipy.board.Board, ids: Sequence[str]) -> Sequence[Item]:
+    """The items of `ids` that KiCad still has; KiCad refuses a request in
+    which it finds none as a bad request, which here means all are gone."""
+    try:
+        with _timed(f"a re-read of {_items(len(ids))}"):
+            return board.get_items_by_id([KIID(value=i) for i in ids])
+    except ApiError as e:
+        if e.code == ApiStatusCode.AS_BAD_REQUEST:
+            return []
+        raise
+
+
+@contextmanager
+def _timed(request: str) -> Generator[None]:
+    """Log at debug how long KiCad took to answer `request`, or how long it
+    was waited for when it failed."""
+    started = monotonic()
+    try:
+        yield
+    except BaseException as e:
+        logger.debug(
+            f"KiCad failed {request} after {monotonic() - started:.3f} s: {e!r}"
+        )
+        raise
+    logger.debug(f"KiCad answered {request} in {monotonic() - started:.3f} s")
+
+
+def _items(count: int) -> str:
+    return f"{count} item" if count == 1 else f"{count} items"
+
+
 def _nm(v: float) -> int:
     return round(v * NM_PER_MM)
 
 
 def delete_checked(board: kipy.board.Board, ids: Sequence[str]) -> None:
-    """Delete items by id and raise unless KiCad deleted every one.
+    """Delete items by id, in requests of at most `CHUNK_SIZE`, and raise
+    unless KiCad deleted every one.
 
     kipy's remove_items discards the per-item results, so a refused deletion
-    would otherwise leave the old item under the new ones.
+    would otherwise leave the old item under the new ones. Every request is
+    sent before the check, so the error counts over all of `ids`.
     """
-    command = DeleteItems()
-    command.header.document.CopyFrom(board.document)
-    command.item_ids.extend(KIID(value=i) for i in ids)
-    response = board.client.send(command, DeleteItemsResponse)
-    statuses = {r.id.value: r.status for r in response.deleted_items}
+    statuses: dict[str, ItemDeletionStatus.ValueType] = {}
+    for chunk in batched(ids, CHUNK_SIZE, strict=False):
+        command = DeleteItems()
+        command.header.document.CopyFrom(board.document)
+        command.item_ids.extend(KIID(value=i) for i in chunk)
+        with _timed(f"a deletion of {_items(len(chunk))}"):
+            response = board.client.send(command, DeleteItemsResponse)
+        statuses.update((r.id.value, r.status) for r in response.deleted_items)
     names = {i: ItemDeletionStatus.Name(s) for i, s in statuses.items()}
     failed = [
         f"{i} ({names.get(i, 'no answer')})"
@@ -452,28 +522,34 @@ def delete_checked(board: kipy.board.Board, ids: Sequence[str]) -> None:
 
 
 def create_checked(board: kipy.board.Board, items: Sequence[Wrapper]) -> list[KIID]:
-    """Create items and raise if KiCad refuses any of them; return the ids
-    KiCad gave them, which the push keeps.
+    """Create items, in requests of at most `CHUNK_SIZE`, and raise if
+    KiCad refuses any of them; return the ids KiCad gave them, in the order
+    of `items`, which the push keeps.
 
     KiCad reports refusals per item, and kipy's create_items discards those
-    statuses, so a refused item would otherwise vanish silently.
+    statuses, so a refused item would otherwise vanish silently. Every
+    request is sent before the check, so the error counts over all of
+    `items`.
     """
-    command = CreateItems()
-    command.header.document.CopyFrom(board.document)
-    command.items.extend(pack_any(i.proto) for i in items)
-    response = board.client.send(command, CreateItemsResponse)
+    results: list[ItemCreationResult] = []
+    for chunk in batched(items, CHUNK_SIZE, strict=False):
+        command = CreateItems()
+        command.header.document.CopyFrom(board.document)
+        command.items.extend(pack_any(i.proto) for i in chunk)
+        with _timed(f"a creation of {_items(len(chunk))}"):
+            results += board.client.send(command, CreateItemsResponse).created_items
     refused = [
         r.status.error_message or ItemStatusCode.Name(r.status.code)
-        for r in response.created_items
+        for r in results
         if r.status.code != ItemStatusCode.ISC_OK
     ]
-    if refused or len(response.created_items) != len(items):
+    if refused or len(results) != len(items):
         reasons = f": {'; '.join(sorted(set(refused)))}" if refused else ""
         raise CreateItemsError(
-            f"KiCad created {len(response.created_items) - len(refused)} of "
+            f"KiCad created {len(results) - len(refused)} of "
             f"{len(items)} items{reasons}"
         )
-    return [cast(kbt.BoardItem, kbt.unwrap(r.item)).id for r in response.created_items]
+    return [cast(kbt.BoardItem, kbt.unwrap(r.item)).id for r in results]
 
 
 def push_checked(board: kipy.board.Board, commit: Commit, label: str) -> None:
@@ -485,7 +561,8 @@ def push_checked(board: kipy.board.Board, commit: Commit, label: str) -> None:
     dropped.
     """
     try:
-        board.push_commit(commit, label)
+        with _timed("the push"):
+            board.push_commit(commit, label)
     except KiCadConnectionError as e:
         raise CommitUncertainError(
             f"Committing '{label}' timed out or lost the connection to KiCad "
