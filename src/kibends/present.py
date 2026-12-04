@@ -452,9 +452,11 @@ def is_guidance(error: BaseException) -> bool:
     """Whether `error` tells the user what to do rather than reporting an
     error, so that the run's log would not help them: KiCad busy, a
     selection with nothing to run on, a board edited during the run, a
-    commit that may have landed and a plot without its extra. The panel
-    shows these without its error icon."""
+    commit that may have landed, a plot without its extra and the user's
+    own interrupt. The panel shows these without its error icon."""
     match error:
+        case KeyboardInterrupt():
+            return True
         case ApiError() if error.code == ApiStatusCode.AS_BUSY:
             return True
         case (

@@ -8212,7 +8212,7 @@ class TestRunLog:
         assert capsys.readouterr().err == ""
 
     @pytest.mark.usefixtures("sigint_handler")
-    def test_a_second_interrupt_names_the_file(
+    def test_an_interrupt_names_no_file(
         self,
         connect: Connector,
         monkeypatch: pytest.MonkeyPatch,
@@ -8225,8 +8225,8 @@ class TestRunLog:
 
         unhop_exit_message(log)
 
-        (path,) = run_files(run_logs)
-        assert RUN_LOG_MESSAGE.format(path=path) in capfd.readouterr().err
+        assert len(run_files(run_logs)) == 1
+        assert capfd.readouterr().err == ""
 
     def test_an_unexpected_failure_names_the_file_after_its_traceback(
         self,
