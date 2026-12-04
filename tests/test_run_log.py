@@ -1,9 +1,11 @@
+import errno
 import os
 import stat
 import sys
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 import pytest
 from loguru import logger
@@ -42,7 +44,7 @@ class TestRunLog:
             with run_log(operation) as path:
                 paths.append(path)
         assert len(set(paths)) == len(paths)
-        assert files(run_logs) == sorted(p.name for p in paths if p is not None)
+        assert files(run_logs) == [p.name for p in paths if p is not None]
 
     def test_keeps_the_newest_runs_and_no_other_file_is_touched(
         self, run_logs: Path
@@ -91,6 +93,33 @@ class TestRunLog:
             logger.info("the run")
         assert path is not None and "the run" in path.read_text()
         assert not [line for line in log if line.startswith("WARNING")]
+
+    def test_a_write_failing_mid_run_warns_once_and_the_run_goes_on(
+        self, monkeypatch: pytest.MonkeyPatch, log: list[str]
+    ) -> None:
+        real = run_log_module._open  # pyright: ignore[reportPrivateUsage]
+        files_opened: list[TextIO] = []
+
+        def opening(
+            directory: Path, operation: str, started: datetime
+        ) -> tuple[Path, TextIO]:
+            path, file = real(directory, operation, started)
+            files_opened.append(file)
+            return path, file
+
+        def full(_text: str) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(run_log_module, "_open", opening)
+        with run_log("smooth") as path:
+            logger.debug("before")
+            monkeypatch.setattr(files_opened[0], "write", full)
+            logger.debug("during")
+            logger.info("after")
+        assert path is not None and "before" in path.read_text()
+        warnings = [line for line in log if line.startswith("WARNING")]
+        assert len(warnings) == 1 and "No space left" in warnings[0]
+        assert "INFO after" in log[-2]
 
     def test_cuts_the_file_at_its_cap_with_a_notice_last(self, run_logs: Path) -> None:
         cap = 200
