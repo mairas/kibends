@@ -8089,7 +8089,7 @@ class TestUnhop:
         assert board.calls == []
 
     @pytest.mark.usefixtures("sigint_handler")
-    def test_the_first_interrupt_before_the_commit_stops_the_run(
+    def test_an_interrupt_before_the_commit_ends_it_with_nothing_committed(
         self,
         connect: Connector,
         monkeypatch: pytest.MonkeyPatch,
@@ -8099,21 +8099,9 @@ class TestUnhop:
         board = connect.to(unhop_board(unhopping()))
         monkeypatch.setattr(unhop_module, "find", interrupting(1, unhop_module.find))
 
-        run_unhop()
-
-        assert board.calls == []
-        assert capfd.readouterr() == ("", NOTICE)
-        assert "INFO Stopped: nothing committed\n" in log
-
-    @pytest.mark.usefixtures("sigint_handler")
-    def test_a_second_interrupt_before_the_commit_commits_nothing(
-        self, connect: Connector, monkeypatch: pytest.MonkeyPatch, log: list[str]
-    ) -> None:
-        board = connect.to(unhop_board(unhopping()))
-        monkeypatch.setattr(unhop_module, "find", interrupting(2, unhop_module.find))
-
         assert unhop_exit_message(log) == "ERROR Interrupted: nothing committed\n"
         assert board.calls == []
+        assert capfd.readouterr().err == ""
 
     def test_an_interrupt_during_the_push_may_have_landed(
         self, connect: Connector, log: list[str]

@@ -18,8 +18,8 @@ selecting the moved tracks. The commit re-reads every item it deletes
 and both A tracks, but not copper added at the vias' centres between the
 read and the push, a window `smooth`'s commit leaves too. `run_unhop`
 tells `on_stage` `Stage.READING`, then `Stage.COMMITTING` when there is
-something to commit; a caller's `stop`, asked before the commit, ends the
-run with nothing committed.
+something to commit. It takes no stop: nearly all of a run is KiCad
+answering requests, which a stop could not interrupt.
 Positions in the report stay in the board frame; the `coords.UserFrame` it
 carries is what messages print them in.
 """
@@ -77,9 +77,6 @@ class UnhopReport:
     frame: UserFrame
     """The frame to print positions in; the report's stay in the board
     frame."""
-    stopped: bool = False
-    """Whether the caller's stop ended the run before the commit, which
-    then leaves `removed` empty and `left` zero."""
 
     @property
     def committed(self) -> bool:
@@ -97,9 +94,7 @@ class UnhopReport:
 
 
 def run_unhop(
-    *,
-    stop: Callable[[], bool] | None = None,
-    on_stage: Callable[[Stage], None] = lambda _stage: None,
+    *, on_stage: Callable[[Stage], None] = lambda _stage: None
 ) -> UnhopReport:
     """Remove the detours selected in KiCad, or every one on the board
     when nothing is selected, in one commit; a selection's run then selects
@@ -125,8 +120,6 @@ def run_unhop(
     judged = _judged(board, found, tracks, vias)
     for detour, reason in judged.left:
         logger.debug(f"Left {_described(detour, frame)}: {reason.value}")
-    if stop is not None and stop():
-        return UnhopReport((), 0, scope, frame, stopped=True)
     report = UnhopReport(
         tuple(_removed(d) for d in judged.moved), len(judged.left), scope, frame
     )

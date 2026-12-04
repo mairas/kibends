@@ -261,18 +261,6 @@ class TestRunUnhop:
 
         assert board.calls == []
 
-    def test_a_stop_before_the_commit_commits_nothing(self, connect: Connect) -> None:
-        board = connect(detour_board(bent("h", 5)))
-        stages: list[Stage] = []
-
-        report = unhop.run_unhop(stop=lambda: True, on_stage=stages.append)
-
-        assert report == UnhopReport(
-            (), 0, ScopeKind.BOARD, UserFrame(GRID_ORIGIN), stopped=True
-        )
-        assert board.calls == []
-        assert stages == [Stage.READING]
-
     def test_a_selection_of_no_tracks_or_vias_is_refused(
         self, connect: Connect
     ) -> None:

@@ -77,7 +77,6 @@ MAX_SPACING = 0.1
 obstacle fields' MAX_EDGE_LENGTH are tuned to it."""
 DEFAULT_SCHEDULE = (*DEFAULT_SETTINGS.coarse_spacings, DEFAULT_SETTINGS.spacing)
 
-STOPPED_MESSAGE = "Stopped: nothing committed"
 BUSY_MESSAGE = (
     "KiCad is busy — close any open tool or dialog in the PCB editor and retry"
 )
@@ -478,9 +477,7 @@ def error_message(error: BaseException) -> str:
 
 def unhop_headline(report: UnhopReport) -> str:
     """An unhop run's outcome in one line: what it removed, else how many
-    detours it left, else that it found none; or that it stopped."""
-    if report.stopped:
-        return STOPPED_MESSAGE
+    detours it left, else that it found none."""
     if report.removed:
         return (
             f"Removed {counted(len(report.removed), 'detour')} "
