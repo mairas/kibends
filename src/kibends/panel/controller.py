@@ -10,7 +10,8 @@ those three, not Unhop, which has no fields, and its message shows once
 the user has left the field (`leave`). Only a smooth stops: Stop works
 while it can still stop (`run.STOPPABLE_STAGES`), until simplifying, and
 closing then asks first. An unhop, a few seconds of reading KiCad, has no
-Stop, and closing during one waits for it to end without asking.
+Stop, and closing during one waits for it to end without asking. A run
+that fails drops a pending close, so the window stays open on the failure.
 
 Smooth's progress line (`progress_line`) and its elapsed time follow the
 latest smooth, and are empty while an unhop runs; an unhop's progress
@@ -870,7 +871,7 @@ class Controller:
     def close(self) -> bool:
         """Whether the window may close now. Mid-run it may not: a smooth
         that can still stop is stopped, and `closable` hears when the run
-        has ended."""
+        has ended, unless it failed."""
         if self._state in _IN_RUN:
             if not self._closing:
                 self._closing = True
@@ -1100,6 +1101,9 @@ class Controller:
                 return "committing"
 
     def _end(self, state: State, outcome: Outcome) -> None:
+        if state is State.FAILED:
+            # The user must see a failure, "may have landed" above all.
+            self._closing = False
         self._state = state
         self._outcome = outcome
         self._ended = self._clock()

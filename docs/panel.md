@@ -160,7 +160,9 @@ disabled and Esc does nothing while it runs.
 
 Closing the window while a smooth can still stop asks whether to stop it
 and close. Later in a smooth, and during an unhop, the window closes when
-the run ends. If the smooth reaches the point where it can no longer stop
+the run ends, unless the run fails: then it stays open on the failure,
+which may say the commit may have landed, and closing again closes it. If
+the smooth reaches the point where it can no longer stop
 while the question is open, the question goes away and the window stays
 open on the run's outcome.
 

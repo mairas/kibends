@@ -2157,18 +2157,42 @@ class TestClose:
         assert stops == [False]
         assert p.closed == [True]
 
-    def test_after_a_failure_mid_close_it_closes(self) -> None:
+    def test_after_a_failure_mid_close_it_stays_open_on_the_failure(self) -> None:
         p = opened()
+        c = p.controller
 
         def during(stage: Stage) -> None:
             if stage is Stage.OPTIMIZING:
-                p.controller.close()
+                c.close()
 
         p.scripted.outcome = KiCadConnectionError("gone")
         p.scripted.during = during
-        p.controller.smooth()
+        c.smooth()
 
-        assert p.closed == [True]
+        assert p.closed == []
+        assert c.state is State.FAILED
+        assert c.progress_line == Line("Failed", " while committing")
+        assert not c.close_asks
+        assert c.close()
+
+    def test_after_an_unhop_push_failure_mid_close_it_stays_open(self) -> None:
+        p = opened()
+        c = p.controller
+        p.unhopping.outcome = CommitUncertainError(
+            "Lost the connection; it may have landed"
+        )
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.READING:
+                c.close()
+
+        p.unhopping.during = during
+        c.unhop()
+
+        assert p.closed == []
+        assert outcome(c).title == "The commit may have landed"
+        assert c.status(Operation.UNHOP) == "The commit may have landed · just now"
+        assert c.close()
 
     def test_no_probes_after_closing(self) -> None:
         probes = Answers([ten_tracks_four_vias()])

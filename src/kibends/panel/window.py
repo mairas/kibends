@@ -29,7 +29,8 @@ parks it on the window. Either way it goes back to the button of the
 operation that ran as it ends. Esc stops a smooth, does nothing during an
 unhop, and never closes the window. Closing while a smooth can still
 stop asks first; later in a smooth, and throughout an unhop, the window
-waits for the run to end (`Controller.close`). A question still open
+waits for the run to end and closes then, unless the run failed
+(`Controller.close`). A question still open
 when the smooth can no longer stop goes away unanswered, and the window
 stays open on the outcome.
 
