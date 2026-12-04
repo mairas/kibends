@@ -54,6 +54,8 @@ from kibends.panel.controller import (
     FREE_VIAS_CAPTION,
     IDLE_HINT,
     MINUS,
+    MOVING_ON,
+    NEXT_LEVEL,
     NO_BOARD,
     NO_OPTIMIZATION,
     NO_RUN_YET,
@@ -153,6 +155,7 @@ class Scripted:
     during: Callable[[Stage], None] = lambda _stage: None
     options: list[SmoothOptions] = field(default_factory=list[SmoothOptions])
     stop: Callable[[], bool] | None = None
+    skip: Callable[[], bool] | None = None
 
     def __call__(
         self,
@@ -160,11 +163,13 @@ class Scripted:
         on_optimized: Callable[[OptimizerReport], None] = lambda _report: None,
         *,
         stop: Callable[[], bool] | None = None,
+        skip: Callable[[], bool] | None = None,
         on_stage: Callable[[Stage], None] = lambda _stage: None,
         on_progress: Callable[[Progress], None] | None = None,
     ) -> RunReport:
         self.options.append(options)
         self.stop = stop
+        self.skip = skip
         for stage in self.stages:
             on_stage(stage)
             if stage is Stage.OPTIMIZING and on_progress is not None:
@@ -1453,6 +1458,147 @@ class TestStop:
         c.stop()
 
         assert c.state is State.IDLE
+
+
+def levels_seen(p: Panel) -> list[tuple[int | None, bool]]:
+    """After each change while optimizing, the level the progress line
+    shows, None before any, and whether Next level is on."""
+    seen: list[tuple[int | None, bool]] = []
+    c = p.controller
+
+    def watch() -> None:
+        if c.state is State.RUNNING and c.progress_line.bold == "Optimizing":
+            line = c.progress_line.rest
+            level = next((n for n in range(1, 4) if f"level {n} of" in line), None)
+            seen.append((level, c.next_level_enabled))
+
+    p.watchers.append(watch)
+    return seen
+
+
+class TestNextLevel:
+    def test_is_on_only_while_optimizing_before_the_final_level(self) -> None:
+        p = opened()
+        p.scripted.progress = LEVELLED
+        seen = levels_seen(p)
+        c = p.controller
+        assert not c.next_level_enabled
+
+        c.smooth()
+
+        # Off while it sets up, before any progress.
+        assert set(seen) == {(None, False), (1, True), (2, True), (3, False)}
+        assert not c.next_level_enabled
+
+    def test_is_off_at_one_spacing(self) -> None:
+        p = opened()
+        seen = levels_seen(p)
+
+        p.controller.smooth()
+
+        assert seen
+        assert not any(on for _, on in seen)
+
+    def test_is_off_before_optimizing_and_after(self) -> None:
+        p = opened()
+        p.scripted.progress = LEVELLED
+        c = p.controller
+        states: list[tuple[Stage, bool]] = []
+        p.scripted.during = lambda stage: states.append((stage, c.next_level_enabled))
+
+        c.smooth()
+
+        assert [on for stage, on in states if stage is not Stage.OPTIMIZING] == [
+            False
+        ] * (len(STAGES) - 1)
+
+    def test_a_press_asks_once_and_turns_it_off_until_the_next_level(
+        self,
+    ) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED
+        asked: list[bool] = []
+        shown: list[tuple[bool, str]] = []
+        pressed: list[bool] = []
+
+        def watch() -> None:
+            last = c.progress_line.rest
+            if "iteration 1" in last and not pressed:
+                pressed.append(True)
+                c.next_level()
+                run = p.scripted
+                assert run.skip is not None
+                asked.extend([run.skip(), run.skip()])
+                shown.append((c.next_level_enabled, c.next_level_label))
+            if "iteration 3" in last and len(shown) == 1:
+                shown.append((c.next_level_enabled, c.next_level_label))
+
+        p.watchers.append(watch)
+        c.smooth()
+
+        assert asked == [True, False]
+        assert shown == [(False, MOVING_ON), (True, NEXT_LEVEL)]
+
+    def test_a_press_while_it_is_off_asks_nothing(self) -> None:
+        p = opened()
+        c = p.controller
+
+        c.next_level()
+        c.smooth()
+
+        run = p.scripted
+        assert run.skip is not None and not run.skip()
+
+    def test_a_stop_turns_it_off(self) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED
+        p.scripted.outcome = STOPPED
+        after: list[bool] = []
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.OPTIMIZING:
+                c.stop()
+                after.append(c.next_level_enabled)
+                c.next_level()
+
+        p.scripted.during = during
+        c.smooth()
+
+        assert after == [False]
+        run = p.scripted
+        assert run.skip is not None and not run.skip()
+
+    def test_a_stop_after_a_press_no_longer_says_it_moves_on(self) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED[:2]
+        p.scripted.outcome = STOPPED
+        labels: list[str] = []
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.OPTIMIZING:
+                c.next_level()
+                labels.append(c.next_level_label)
+                c.stop()
+                labels.append(c.next_level_label)
+
+        p.scripted.during = during
+        c.smooth()
+
+        assert labels == [MOVING_ON, NEXT_LEVEL]
+        assert c.next_level_label == NEXT_LEVEL
+
+    def test_is_off_during_an_unhop(self) -> None:
+        p = opened()
+        c = p.controller
+        seen: list[bool] = []
+        p.unhopping.during = lambda _stage: seen.append(c.next_level_enabled)
+
+        c.unhop()
+
+        assert seen == [False, False]
 
 
 class TestUnhop:

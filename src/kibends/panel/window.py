@@ -10,11 +10,11 @@ free vias and Allow via in pad, then the rest behind an Advanced fold,
 folded at launch) and, outside its fold, its status line, the graph's
 header and graph (`curve`), which appear when the first smooth starts and
 then stay, then its progress line with the elapsed time and, under it,
-Stop. The Unhop card, folded at launch, holds what Unhop does and,
-outside its fold, its status line, which shows an unhop's stage and time
-while it runs. Unhop is enabled whenever the panel can run, whatever
-Smooth's fields hold. It mirrors its `Controller` on
-every change and keeps no state of its own beyond what the widgets hold,
+Next level and Stop, right-aligned on one row. The Unhop card, folded at
+launch, holds what Unhop does and, outside its fold, its status line,
+which shows an unhop's stage and time while it runs. Unhop is enabled
+whenever the panel can run, whatever Smooth's fields hold. It mirrors its
+`Controller` on every change and keeps no state of its own beyond what the widgets hold,
 which parts are open and whether the run's warnings are shown: each edit
 hands the controller the fields as typed, each field the user leaves is
 reported (`leave`), and each refresh sets the widgets from the
@@ -23,8 +23,9 @@ ticks the controller ten times a second, which sends the probe and keeps
 the elapsed time and the status lines' ages moving.
 
 Return activates the focused button or checkbox and otherwise does
-nothing, as in kistitch; it never activates Stop, so it never stops a
-run. Focus moves to Stop as a smooth starts; an unhop, which has no Stop,
+nothing, as in kistitch; it never activates Stop or Next level, so it
+never changes a run; Next level takes its mnemonic, N, or a click.
+Focus moves to Stop as a smooth starts; an unhop, which has no Stop,
 parks it on the window. Either way it goes back to the button of the
 operation that ran as it ends. Esc stops a smooth, does nothing during an
 unhop, and never closes the window. Closing while a smooth can still
@@ -107,6 +108,8 @@ from kibends.panel.card import (
 )
 from kibends.panel.controller import (
     ADVANCED,
+    MOVING_ON,
+    NEXT_LEVEL,
     STOP,
     STOPPING,
     UNHOP_TIP,
@@ -619,6 +622,8 @@ class PanelWindow(QWidget):
         self.activity = QWidget()
         self.report = ReportArea()
         self.stop_button = QPushButton(f"&{STOP}")
+        self.next_button = QPushButton(f"&{NEXT_LEVEL}")
+        self.next_button.setToolTip(self.controller.next_level_tip)
         self.captions: list[QLabel] = [
             self.ground_caption,
             self.free_vias_caption,
@@ -651,6 +656,7 @@ class PanelWindow(QWidget):
         for card in (self.smooth_card, self.unhop_card):
             card.folded.connect(self._fit)
         self.stop_button.clicked.connect(self.controller.stop)
+        self.next_button.clicked.connect(self.controller.next_level)
         QShortcut(QKeySequence.StandardKey.Close, self).activated.connect(self.close)
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_MS)
@@ -782,6 +788,7 @@ class PanelWindow(QWidget):
         activity.addLayout(progress)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
+        buttons.addWidget(self.next_button)
         buttons.addWidget(self.stop_button)
         activity.addLayout(buttons)
         self.smooth_card.add_below(self.activity)
@@ -800,6 +807,18 @@ class PanelWindow(QWidget):
         )
         for button in actions:
             button.setMinimumWidth(width)
+        # As wide as either of its labels needs, so that it keeps its width,
+        # but no narrower than the others.
+        metrics = self.next_button.fontMetrics()
+        self.next_button.setMinimumWidth(
+            max(
+                width,
+                *(
+                    metrics.horizontalAdvance(t) + STOPPING_PAD
+                    for t in (NEXT_LEVEL, MOVING_ON)
+                ),
+            )
+        )
         for label in self.captions:
             label.setFont(small(label.font()))
 
@@ -816,6 +835,7 @@ class PanelWindow(QWidget):
             *(self.edits[f] for f in Field if f in ADVANCED and f is not Field.SPACING),
             self.edits[Field.SPACING],
             self.restore,
+            self.next_button,
             self.stop_button,
             self.unhop_card.fold,
             self.unhop_button,
@@ -920,11 +940,14 @@ class PanelWindow(QWidget):
         label = c.stop_label
         self.stop_button.setText(f"&{label}" if label == STOP else label)
         self.stop_button.setToolTip(c.stop_tip)
+        label = c.next_level_label
+        self.next_button.setText(f"&{label}" if label == NEXT_LEVEL else label)
         self._enable_buttons(
             {
                 self.smooth_button: c.smooth_enabled,
                 self.unhop_button: c.unhop_enabled,
                 self.stop_button: c.stop_enabled,
+                self.next_button: c.next_level_enabled,
             },
             self.smooth_button
             if c.operation is Operation.SMOOTH
@@ -1020,9 +1043,12 @@ class PanelWindow(QWidget):
         key = event.key()
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             focus = self.focusWidget()
-            # Never Stop: focus moves to it as a run starts, and a second
-            # or held Return must not stop the run; Esc stops.
-            if isinstance(focus, QAbstractButton) and focus is not self.stop_button:
+            # Never Stop or Next level: focus moves to Stop as a run starts,
+            # and a second or held Return must not change the run; Esc stops.
+            if isinstance(focus, QAbstractButton) and focus not in (
+                self.stop_button,
+                self.next_button,
+            ):
                 focus.click()
             event.accept()
         elif key == Qt.Key.Key_Escape:

@@ -32,6 +32,7 @@ from test_panel_controller import (
 )
 from test_panel_probe import prober, ten_tracks_four_vias
 
+from kibends.optimize import Progress
 from kibends.panel.controller import (
     FREE_VIAS_CAPTION,
     MINUS,
@@ -227,6 +228,20 @@ class TestLayout:
         ]
         assert tops == sorted(tops)
 
+    def test_next_level_sits_left_of_stop_on_its_row(self, window: Make) -> None:
+        w = window(Scripted())
+        w.smooth_button.click()
+        settle()
+        nxt, stop = (
+            b.mapTo(w, b.rect().topLeft()) for b in (w.next_button, w.stop_button)
+        )
+
+        assert w.smooth_card.isAncestorOf(w.next_button)
+        assert nxt.y() == stop.y()
+        assert nxt.x() + w.next_button.width() <= stop.x()
+        assert w.next_button.text() == "&Next level"
+        assert w.next_button.toolTip()
+
     def test_has_its_default_and_least_width(self, window: Make) -> None:
         w = window(Scripted())
 
@@ -312,6 +327,7 @@ class TestLayout:
             w.edits[Field.ATTRACTION_RANGE],
             w.edits[Field.SPACING],
             w.restore,
+            w.next_button,
             w.stop_button,
             w.unhop_card.fold,
             w.unhop_button,
@@ -619,6 +635,59 @@ class TestRunning:
         assert f"{MINUS}2.50 mm" in shown
         # The run is over: only Run is on.
         assert not w.stop_button.isEnabled() and w.smooth_button.isEnabled()
+
+    @pytest.mark.parametrize(
+        ("progress", "on"), [(LEVELLED[:3], True), (LEVELLED, False)]
+    )
+    def test_next_level_is_on_only_before_the_final_level(
+        self, window: Make, progress: tuple[Progress, ...], on: bool
+    ) -> None:
+        seen: list[bool] = []
+        run = Scripted(progress=progress)
+        w = window(run)
+        assert not w.next_button.isEnabled()
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.OPTIMIZING:
+                seen.append(w.next_button.isEnabled())
+
+        run.during = during
+        w.smooth_button.click()
+        settle()
+
+        assert seen == [on]
+        assert not w.next_button.isEnabled()
+
+    def test_next_level_asks_once_and_return_never_presses_it(
+        self, window: Make
+    ) -> None:
+        asked: list[bool] = []
+        run = Scripted(progress=LEVELLED[:3])
+        w = window(run)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is not Stage.OPTIMIZING:
+                return
+            assert run.skip is not None
+            w.next_button.setFocus()
+            QTest.keyClick(w.next_button, Qt.Key.Key_Return)
+            settle()
+            asked.append(run.skip())
+            w.next_button.click()
+            settle()
+            asked.extend([run.skip(), run.skip(), w.next_button.isEnabled()])
+            labels.append(w.next_button.text())
+
+        labels: list[str] = []
+        run.during = during
+        w.smooth_button.click()
+        settle()
+
+        assert asked == [False, True, False, False]
+        assert labels == ["Moving on…"]
+        assert w.next_button.text() == "&Next level"
 
     def test_return_on_smooth_runs(self, window: Make) -> None:
         run = Scripted()

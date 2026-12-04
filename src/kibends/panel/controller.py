@@ -13,6 +13,14 @@ closing then asks first. An unhop, a few seconds of reading KiCad, has no
 Stop, and closing during one waits for it to end without asking. A run
 that fails drops a pending close, so the window stays open on the failure.
 
+Next level asks a smooth to leave the coarse spacing level it optimizes at
+for the next, as the time limit does when it runs out at a coarse level
+(`optimize.optimize_chains`, its `skip`, which reads each press once). It
+is on while Stop is and the smooth optimizes before its final level, by
+the level and level count of its latest progress; once pressed it stays
+off, its label saying the run is moving on, until the progress shows
+another level.
+
 Smooth's progress line (`progress_line`) and its elapsed time follow the
 latest smooth until an unhop starts, are empty while the unhop runs and
 say "Ready" after it; an unhop's progress shows in its status line instead
@@ -141,6 +149,12 @@ STOP = "Stop"
 STOPPING = "Stopping…"
 STOP_TIP = "Stop optimizing and commit the best result so far (Esc)"
 CLOSE_QUESTION = "Stop it and commit the best result so far, then close?"
+NEXT_LEVEL = "Next level"
+NEXT_LEVEL_TIP = (
+    "End this spacing level and go on at the next, finer one "
+    "from the best result so far"
+)
+MOVING_ON = "Moving on…"
 
 NO_RUN_YET = "Track length change appears here during a run"
 NO_OPTIMIZATION = "No optimization ran"
@@ -247,6 +261,7 @@ class RunSmooth(Protocol):
         on_optimized: Callable[[OptimizerReport], None] = ...,
         *,
         stop: Callable[[], bool] | None = ...,
+        skip: Callable[[], bool] | None = ...,
         on_stage: Callable[[Stage], None] = ...,
         on_progress: Callable[[Progress], None] | None = ...,
     ) -> RunReport: ...
@@ -268,6 +283,14 @@ class Spawn(Protocol):
 
 def text(line: Line) -> str:
     return line.bold + line.rest
+
+
+def _take(flag: threading.Event) -> bool:
+    """Whether `flag` is set, clearing it, so that each press is read once."""
+    if not flag.is_set():
+        return False
+    flag.clear()
+    return True
 
 
 def signed(value: float, decimals: int) -> str:
@@ -355,6 +378,9 @@ class Controller:
         """Each operation's latest result for its status line, and when."""
         self._stage: Stage | None = None
         self._stop = threading.Event()
+        self._skip = threading.Event()
+        self._skip_level: int | None = None
+        """The level Next level was last pressed at in this run."""
         self._run_scope = Line("")
         self._run_board = False
         """Whether the run reads the whole board."""
@@ -528,6 +554,39 @@ class Controller:
     @property
     def stop_tip(self) -> str:
         return STOP_TIP
+
+    @property
+    def next_level_enabled(self) -> bool:
+        """Whether Next level is on: while a smooth that can still stop
+        optimizes before its final level, and has not been asked to leave
+        the level it is at."""
+        last = self._last
+        return (
+            self.stop_enabled
+            and self._stage is Stage.OPTIMIZING
+            and last is not None
+            and last.level < last.levels - 1
+            and not self._going_on
+        )
+
+    @property
+    def _going_on(self) -> bool:
+        """Whether Next level was pressed at the level the smooth's latest
+        progress shows."""
+        last = self._last
+        return last is not None and last.level == self._skip_level
+
+    @property
+    def next_level_tip(self) -> str:
+        return NEXT_LEVEL_TIP
+
+    @property
+    def next_level_label(self) -> str:
+        """Next level, or, once pressed at the level the progress shows and
+        while the smooth still optimizes and is not stopping, that it is
+        moving on to the next."""
+        optimizing = self.stop_enabled and self._stage is Stage.OPTIMIZING
+        return MOVING_ON if optimizing and self._going_on else NEXT_LEVEL
 
     @property
     def close_question(self) -> str:
@@ -775,10 +834,12 @@ class Controller:
         self._begin(Operation.SMOOTH)
         run = self._smooth
         post = self._post
+        skip = partial(_take, self._skip)
         self._launch(
             lambda stop, on_stage: run(
                 options,
                 stop=stop,
+                skip=skip,
                 on_stage=on_stage,
                 on_progress=lambda p: post(partial(self._progressed, p)),
             )
@@ -802,6 +863,8 @@ class Controller:
         self._state = State.RUNNING
         self._stage = None
         self._stop = threading.Event()
+        self._skip = threading.Event()
+        self._skip_level = None
         self._started = self._clock()
         self._ended = None
         self._outcome = None
@@ -855,6 +918,16 @@ class Controller:
             return
         self._stop.set()
         self._state = State.STOPPING
+        self._notify()
+
+    def next_level(self) -> None:
+        """Ask the smooth to leave the coarse level it optimizes at for the
+        next, once, if Next level is on."""
+        last = self._last
+        if last is None or not self.next_level_enabled:
+            return
+        self._skip.set()
+        self._skip_level = last.level
         self._notify()
 
     def close(self) -> bool:
