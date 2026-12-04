@@ -13,11 +13,13 @@ import scenarios
 from conftest import (
     NM_ROUNDING,
     PAD_HALF_SIZE,
+    TEXT_HALF_HEIGHT,
     FakeBoard,
     build_via_obstacles,
     kipy_arc,
     kipy_pad,
     kipy_rectangle,
+    kipy_text,
     kipy_track,
     kipy_via,
     layer_snapshot,
@@ -109,6 +111,20 @@ def test_a_pad_of_another_net_beside_a_route_is_refused_by_name() -> None:
     assert violation.at[1] == 0.0
     # Along the pad's flat side the route is as deep everywhere.
     assert abs(violation.at[0] - 5.0) <= half
+
+
+@pytest.mark.parametrize("net", ["SIG", ""], ids=["of a net", "of no net"])
+def test_a_route_across_copper_text_is_refused_naming_the_text(net: str) -> None:
+    snap = layer_snapshot(FakeBoard(texts=[kipy_text("LOGO", 5.0, 0.0)]), "F.Cu")
+    field = build_obstacles(snap, net, PAIR_WIDTH)
+    chain = selected("chain", net, field, (0.0, 0.0), (10.0, 0.0))
+
+    (violation,) = refused(
+        lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+    )
+
+    assert (violation.subject, violation.obstacle) == ("chain", "copper text 'LOGO'")
+    assert violation.distance == pytest.approx(-(PAIR_WIDTH / 2 + TEXT_HALF_HEIGHT))
 
 
 RADIUS = 1.0

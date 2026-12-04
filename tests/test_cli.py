@@ -44,6 +44,7 @@ from conftest import (
     kipy_group,
     kipy_pad,
     kipy_rect,
+    kipy_text,
     kipy_track,
     kipy_via,
     kipy_zone,
@@ -2289,6 +2290,26 @@ class TestSeveralChains:
         assert "overlaps SIG2" not in message
         assert f" is {apart:.3f} mm from SIG2 on F.Cu" in message
         assert f"{CLEARANCE:.3f} mm required" in message
+
+    def test_a_chain_of_no_net_across_copper_text_is_refused_naming_it(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # KiCad's DRC counts copper text as sharing no net, not even with
+        # copper of no net.
+        loose = [kipy_track("a", "", (0, 0), (10, 0), width=WIDTH)]
+        board = connect.to(
+            CommitBoard(
+                selection=list(loose),
+                tracks=list(loose),
+                texts=[kipy_text("LOGO", 5, 0)],
+            )
+        )
+
+        message = exit_message(log)
+
+        assert board.calls == []
+        assert message.startswith(f"ERROR {INSIDE_MESSAGE}")
+        assert "copper text 'LOGO'" in message
 
     def test_run_function_reports_each_chain(
         self, connect: Connector, monkeypatch: pytest.MonkeyPatch
@@ -5564,6 +5585,22 @@ class TestFreeVias:
             f"DEBUG Added free via g at ({x - origin_x:.3f}, {y - origin_y:.3f})\n"
             in log
         )
+
+    def test_a_via_of_no_net_in_a_pour_of_no_net_is_not_added(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        # KiCad's fill of a zone with no net connects nothing.
+        board = free_via_board()
+        ground_via(board).net = kbt.Net(name="")
+        (plane,) = board.zones
+        plane.proto.copper_settings.net.name = ""
+        connect.to(board)
+
+        run("--dry-run", ADD)
+
+        (report,) = reports
+        assert report.scope.added_vias == 0
+        assert "g" not in {v.id for v in report.vias}
 
     def test_a_free_via_beyond_the_range_is_not_added(
         self, connect: Connector, reports: list[pipeline.RunReport]

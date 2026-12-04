@@ -54,7 +54,9 @@ from shapely.geometry.base import BaseGeometry
 from kibends import snapshot as snapshot_module
 from kibends.chain import NM_PER_MM, AnchoredCopper, SameNetTrack, Segment
 from kibends.coords import UserFrame
+from kibends.pairs import complementary_net
 from kibends.snapshot import (
+    TEXT_NET,
     Arc,
     BoardSnapshot,
     Disc,
@@ -810,11 +812,47 @@ class TestGraphicsAndText:
             "copper text 'TOP'",
             "copper text 'R1'",
         ]
-        assert all(g.net == "" for g in graphics)
+        assert all(g.net == TEXT_NET for g in graphics)
         assert graphics[0].geometry.area == pytest.approx(
             4 * TEXT_HALF_WIDTH * TEXT_HALF_HEIGHT
         )
         assert graphics[1].geometry.contains(Point(5, 5))
+
+    def test_text_matches_no_net_and_keeps_the_default_clearance(self) -> None:
+        fake = FakeBoard(
+            texts=[kipy_text("TOP", 10, 10)],
+            netclasses={"SIG": netclass("Wide", 0.5)},
+        )
+
+        snap = snapshot(fake)
+
+        (text,) = snap.graphics
+        assert text.net not in {"", "SIG"}
+        assert snap.clearance(text.net) == snap.default_clearance
+        assert complementary_net(TEXT_NET) is None
+
+    def test_netclass_request_asks_for_neither_text_nor_no_net(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeBoard(
+            texts=[kipy_text("TOP", 10, 10)],
+            tracks=[
+                kipy_track("loose", "", (0, 0), (1, 0)),
+                kipy_track("sig", "SIG", (0, 1), (1, 1)),
+            ],
+        )
+        asked: list[str] = []
+        answer = fake.get_netclass_for_nets
+
+        def recording(nets: Sequence[kbt.Net]) -> dict[str, NetClass]:
+            asked.extend(n.name for n in nets)
+            return answer(nets)
+
+        monkeypatch.setattr(fake, "get_netclass_for_nets", recording)
+
+        snapshot(fake)
+
+        assert asked == ["SIG"]
 
     def test_text_the_api_cannot_render_is_skipped_with_a_warning(
         self, log: list[str]
@@ -1788,6 +1826,34 @@ class TestPadConnections:
 
 MOVED = kipy_track("t", "SIG", (2, 5), (8, 5), layer=BL.BL_B_Cu)
 """A B.Cu track that a run would move to F.Cu, 0.25 mm wide."""
+
+
+class TestZonesOfNoNet:
+    """KiCad's fill of a zone with no net connects nothing and keeps the
+    zone clearance from copper of no net."""
+
+    @pytest.mark.parametrize("net", ["SIG", ""], ids=["of a net", "of no net"])
+    def test_a_pour_is_a_via_s_zone_only_of_a_net(self, net: str) -> None:
+        via = kipy_via("v", net, 5, 5)
+        pour = kipy_copper_zone("pour", net, kipy_rect(0, 0, 10, 10), [BL.BL_F_Cu])
+        fake = FakeBoard(selection=[via], vias=[via], zones=[pour])
+        (read,) = read_selection(board(fake)).vias
+
+        found = BoardSnapshot.read(board(fake), ["F.Cu"], [read]).via_zones["v"]
+
+        assert [z.name for z in found] == (["pour"] if net else [])
+
+    def test_overlapping_zones_of_no_net_leave_out_the_one_filling_first(
+        self,
+    ) -> None:
+        low = kipy_copper_zone("low", "", kipy_rect(0, 0, 10, 10), [BL.BL_F_Cu])
+        high = kipy_copper_zone("high", "", kipy_rect(5, 0, 10, 10), [BL.BL_F_Cu])
+        high.priority = 1
+        zones = [low, high]
+        region = snapshot_module._zone_region  # pyright: ignore[reportPrivateUsage]
+
+        assert region(zones, low, LAYER).equals(box(0, 0, 5, 10))
+        assert region(zones, high, LAYER).equals(box(5, 0, 10, 10))
 
 
 def moved_zones(*zones: kbt.Zone) -> Mapping[str, bool]:

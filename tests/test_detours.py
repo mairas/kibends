@@ -15,9 +15,11 @@ from conftest import (
     kipy_pad,
     kipy_rect,
     kipy_segment,
+    kipy_text,
     kipy_track,
     kipy_via,
 )
+from kipy.geometry import PolygonWithHoles
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
 
@@ -328,6 +330,13 @@ class TestJudge:
 
         assert outcome(judge(fake)) == NOTHING
 
+    def test_copper_text_touching_a_path_of_no_net_does_not_count(self) -> None:
+        # KiCad's DRC counts copper text as sharing no net.
+        fake = board_of(straight(net=""))
+        fake.texts = [kipy_text("LOGO", 7.5, 5.5, layer=B)]
+
+        assert outcome(judge(fake)) == ([HOP], [])
+
     def test_a_pad_on_a_joint_makes_it_none(self) -> None:
         bent = hop("h", [(5, 5), (7.5, 6), (10, 5)])
         pad = kipy_pad("pad", "SIG", 7.5, 6, layers=(B,))
@@ -362,6 +371,21 @@ class TestJudge:
         assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
             Reason.ZONE
         )
+
+    @pytest.mark.parametrize(
+        ("outline", "layer"),
+        [(kipy_rect(9.8, 5.2, 12, 8), F), (kipy_rect(7, 5, 8, 8), B)],
+        ids=["reaching a via", "meeting the path"],
+    )
+    def test_a_zone_of_no_net_leaves_no_detour_of_no_net(
+        self, outline: PolygonWithHoles, layer: BL.ValueType
+    ) -> None:
+        # KiCad's fill of a zone with no net connects nothing.
+        zone = kipy_copper_zone("z", "", outline, [layer])
+
+        judged = judge(board_of(straight(net=""), zones=[zone]))
+
+        assert outcome(judged) == ([HOP], [])
 
     def test_another_nets_zone_where_the_path_lands_does_not_leave_it(
         self,
@@ -464,6 +488,12 @@ class TestClearance:
         judged = judge(board_of(straight(), tracks=[crossing]))
 
         assert outcome(judged) == left_for(Reason.CLEARANCE)
+
+    def test_copper_text_where_a_path_of_no_net_lands_leaves_it(self) -> None:
+        fake = board_of(straight(net=""))
+        fake.texts = [kipy_text("LOGO", 7.5, 5.5, layer=F)]
+
+        assert outcome(judge(fake)) == left_for(Reason.CLEARANCE)
 
     def test_its_own_nets_copper_where_the_path_lands_does_not_count(self) -> None:
         crossing = kipy_track("x", "SIG", (7.5, 3), (7.5, 4.8))

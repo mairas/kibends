@@ -247,6 +247,9 @@ copper there, so that the next refill connects it again. kibends works
 from the zone outlines and priorities, not from the current fill, which
 may be out of date.
 
+A zone with no net connects nothing, as KiCad fills it, so it is no
+via's zone, not even of a via with no net.
+
 Thermal reliefs, island removal, hatched fills and a zone's minimum width
 through narrow necks are not modelled. A via can end up where the refill
 leaves no copper, in a gap of a hatch, or connected only through a narrow

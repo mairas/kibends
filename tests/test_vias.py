@@ -543,6 +543,44 @@ class TestMovableVias:
         assert inside.description == "zone plane on In1.Cu and In2.Cu"
         assert warnings(log) == []
 
+    def test_a_pour_of_no_net_holds_no_via_of_no_net(self) -> None:
+        # KiCad's fill of a zone with no net connects nothing.
+        stub = [
+            kipy_track("a", "", (0, 0), (4, 0)),
+            kipy_track("b", "", (4, 0), VIA),
+        ]
+        v = kipy_via("v", "", *VIA)
+        zone = kipy_copper_zone(
+            "pour", "", kipy_rect(3, 3, 5, 5), [BL.BL_In1_Cu, BL.BL_In2_Cu]
+        )
+
+        movable, _ = judge([*stub, v], stub, [v], zones=[zone])
+
+        (via,) = movable
+        assert via.zones == ()
+
+    @pytest.mark.parametrize("net", ["SIG", ""], ids=["of a net", "of no net"])
+    def test_a_pour_of_its_net_alone_moves_a_via_no_track_ends_at(
+        self, log: list[str], net: str
+    ) -> None:
+        v = kipy_via("v", net, *VIA)
+        zone = kipy_copper_zone(
+            "pour", net, kipy_rect(3, 3, 5, 5), [BL.BL_In1_Cu, BL.BL_In2_Cu]
+        )
+        elsewhere = kipy_track("x", "NET2", (0, 20), (5, 20))
+
+        movable, _ = judge([elsewhere, v], [elsewhere], [v], zones=[zone])
+
+        if net:
+            assert [m.via.id for m in movable] == ["v"]
+        else:
+            assert movable == []
+            (warning,) = warnings(log)
+            assert warning.rstrip().endswith(
+                "stays fixed: no selected track ends at it and no zone of its net "
+                "reaches it"
+            )
+
     def test_via_a_selected_chain_passes_moves_carrying_both_sides(
         self, log: list[str]
     ) -> None:
