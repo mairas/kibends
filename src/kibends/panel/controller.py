@@ -7,17 +7,21 @@ operation starts Running again from Idle, Done or Failed, which behave
 alike for editing and running. A run of either disables both and every
 field. An invalid field is no state of its own: it disables Smooth in
 those three, not Unhop, which has no fields, and its message shows once
-the user has left the field (`leave`). Stop works only while the run can
-still stop (`run.STOPPABLE_STAGES`): for Smooth until simplifying, for
-Unhop until committing. Stop's hint and tip and the question on closing
-mid-run are worded per operation.
+the user has left the field (`leave`). Only a smooth stops: Stop works
+while it can still stop (`run.STOPPABLE_STAGES`), until simplifying, and
+closing then asks first. An unhop, a few seconds of reading KiCad, has no
+Stop, and closing during one waits for it to end without asking.
+
+Smooth's progress line (`progress_line`) and its elapsed time follow the
+latest smooth, and are empty while an unhop runs; an unhop's progress
+shows in its status line instead (`status`).
 
 All methods run on one thread, the controller's. Workers report back
 through the injected `post`, which runs a callable on that thread; the
 work itself goes to `spawn`, which runs it on a new worker thread, a
 daemon one for a probe. A run worker calls `smooth` or `unhop`,
-`run.run_smooth` and `unhop.run_unhop` in the app, with the run's stop
-flag; it reports stages, progress, the outcome and the warnings the run
+`run.run_smooth` and `unhop.run_unhop` in the app, a smooth with the
+run's stop flag; it reports stages, progress, the outcome and the warnings the run
 logged on its thread. Between runs,
 `tick`, called several times a second, sends `probe` off about once a
 second, never two at once: a probe still out when the next is due skips
@@ -127,8 +131,7 @@ IDLE_HINT = (
 STOP_HINT = "Stop (Esc) ends optimizing and commits the best result so far."
 TOO_LATE_HINT = "Too late to stop: the result is being simplified and committed."
 STOPPING_HINT = "Will commit the best result so far."
-UNHOP_STOP_HINT = "Stop (Esc) ends the run before the commit; nothing is committed."
-UNHOP_STOPPING_HINT = "Will stop before the commit; nothing is committed."
+UNHOP_HINT = "Commits as one undo step once the board is read."
 COMMITTING_HINT = "Committing as one undo step…"
 SMOOTH_TIP = "Smooth the scope shown at the top"
 UNHOP_TIP = "Unhop the scope shown at the top"
@@ -136,6 +139,8 @@ NO_RESULT = "No result yet"
 MAY_HAVE_LANDED = "The commit may have landed"
 STOP = "Stop"
 STOPPING = "Stopping…"
+STOP_TIP = "Stop optimizing and commit the best result so far (Esc)"
+CLOSE_QUESTION = "Stop it and commit the best result so far, then close?"
 
 NO_RUN_YET = "Track length change appears here during a run"
 NO_OPTIMIZATION = "No optimization ran"
@@ -164,31 +169,6 @@ class Operation(Enum):
     SMOOTH = "Smooth"
     UNHOP = "Unhop"
 
-
-@dataclass(frozen=True)
-class Wording:
-    """What Stop and closing mid-run say for one operation."""
-
-    stop_hint: str
-    stopping_hint: str
-    stop_tip: str
-    close_question: str
-
-
-_WORDING: Mapping[Operation, Wording] = {
-    Operation.SMOOTH: Wording(
-        STOP_HINT,
-        STOPPING_HINT,
-        "Stop optimizing and commit the best result so far (Esc)",
-        "Stop it and commit the best result so far, then close?",
-    ),
-    Operation.UNHOP: Wording(
-        UNHOP_STOP_HINT,
-        UNHOP_STOPPING_HINT,
-        "Stop before the commit; nothing is committed (Esc)",
-        "Stop it before the commit, then close? Nothing is committed.",
-    ),
-}
 
 _SETTLED = frozenset({State.IDLE, State.DONE, State.FAILED})
 """The states that edit fields and start runs."""
@@ -273,12 +253,7 @@ class RunSmooth(Protocol):
 
 
 class RunUnhop(Protocol):
-    def __call__(
-        self,
-        *,
-        stop: Callable[[], bool] | None = ...,
-        on_stage: Callable[[Stage], None] = ...,
-    ) -> UnhopReport: ...
+    def __call__(self, *, on_stage: Callable[[Stage], None] = ...) -> UnhopReport: ...
 
 
 type Post = Callable[[Callable[[], None]], None]
@@ -289,6 +264,10 @@ class Spawn(Protocol):
     """Runs a callable on a new worker thread, a daemon one if `daemon`."""
 
     def __call__(self, work: Callable[[], None], *, daemon: bool) -> None: ...
+
+
+def text(line: Line) -> str:
+    return line.bold + line.rest
 
 
 def signed(value: float, decimals: int) -> str:
@@ -507,7 +486,16 @@ class Controller:
         return self._operation
 
     def status(self, operation: Operation) -> str:
-        """`operation`'s status line: its latest result and how long ago."""
+        """`operation`'s status line: its latest result and how long ago,
+        or, while an unhop runs, its stage and time."""
+        if (
+            operation is Operation.UNHOP
+            and self._operation is Operation.UNHOP
+            and self._state in _IN_RUN
+        ):
+            if self._closing:
+                return "Closing when the run ends…"
+            return f"{text(self._stage_line)}… {self._elapsed}"
         result = self._results.get(operation)
         if result is None:
             return NO_RESULT
@@ -532,16 +520,20 @@ class Controller:
 
     @property
     def stop_enabled(self) -> bool:
-        return self._state is State.RUNNING and self._stoppable
+        return (
+            self._state is State.RUNNING
+            and self._operation is Operation.SMOOTH
+            and self._stoppable
+        )
 
     @property
     def stop_tip(self) -> str:
-        return _WORDING[self._operation].stop_tip
+        return STOP_TIP
 
     @property
     def close_question(self) -> str:
         """What closing mid-run asks."""
-        return _WORDING[self._operation].close_question
+        return CLOSE_QUESTION
 
     @property
     def stop_label(self) -> str:
@@ -554,7 +546,10 @@ class Controller:
 
     @property
     def progress_line(self) -> Line:
+        """Smooth's progress line."""
         state = self._state
+        if state in _IN_RUN and self._operation is Operation.UNHOP:
+            return Line("")
         if self._closing and state in _IN_RUN:
             return Line("Closing", " after the commit…")
         match state:
@@ -567,11 +562,11 @@ class Controller:
             case State.COMMITTING:
                 return Line("Committing to KiCad")
             case State.IDLE | State.DONE | State.FAILED:
-                if self.invalid and (
-                    state is State.IDLE or self._operation is Operation.SMOOTH
-                ):
+                if self.invalid:
                     return Line("", "Ready — fix the marked field to smooth")
-                return Line("", "Ready") if state is State.IDLE else self._ending
+                if state is State.IDLE or self._operation is Operation.UNHOP:
+                    return Line("", "Ready")
+                return self._ending
 
     @property
     def _stage_line(self) -> Line:
@@ -600,7 +595,14 @@ class Controller:
 
     @property
     def elapsed(self) -> str:
-        """The time since the run started, or its total once it has ended."""
+        """The time since the smooth started, or its total once it has
+        ended; empty once an unhop has started."""
+        if self._operation is Operation.UNHOP:
+            return ""
+        return self._elapsed
+
+    @property
+    def _elapsed(self) -> str:
         if self._started is None:
             return ""
         end = self._clock() if self._ended is None else self._ended
@@ -661,12 +663,13 @@ class Controller:
             case State.READING_BOARD | State.IDLE | State.DONE | State.FAILED:
                 return self._outcome or IDLE_HINT
             case State.RUNNING:
-                wording = _WORDING[self._operation]
+                if self._operation is Operation.UNHOP:
+                    return UNHOP_HINT
                 if self._stoppable:
-                    return wording.stop_hint
-                return wording.stopping_hint if self._stop_asked else TOO_LATE_HINT
+                    return STOP_HINT
+                return STOPPING_HINT if self._stop_asked else TOO_LATE_HINT
             case State.STOPPING:
-                return _WORDING[self._operation].stopping_hint
+                return STOPPING_HINT
             case State.COMMITTING:
                 return COMMITTING_HINT
 
@@ -796,7 +799,7 @@ class Controller:
             return False
         self._begin(Operation.UNHOP)
         run = self._unhop
-        self._launch(lambda stop, on_stage: run(stop=stop, on_stage=on_stage))
+        self._launch(lambda _stop, on_stage: run(on_stage=on_stage))
         return True
 
     def _begin(self, operation: Operation) -> None:
@@ -865,9 +868,9 @@ class Controller:
         self._notify()
 
     def close(self) -> bool:
-        """Whether the window may close now. Mid-run it may not: a run
-        that can still stop is stopped, and `closable` hears when the
-        run has ended."""
+        """Whether the window may close now. Mid-run it may not: a smooth
+        that can still stop is stopped, and `closable` hears when the run
+        has ended."""
         if self._state in _IN_RUN:
             if not self._closing:
                 self._closing = True
@@ -1061,9 +1064,7 @@ class Controller:
         )
 
     def _unhopped(self, report: UnhopReport, warnings: tuple[str, ...]) -> None:
-        if not report.stopped:
-            self._record(unhop_headline(report))
-        self._ending = Line("Finished")
+        self._record(unhop_headline(report))
         self._end(State.DONE, replace(_unhop_outcome(report), warnings=warnings))
 
     def _record(self, headline: str) -> None:

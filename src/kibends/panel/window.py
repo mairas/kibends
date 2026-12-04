@@ -3,16 +3,17 @@
 another, and brings its own window forward at start (`instance`).
 
 `PanelWindow` lays out one column: the scope line (what an operation
-touches), one card per operation (`card`), then the activity area (the
-progress line with the elapsed time, the report area and Stop), which
+touches), one card per operation (`card`), then the report area, which
 shows the latest run of either operation. The Smooth card, open at
 launch, holds the settings (Ground nets, Time limit, Weight by width, Add
 free vias and Allow via in pad, then the rest behind an Advanced fold,
-folded at launch) and, outside its fold, its status line and the graph's
+folded at launch) and, outside its fold, its status line, the graph's
 header and graph (`curve`), which appear when the first smooth starts and
-then stay. The Unhop card, folded at launch, holds what Unhop does and,
-outside its fold, its status line. Unhop is enabled whenever the panel
-can run, whatever Smooth's fields hold. It mirrors its `Controller` on
+then stay, then its progress line with the elapsed time and, under it,
+Stop. The Unhop card, folded at launch, holds what Unhop does and,
+outside its fold, its status line, which shows an unhop's stage and time
+while it runs. Unhop is enabled whenever the panel can run, whatever
+Smooth's fields hold. It mirrors its `Controller` on
 every change and keeps no state of its own beyond what the widgets hold,
 which parts are open and whether the run's warnings are shown: each edit
 hands the controller the fields as typed, each field the user leaves is
@@ -23,12 +24,14 @@ the elapsed time and the status lines' ages moving.
 
 Return activates the focused button or checkbox and otherwise does
 nothing, as in kistitch; it never activates Stop, so it never stops a
-run. Focus moves to Stop as a run starts and back to the button of the
-operation that ran as it ends. Esc stops and never closes the window.
-Closing while the run can still stop asks first, in the running
-operation's words; later in a run the window waits for the run to end
-(`Controller.close`). A question still open when the run can no longer
-stop goes away unanswered, and the window stays open on the outcome.
+run. Focus moves to Stop as a smooth starts; an unhop, which has no Stop,
+parks it on the window. Either way it goes back to the button of the
+operation that ran as it ends. Esc stops a smooth, does nothing during an
+unhop, and never closes the window. Closing while a smooth can still
+stop asks first; later in a smooth, and throughout an unhop, the window
+waits for the run to end (`Controller.close`). A question still open
+when the smooth can no longer stop goes away unanswered, and the window
+stays open on the outcome.
 
 The panel draws in Qt's Fusion style (`STYLE`) on every platform, as
 kistitch's does: macOS's native style draws the Advanced disclosure as a
@@ -93,7 +96,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from kibends.panel.card import Card, fixes_text, fold_button, fold_icon
+from kibends.panel.card import (
+    LINE_GAP,
+    PART_GAP,
+    Card,
+    fixes_text,
+    fold_button,
+    fold_icon,
+)
 from kibends.panel.controller import (
     ADVANCED,
     STOP,
@@ -605,6 +615,7 @@ class PanelWindow(QWidget):
         self.graph_figure.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.graph = LengthGraph()
         self.graph_box = QWidget()
+        self.activity = QWidget()
         self.report = ReportArea()
         self.stop_button = QPushButton(f"&{STOP}")
         self.captions: list[QLabel] = [
@@ -760,22 +771,26 @@ class PanelWindow(QWidget):
         graph.addLayout(header)
         graph.addWidget(self.graph)
         self.smooth_card.add_below(self.graph_box)
+        activity = QVBoxLayout(self.activity)
+        # Clear of the graph's tick labels above it.
+        activity.setContentsMargins(0, PART_GAP, 0, 0)
+        activity.setSpacing(LINE_GAP)
+        progress = QHBoxLayout()
+        progress.addWidget(self.progress, 1)
+        progress.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignTop)
+        activity.addLayout(progress)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.stop_button)
+        activity.addLayout(buttons)
+        self.smooth_card.add_below(self.activity)
 
         description = QLabel(UNHOP_TEXT)
         description.setWordWrap(True)
         self.captions.append(description)
         self.unhop_card.body.addWidget(description)
         column.addWidget(rule())
-
-        progress = QHBoxLayout()
-        progress.addWidget(self.progress, 1)
-        progress.addWidget(self.elapsed, 0, Qt.AlignmentFlag.AlignTop)
-        column.addLayout(progress)
         column.addWidget(self.report, 1)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(self.stop_button)
-        column.addLayout(buttons)
         actions = (self.smooth_button, self.unhop_button, self.stop_button)
         width = max(
             BUTTON_WIDTH,
@@ -800,9 +815,9 @@ class PanelWindow(QWidget):
             *(self.edits[f] for f in Field if f in ADVANCED and f is not Field.SPACING),
             self.edits[Field.SPACING],
             self.restore,
+            self.stop_button,
             self.unhop_card.fold,
             self.unhop_button,
-            self.stop_button,
         ]
         for first, second in pairwise(order):
             QWidget.setTabOrder(first, second)
