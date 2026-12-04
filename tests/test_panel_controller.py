@@ -58,9 +58,6 @@ from kibends.panel.controller import (
     NO_OPTIMIZATION,
     NO_RUN_YET,
     NOTHING_TO_OPTIMIZE,
-    STOP_HINT,
-    STOPPING_HINT,
-    TOO_LATE_HINT,
     UNHOP_HINT,
     UNREACHABLE,
     Controller,
@@ -1080,14 +1077,14 @@ class TestRun:
             "levels 1.6 mm from iteration 0, 0.4 mm from 3, 0.1 mm from 5."
         )
 
-    def test_says_what_stop_does_until_it_is_too_late(self) -> None:
+    def test_the_report_area_is_empty_while_it_runs(self) -> None:
         reports: list[Outcome | str] = []
         p = opened()
         p.scripted.during = lambda _stage: reports.append(p.controller.report)
 
         p.controller.smooth()
 
-        assert reports == [STOP_HINT] * 3 + [TOO_LATE_HINT, COMMITTING_HINT]
+        assert reports == [""] * len(STAGES)
 
     def test_stop_is_enabled_only_while_it_can_stop(self) -> None:
         buttons: list[tuple[bool, bool]] = []
@@ -1340,7 +1337,7 @@ class TestRun:
 
         p.controller.smooth()
 
-        assert seen[0] == (0, STOP_HINT)
+        assert seen[0] == (0, "")
         assert p.controller.graph.levels == ()
 
     def test_runs_again_from_done(self) -> None:
@@ -1395,10 +1392,10 @@ class TestStop:
                 "Stopping…",
                 False,
                 Line("Stopping", " — ending the current step"),
-                STOPPING_HINT,
+                "",
             ),
-            ("Stop", False, Line("Simplifying", " the result"), STOPPING_HINT),
-            ("Stop", False, Line("Committing to KiCad"), COMMITTING_HINT),
+            ("Stop", False, Line("Simplifying", " the result"), ""),
+            ("Stop", False, Line("Committing to KiCad"), ""),
         ]
 
     def test_the_graph_takes_the_points_until_the_last(self) -> None:
@@ -1747,9 +1744,7 @@ class TestUnhop:
 
         p.controller.smooth()
 
-        assert seen == [
-            (STOP_HINT, "Stop it and commit the best result so far, then close?")
-        ]
+        assert seen == [("", "Stop it and commit the best result so far, then close?")]
 
 
 class TestStatusLines:

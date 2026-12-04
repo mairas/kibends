@@ -41,7 +41,8 @@ run's graph and report and both status lines.
 The graph plots the last smooth's summed track length change from its
 start, by iteration, with each spacing level's start marked (`Graph`); an
 unhop leaves it as it is. The report area holds a hint while there is no
-outcome, then the latest run's outcome (`Outcome`), of either operation:
+outcome, nothing while a smooth runs and a hint while an unhop does, then
+the latest run's outcome (`Outcome`), of either operation:
 a smooth's ending and figures (`present.figures`), an unhop's headline
 (`present.unhop_headline`), its scope and, to copy, the nets it changed
 and the vias it deleted, or what failed and what to do. Detours an unhop
@@ -130,9 +131,6 @@ ADVANCED = frozenset(
 IDLE_HINT = (
     "Select tracks in KiCad, or nothing for the whole board, then Smooth or Unhop."
 )
-STOP_HINT = "Stop (Esc) ends optimizing and commits the best result so far."
-TOO_LATE_HINT = "Too late to stop: the result is being simplified and committed."
-STOPPING_HINT = "Will commit the best result so far."
 UNHOP_HINT = "Commits as one undo step once the board is read."
 COMMITTING_HINT = "Committing as one undo step…"
 SMOOTH_TIP = "Smooth the scope shown at the top"
@@ -357,7 +355,6 @@ class Controller:
         """Each operation's latest result for its status line, and when."""
         self._stage: Stage | None = None
         self._stop = threading.Event()
-        self._stop_asked = False
         self._run_scope = Line("")
         self._run_board = False
         """Whether the run reads the whole board."""
@@ -660,20 +657,13 @@ class Controller:
 
     @property
     def report(self) -> Outcome | str:
-        """The run's outcome, or a hint in its place."""
-        match self._state:
-            case State.READING_BOARD | State.IDLE | State.DONE | State.FAILED:
-                return self._outcome or IDLE_HINT
-            case State.RUNNING:
-                if self._operation is Operation.UNHOP:
-                    return UNHOP_HINT
-                if self._stoppable:
-                    return STOP_HINT
-                return STOPPING_HINT if self._stop_asked else TOO_LATE_HINT
-            case State.STOPPING:
-                return STOPPING_HINT
-            case State.COMMITTING:
-                return COMMITTING_HINT
+        """The run's outcome, or a hint in its place: none during a smooth,
+        whose progress line and Stop's tooltip say what it does."""
+        if self._state not in _IN_RUN:
+            return self._outcome or IDLE_HINT
+        if self._operation is Operation.SMOOTH:
+            return ""
+        return COMMITTING_HINT if self._state is State.COMMITTING else UNHOP_HINT
 
     # What the window asks.
 
@@ -812,7 +802,6 @@ class Controller:
         self._state = State.RUNNING
         self._stage = None
         self._stop = threading.Event()
-        self._stop_asked = False
         self._started = self._clock()
         self._ended = None
         self._outcome = None
@@ -865,7 +854,6 @@ class Controller:
         if not self.stop_enabled:
             return
         self._stop.set()
-        self._stop_asked = True
         self._state = State.STOPPING
         self._notify()
 

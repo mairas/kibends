@@ -31,7 +31,7 @@ From the top, the window holds:
 - the Smooth card, open when the panel opens;
 - the Unhop card, folded when the panel opens;
 - the report area, which shows the report of the latest run of either
-  operation.
+  operation, and is empty while a smooth runs.
 
 Each card's header line has a fold arrow and the card's title on the
 left, and its button on the right. The arrow folds or unfolds what is
