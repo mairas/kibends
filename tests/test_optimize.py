@@ -1283,6 +1283,23 @@ def test_a_press_from_a_level_the_run_left_by_itself_is_dropped(
     assert skip_lines(log) == []
 
 
+@pytest.mark.parametrize(
+    "level",
+    [len(COARSE_LEVELS) - 1, len(COARSE_LEVELS)],
+    ids=["at the last coarse level", "at the final level"],
+)
+def test_a_press_after_the_run_reaches_the_final_level_by_itself_changes_nothing(
+    level: int, log: list[str]
+) -> None:
+    plain = optimize_chains(on_two_layers(*BOWED)[:1], PARAMS, SETTLING, pair_gaps={})
+    log.clear()
+
+    pressed = pressed_when_logged("Refining", level)
+
+    assert_same_run(pressed, plain)
+    assert skip_lines(log) == []
+
+
 def test_a_press_at_the_start_leaves_the_coarsest_level_with_no_burst(
     log: list[str],
 ) -> None:
