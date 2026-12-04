@@ -27,10 +27,12 @@ trimmed from kistitch's commit.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
 import math
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from datetime import datetime
 from itertools import batched, pairwise
+from time import monotonic
 from typing import cast
 
 import kipy.board
@@ -452,11 +454,31 @@ def _found_items(board: kipy.board.Board, ids: Sequence[str]) -> Sequence[Item]:
     """The items of `ids` that KiCad still has; KiCad refuses a request in
     which it finds none as a bad request, which here means all are gone."""
     try:
-        return board.get_items_by_id([KIID(value=i) for i in ids])
+        with _timed(f"a re-read of {_items(len(ids))}"):
+            return board.get_items_by_id([KIID(value=i) for i in ids])
     except ApiError as e:
         if e.code == ApiStatusCode.AS_BAD_REQUEST:
             return []
         raise
+
+
+@contextmanager
+def _timed(request: str) -> Generator[None]:
+    """Log at debug how long KiCad took to answer `request`, or how long it
+    was waited for when it failed."""
+    started = monotonic()
+    try:
+        yield
+    except BaseException as e:
+        logger.debug(
+            f"KiCad failed {request} after {monotonic() - started:.3f} s: {e!r}"
+        )
+        raise
+    logger.debug(f"KiCad answered {request} in {monotonic() - started:.3f} s")
+
+
+def _items(count: int) -> str:
+    return f"{count} item" if count == 1 else f"{count} items"
 
 
 def _nm(v: float) -> int:
@@ -476,7 +498,8 @@ def delete_checked(board: kipy.board.Board, ids: Sequence[str]) -> None:
         command = DeleteItems()
         command.header.document.CopyFrom(board.document)
         command.item_ids.extend(KIID(value=i) for i in chunk)
-        response = board.client.send(command, DeleteItemsResponse)
+        with _timed(f"a deletion of {_items(len(chunk))}"):
+            response = board.client.send(command, DeleteItemsResponse)
         statuses.update((r.id.value, r.status) for r in response.deleted_items)
     names = {i: ItemDeletionStatus.Name(s) for i, s in statuses.items()}
     failed = [
@@ -506,7 +529,8 @@ def create_checked(board: kipy.board.Board, items: Sequence[Wrapper]) -> list[KI
         command = CreateItems()
         command.header.document.CopyFrom(board.document)
         command.items.extend(pack_any(i.proto) for i in chunk)
-        results += board.client.send(command, CreateItemsResponse).created_items
+        with _timed(f"a creation of {_items(len(chunk))}"):
+            results += board.client.send(command, CreateItemsResponse).created_items
     refused = [
         r.status.error_message or ItemStatusCode.Name(r.status.code)
         for r in results
@@ -530,7 +554,8 @@ def push_checked(board: kipy.board.Board, commit: Commit, label: str) -> None:
     dropped.
     """
     try:
-        board.push_commit(commit, label)
+        with _timed("the push"):
+            board.push_commit(commit, label)
     except KiCadConnectionError as e:
         raise CommitUncertainError(
             f"Committing '{label}' timed out or lost the connection to KiCad "

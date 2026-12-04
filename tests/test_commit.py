@@ -851,6 +851,37 @@ class TestChunks:
         assert [t.net.name for t in created] == ["SIG"] * 3 + ["PWR"] * 2
         assert board.selected_ids()[-5:] == board.assigned_ids
 
+    def test_logs_how_long_kicad_took_for_each_request(self, log: list[str]) -> None:
+        board, chains, selected = two_chains()
+
+        run_commit_chains(board, chains, selected)
+
+        timed = [
+            re.sub(r"[0-9.]+ s$", "T s", line.rstrip())
+            for line in log
+            if line.startswith("DEBUG KiCad answered")
+        ]
+        assert timed == [
+            *["DEBUG KiCad answered a re-read of 2 items in T s"] * 2,
+            *["DEBUG KiCad answered a deletion of 2 items in T s"] * 2,
+            *["DEBUG KiCad answered a creation of 2 items in T s"] * 2,
+            "DEBUG KiCad answered a creation of 1 item in T s",
+            "DEBUG KiCad answered the push in T s",
+        ]
+
+    def test_logs_how_long_a_failed_request_was_waited_for(
+        self, log: list[str]
+    ) -> None:
+        board, chains, selected = two_chains()
+        board.read_error = ApiError("busy", code=ApiStatusCode.AS_BUSY)
+
+        with pytest.raises(ApiError):
+            run_commit_chains(board, chains, selected)
+
+        (line,) = [line for line in log if "KiCad failed" in line]
+        assert line.startswith("DEBUG KiCad failed a re-read of 2 items after ")
+        assert "busy" in line
+
     def test_a_change_read_in_a_later_chunk_refuses_the_commit(self) -> None:
         board, chains, selected = two_chains()
         board.tracks[3] = kipy_track("d", "PWR", (5, 10), (5, 16), width=WIDTH)
