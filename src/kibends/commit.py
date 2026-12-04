@@ -139,6 +139,7 @@ def commit_chains(
     *,
     select: bool = True,
     unselected: Collection[str] = (),
+    push_board: kipy.board.Board | None = None,
 ) -> None:
     """Replace each chain's tracks with straight tracks along its polyline
     (mm), and move each of `vias`, then select what it created if `select`,
@@ -152,7 +153,8 @@ def commit_chains(
     being overwritten.
     Zones are not refilled: a refill would be a second undo step. Empty
     `chains` and `vias` raise ValueError, since they would push an empty
-    undo step.
+    undo step. The push goes through `push_board`, a connection of the same
+    client that waits longer, when one is given.
     """
     if not chains and not vias:
         raise ValueError("Nothing to commit")
@@ -180,7 +182,7 @@ def commit_chains(
         raise
 
     # Outside the try above: once pushed, the commit can't be dropped.
-    push_checked(board, commit, label)
+    push_checked(board if push_board is None else push_board, commit, label)
     if select:
         tracks = len(created) - len(vias)
         moved = zip(vias, created[tracks:], strict=True)
@@ -203,7 +205,11 @@ def commit_chains(
 
 
 def commit_detours(
-    board: kipy.board.Board, detours: Sequence[Detour], *, select: bool = True
+    board: kipy.board.Board,
+    detours: Sequence[Detour],
+    *,
+    select: bool = True,
+    push_board: kipy.board.Board | None = None,
 ) -> None:
     """Move each detour's path to its A layer as drawn and delete both its
     vias, in one KiCad commit, then select the moved tracks if `select`.
@@ -213,7 +219,8 @@ def commit_detours(
     changed. A moved track is a copy of the path track on the A track's
     layer, which KiCad gives a new id.
     Empty `detours` raise ValueError, since they would push an empty undo
-    step."""
+    step. The push goes through `push_board` when one is given, as in
+    `commit_chains`."""
     if not detours:
         raise ValueError("Nothing to commit")
     path = [p for d in detours for p in d.path]
@@ -242,7 +249,7 @@ def commit_detours(
         board.drop_commit(commit)
         raise
 
-    push_checked(board, commit, label)
+    push_checked(board if push_board is None else push_board, commit, label)
     if select:
         _select(board, created)
     logger.info(

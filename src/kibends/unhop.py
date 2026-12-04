@@ -37,7 +37,14 @@ from kibends.commit import commit_detours
 from kibends.coords import UserFrame
 from kibends.detours import Detour, Found, Judged, find, judge
 from kibends.rules import read_clearances
-from kibends.run import KICAD_TIMEOUT_MS, ScopeKind, Stage, open_board
+from kibends.run import (
+    KICAD_TIMEOUT_MS,
+    ScopeKind,
+    Stage,
+    client_name,
+    open_board,
+    push_board,
+)
 from kibends.snapshot import (
     BoardSnapshot,
     SelectionError,
@@ -103,8 +110,8 @@ def run_unhop(
     Raises on failures that leave nothing to report: no board, a selection
     without tracks or vias (`SelectionError`), a refused commit, or an
     item changed since the read (`commit.BoardChangedError`)."""
-    kicad = kipy.KiCad(timeout_ms=KICAD_TIMEOUT_MS)
-    board = open_board(kicad)
+    name = client_name()
+    board = open_board(kipy.KiCad(client_name=name, timeout_ms=KICAD_TIMEOUT_MS))
     on_stage(Stage.READING)
     frame = read_user_frame(board)
     selected = _selected(board)
@@ -125,7 +132,12 @@ def run_unhop(
     )
     if judged.moved:
         on_stage(Stage.COMMITTING)
-        commit_detours(board, judged.moved, select=selected is not None)
+        commit_detours(
+            board,
+            judged.moved,
+            select=selected is not None,
+            push_board=push_board(name),
+        )
     return report
 
 

@@ -249,11 +249,12 @@ class Connector:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.monkeypatch = monkeypatch
-        self.client_options: dict[str, object] = {}
+        self.connections: list[dict[str, object]] = []
+        """The options of each connection the run opened, in order."""
 
     def to(self, board: CommitBoard) -> CommitBoard:
         def kicad(**options: object) -> FakeKiCad:
-            self.client_options = options
+            self.connections.append(options)
             return FakeKiCad(board)
 
         self.monkeypatch.setattr(pipeline.kipy, "KiCad", kicad)
@@ -1635,8 +1636,25 @@ class TestErrors:
 
         run("--dry-run")
 
-        assert connect.client_options == {"timeout_ms": pipeline.KICAD_TIMEOUT_MS}
+        (options,) = connect.connections
+        assert options["timeout_ms"] == pipeline.KICAD_TIMEOUT_MS
         assert pipeline.KICAD_TIMEOUT_MS > 2000
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_pushes_through_a_connection_that_waits_longer(
+        self, connect: Connector
+    ) -> None:
+        board = connect.to(l_board())
+
+        run()
+
+        assert "push_commit" in board.calls
+        reading, pushing = connect.connections
+        assert reading["timeout_ms"] == pipeline.KICAD_TIMEOUT_MS
+        assert pushing["timeout_ms"] == pipeline.PUSH_TIMEOUT_MS
+        assert pipeline.PUSH_TIMEOUT_MS > pipeline.KICAD_TIMEOUT_MS
+        # KiCad lets only the client that began a commit push it.
+        assert reading["client_name"] == pushing["client_name"]
 
     def test_no_board_open(self, connect: Connector, log: list[str]) -> None:
         connect.failing(ApiError("Expected to be able to retrieve at least one board"))
@@ -8006,6 +8024,9 @@ class TestUnhop:
 
         assert capsys.readouterr().out == "Removed 1 detour (2 vias) on 1 net\n"
         assert board.calls.count("push_commit") == 1
+        reading, pushing = connect.connections
+        assert pushing["timeout_ms"] == pipeline.PUSH_TIMEOUT_MS
+        assert reading["client_name"] == pushing["client_name"]
         assert (
             "INFO SIG: moved 2 tracks from B.Cu to F.Cu and deleted the vias at "
             "(4.000, 3.000) and (9.000, 3.000)\n"
@@ -8047,6 +8068,9 @@ class TestUnhop:
 
         assert capsys.readouterr().out == "Removed 1 detour (2 vias) on 1 net\n"
         assert board.calls.count("push_commit") == 1
+        reading, pushing = connect.connections
+        assert pushing["timeout_ms"] == pipeline.PUSH_TIMEOUT_MS
+        assert reading["client_name"] == pushing["client_name"]
 
     def test_verbose_logs_at_debug(
         self, connect: Connector, monkeypatch: pytest.MonkeyPatch

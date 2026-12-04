@@ -307,6 +307,21 @@ def run_commit_chains(
 
 
 class TestCommitChains:
+    def test_pushes_through_the_push_board(self) -> None:
+        board, chains, selected = two_chains()
+        pusher = CommitBoard()
+
+        commit.commit_chains(
+            cast(kipy.board.Board, board),
+            chains,
+            selected,
+            (),
+            push_board=cast(kipy.board.Board, pusher),
+        )
+
+        assert "push_commit" not in board.calls
+        assert pusher.calls == ["push_commit"]
+
     def test_replaces_every_chain_in_one_commit(self) -> None:
         board, chains, selected = two_chains()
 
@@ -714,6 +729,19 @@ class TestCommitDetours:
             (*ends(cast(kbt.Track, t))[:4], BL.BL_F_Cu) for t in path
         ]
         assert all(t.id.value in board.assigned_ids for t in created)
+
+    def test_pushes_through_the_push_board(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS, widths=(0.25, 0.4)))
+        pusher = CommitBoard()
+
+        commit.commit_detours(
+            cast(kipy.board.Board, board),
+            found(board),
+            push_board=cast(kipy.board.Board, pusher),
+        )
+
+        assert "push_commit" not in board.calls
+        assert pusher.calls == ["push_commit"]
 
     def test_two_detours_go_in_one_commit(self) -> None:
         board = detour_board(
