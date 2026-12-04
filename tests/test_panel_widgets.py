@@ -32,7 +32,14 @@ from test_panel_controller import (
 )
 from test_panel_probe import prober, ten_tracks_four_vias
 
-from kibends.panel.controller import FREE_VIAS_CAPTION, MINUS, Graph, State
+from kibends.optimize import Progress
+from kibends.panel.controller import (
+    FREE_VIAS_CAPTION,
+    MINUS,
+    Graph,
+    Operation,
+    State,
+)
 from kibends.panel.curve import (
     HEIGHT,
     Axis,
@@ -179,6 +186,7 @@ class TestLayout:
         assert not w.nets.isVisible() and not w.disclosure.isVisible()
         assert w.smooth_card.status.isVisible()
         assert w.graph.isVisible()
+        assert w.progress.isVisible() and w.stop_button.isVisible()
         assert w.report.height() >= REPORT_HEIGHT
 
     def test_the_graph_appears_when_the_first_smooth_starts_and_stays(
@@ -201,6 +209,38 @@ class TestLayout:
         assert seen and all(seen)
         assert w.graph.isVisible() and w.graph_title.isVisible()
         assert w.height() > height
+
+    def test_smooths_progress_and_stop_sit_in_its_card_under_the_graph(
+        self, window: Make
+    ) -> None:
+        w = window(Scripted())
+        w.smooth_button.click()
+        settle()
+        card = w.smooth_card
+
+        assert card.isAncestorOf(w.progress) and card.isAncestorOf(w.elapsed)
+        assert card.isAncestorOf(w.stop_button)
+        assert not card.isAncestorOf(w.report)
+        assert not w.unhop_card.isAncestorOf(w.report)
+        tops = [
+            x.mapTo(w, x.rect().topLeft()).y()
+            for x in (w.graph, w.progress, w.stop_button, w.unhop_card, w.report)
+        ]
+        assert tops == sorted(tops)
+
+    def test_next_level_sits_left_of_stop_on_its_row(self, window: Make) -> None:
+        w = window(Scripted())
+        w.smooth_button.click()
+        settle()
+        nxt, stop = (
+            b.mapTo(w, b.rect().topLeft()) for b in (w.next_button, w.stop_button)
+        )
+
+        assert w.smooth_card.isAncestorOf(w.next_button)
+        assert nxt.y() == stop.y()
+        assert nxt.x() + w.next_button.width() <= stop.x()
+        assert w.next_button.text() == "&Next level"
+        assert w.next_button.toolTip()
 
     def test_has_its_default_and_least_width(self, window: Make) -> None:
         w = window(Scripted())
@@ -287,9 +327,10 @@ class TestLayout:
             w.edits[Field.ATTRACTION_RANGE],
             w.edits[Field.SPACING],
             w.restore,
+            w.next_button,
+            w.stop_button,
             w.unhop_card.fold,
             w.unhop_button,
-            w.stop_button,
         ]
 
         chain: list[QWidget] = []
@@ -594,6 +635,59 @@ class TestRunning:
         assert f"{MINUS}2.50 mm" in shown
         # The run is over: only Run is on.
         assert not w.stop_button.isEnabled() and w.smooth_button.isEnabled()
+
+    @pytest.mark.parametrize(
+        ("progress", "on"), [(LEVELLED[:3], True), (LEVELLED, False)]
+    )
+    def test_next_level_is_on_only_before_the_final_level(
+        self, window: Make, progress: tuple[Progress, ...], on: bool
+    ) -> None:
+        seen: list[bool] = []
+        run = Scripted(progress=progress)
+        w = window(run)
+        assert not w.next_button.isEnabled()
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.OPTIMIZING:
+                seen.append(w.next_button.isEnabled())
+
+        run.during = during
+        w.smooth_button.click()
+        settle()
+
+        assert seen == [on]
+        assert not w.next_button.isEnabled()
+
+    def test_next_level_asks_once_and_return_never_presses_it(
+        self, window: Make
+    ) -> None:
+        asked: list[bool] = []
+        run = Scripted(progress=LEVELLED[:3])
+        w = window(run)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is not Stage.OPTIMIZING:
+                return
+            assert run.skip is not None
+            w.next_button.setFocus()
+            QTest.keyClick(w.next_button, Qt.Key.Key_Return)
+            settle()
+            asked.append(run.skip(0))
+            w.next_button.click()
+            settle()
+            asked.extend([run.skip(0), run.skip(0), w.next_button.isEnabled()])
+            labels.append(w.next_button.text())
+
+        labels: list[str] = []
+        run.during = during
+        w.smooth_button.click()
+        settle()
+
+        assert asked == [False, True, False, False]
+        assert labels == ["Moving on…"]
+        assert w.next_button.text() == "&Next level"
 
     def test_return_on_smooth_runs(self, window: Make) -> None:
         run = Scripted()
@@ -909,39 +1003,54 @@ class TestUnhop:
 
         assert not w.smooth_button.isEnabled() and w.unhop_button.isEnabled()
 
-    def test_while_it_runs_both_buttons_are_off_and_stop_says_what_it_does(
+    def test_while_it_runs_every_button_is_off_and_stop_is_not_offered(
         self, window: Make
     ) -> None:
-        seen: list[tuple[bool, bool, bool, str, bool]] = []
+        seen: list[tuple[bool, bool, bool, bool]] = []
         unhop = ScriptedUnhop()
         w = window(Scripted(), unhop)
 
-        def during(stage: Stage) -> None:
+        def during(_stage: Stage) -> None:
             settle()
-            if stage is Stage.READING:
-                seen.append(
-                    (
-                        w.smooth_button.isEnabled(),
-                        w.unhop_button.isEnabled(),
-                        w.stop_button.isEnabled(),
-                        w.stop_button.toolTip(),
-                        "best result" in " ".join(texts(w.report)),
-                    )
+            seen.append(
+                (
+                    w.smooth_button.isEnabled(),
+                    w.unhop_button.isEnabled(),
+                    w.stop_button.isEnabled(),
+                    "Stop" in " ".join(texts(w.report)),
                 )
+            )
 
         unhop.during = during
         w.unhop_button.click()
         settle()
 
-        assert seen == [
-            (
-                False,
-                False,
-                True,
-                "Stop before the commit; nothing is committed (Esc)",
-                False,
-            )
+        assert seen == [(False, False, False, False)] * len(UNHOP_STAGES)
+        assert not w.stop_button.isEnabled()
+
+    def test_shows_its_progress_in_its_status_line(self, window: Make) -> None:
+        seen: list[tuple[str, str]] = []
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+
+        def during(_stage: Stage) -> None:
+            settle()
+            seen.append((w.unhop_card.status.text(), w.progress.text()))
+
+        unhop.during = during
+        w.unhop_button.click()
+        settle()
+
+        assert [s.split("… ")[0] for s, _ in seen] == [
+            "Reading the board",
+            "Committing to KiCad",
         ]
+        assert all(s.endswith(" s") for s, _ in seen)
+        assert [p for _, p in seen] == ["", ""]
+        assert w.unhop_card.status.text() == (
+            "Removed 3 detours (6 vias) on 2 nets · just now"
+        )
+        assert w.progress.text() == "Ready"
 
     def test_focus_returns_to_unhop_when_it_ends(self, window: Make) -> None:
         focused: list[QWidget | None] = []
@@ -958,7 +1067,7 @@ class TestUnhop:
         QTest.keyClick(w.unhop_button, Qt.Key.Key_Return)
         settle()
 
-        assert focused == [w.stop_button]
+        assert focused == [w]
         assert w.focusWidget() is w.unhop_button
 
     def test_a_held_return_after_starting_it_does_not_stop_it(
@@ -980,78 +1089,52 @@ class TestUnhop:
         QTest.keyClick(w.unhop_button, Qt.Key.Key_Return)
         settle()
 
-        assert unhop.stop is not None and not unhop.stop()
         assert unhop.calls == 1
         assert "<b>Removed 3 detours (6 vias) on 2 nets</b>" in texts(w.report)
 
-    def test_esc_stops_it_with_nothing_committed(self, window: Make) -> None:
+    def test_esc_during_it_changes_nothing(self, window: Make) -> None:
+        states: list[State] = []
         unhop = ScriptedUnhop()
         w = window(Scripted(), unhop)
-        unhop.during = lambda stage: (
-            QTest.keyClick(w, Qt.Key.Key_Escape) if stage is Stage.READING else None
-        )
 
-        w.unhop_button.click()
-        settle()
-
-        assert "<b>Stopped: nothing committed</b>" in texts(w.report)
-        assert w.unhop_card.status.text() == "No result yet"
-
-    def test_closing_mid_unhop_asks_in_its_words(self, window: Make) -> None:
-        asked: list[tuple[str, str]] = []
-        unhop = ScriptedUnhop(stages=UNHOP_STAGES)
-        w = window(Scripted(), unhop)
-
-        def during(stage: Stage) -> None:
+        def during(_stage: Stage) -> None:
             settle()
-            if stage is Stage.READING:
-                w.close()
-                assert w.confirm is not None
-                asked.append((w.confirm.text(), w.confirm.informativeText()))
-                (keep,) = (b for b in w.confirm.buttons() if b.text() == "Keep running")
-                keep.click()
+            before = w.controller.state
+            QTest.keyClick(w, Qt.Key.Key_Escape)
+            settle()
+            states.extend((before, w.controller.state))
 
         unhop.during = during
         w.unhop_button.click()
         settle()
 
-        assert asked == [
-            (
-                "A run is in progress",
-                "Stop it before the commit, then close? Nothing is committed.",
-            )
-        ]
-        assert w.isVisible()
-
-    def test_the_question_goes_once_the_unhop_commits(self, window: Make) -> None:
-        """A run that can no longer stop takes the question away, and an
-        answer that comes anyway keeps the window open on the outcome."""
-        gone: list[bool] = []
-        unhop = ScriptedUnhop(stages=UNHOP_STAGES)
-        w = window(Scripted(), unhop)
-        stale: list[QAbstractButton] = []
-
-        def during(stage: Stage) -> None:
-            settle()
-            if stage is Stage.READING:
-                w.close()
-                assert w.confirm is not None
-                stale.extend(
-                    b for b in w.confirm.buttons() if b.text() == "Stop and close"
-                )
-            elif stage is Stage.COMMITTING:
-                gone.append(w.confirm is None)
-                stale[0].click()
-
-        unhop.during = during
-        w.unhop_button.click()
-        settle()
-
-        assert gone == [True]
-        assert unhop.stop is not None and not unhop.stop()
-        assert w.isVisible()
-        assert w.controller.state is State.DONE
+        assert states == [State.RUNNING] * 2 + [State.COMMITTING] * 2
         assert "<b>Removed 3 detours (6 vias) on 2 nets</b>" in texts(w.report)
+        assert w.isVisible()
+
+    def test_closing_mid_unhop_asks_nothing_and_closes_once_it_ends(
+        self, window: Make
+    ) -> None:
+        seen: list[tuple[bool, bool, str]] = []
+        unhop = ScriptedUnhop()
+        w = window(Scripted(), unhop)
+
+        def during(stage: Stage) -> None:
+            settle()
+            if stage is Stage.READING:
+                w.close()
+                settle()
+                seen.append(
+                    (w.confirm is None, w.isVisible(), w.unhop_card.status.text())
+                )
+
+        unhop.during = during
+        w.unhop_button.click()
+        settle()
+
+        assert seen == [(True, True, "Closing when the run ends…")]
+        assert not w.isVisible()
+        assert w.controller.status(Operation.UNHOP).startswith("Removed 3 detours")
 
 
 class TestPoster:

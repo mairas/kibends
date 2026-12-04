@@ -425,12 +425,8 @@ class TestUnhopHeadline:
                 "No detours removed; 3 left",
             ),
             (unhopped(), "No detours found"),
-            (
-                UnhopReport((), 0, ScopeKind.BOARD, FRAME, stopped=True),
-                "Stopped: nothing committed",
-            ),
         ],
-        ids=["one", "several", "one left", "several left", "none", "stopped"],
+        ids=["one", "several", "one left", "several left", "none"],
     )
     def test_words_each_outcome(self, report: UnhopReport, headline: str) -> None:
         assert present.unhop_headline(report) == headline

@@ -30,8 +30,8 @@ From the top, the window holds:
 - the scope line, which both operations share;
 - the Smooth card, open when the panel opens;
 - the Unhop card, folded when the panel opens;
-- the activity area, which shows the latest run of either operation: its
-  progress, its time, its report and Stop.
+- the report area, which shows the report of the latest run of either
+  operation, and is empty while a smooth runs.
 
 Each card's header line has a fold arrow and the card's title on the
 left, and its button on the right. The arrow folds or unfolds what is
@@ -43,6 +43,9 @@ as "Settled: 3 chains, 2 vias changed · 3 min ago" or "Removed 2 detours
 nothing, leaves the status line as it was, except a failure during the
 commit, after which it says the commit may have landed. Opening another
 board clears both status lines.
+
+Outside its fold, the Smooth card also holds the graph, then its progress
+line with the time, then Next level and Stop.
 
 ## Scope line
 
@@ -130,14 +133,16 @@ otherwise push the signals beside them aside.
 A card's button starts its operation. While either runs, both buttons and
 every field are disabled. Return presses the button that has the focus;
 in a field, or with no button focused, it does nothing. When
-a run starts, the focus moves to Stop, and Return never presses Stop, so
-a held Return cannot stop the run it started; when the run ends, the
-focus goes back to the button of the operation that ran.
+a smooth starts, the focus moves to Stop, and Return never presses Stop
+or Next level, so a held Return cannot change the run it started; when
+the run ends, the focus goes back to the button of the operation that
+ran.
 
-The progress line names the stage: for Smooth, reading, building
-obstacles, optimizing (with the spacing level and the iteration),
-simplifying and committing; for Unhop, reading and committing. The time
-since the button was pressed is beside it.
+Smooth's progress line names the stage: reading, building obstacles,
+optimizing (with the spacing level and the iteration), simplifying and
+committing. The time since the button was pressed is beside it. While an
+unhop runs, Unhop's status line names its stage, reading or committing,
+and its time instead, and turns into its result when it ends.
 
 The graph in the Smooth card plots how much the selected tracks' summed
 length has changed since the start, by iteration. It appears when the
@@ -146,17 +151,31 @@ leaves it as it is. A dashed line marks where each finer spacing level
 starts. The graph shows the length before the final simplification, so
 it differs slightly from the figure in the report.
 
-Stop, or Esc, stops either operation:
+Stop, or Esc, ends optimizing and commits the best result so far. A stop
+before optimizing commits nothing. Once the run simplifies the result,
+it can no longer stop.
 
-- Smooth: ends optimizing and commits the best result so far. A stop
-  before optimizing commits nothing. Once the run simplifies the result,
-  it can no longer stop.
-- Unhop: ends the run before the commit, which then commits nothing.
-  Once it commits, it can no longer stop.
+Next level ends the coarse spacing level the run optimizes at and goes
+on at the next, finer one from the best result so far, as the time limit
+does when it runs out at a coarse level; the time limit then counts
+again. Use it when the graph has flattened at a coarse level: stopping
+there would commit a result laid out at the last spacing but never
+refined at it. It is enabled only while optimizing before the last
+level, and after a press it reads "Moving on…" and stays disabled until
+the run reaches the next level. A press ends only the level it was made
+at: if that level settles by itself first, the press is dropped and the
+run optimizes the next level as it would have, with Next level enabled
+again. At the last level, Stop ends the run.
 
-Closing the window while a run can still stop asks whether to stop it and
-close, in that operation's words. Later in a run, the window closes when
-the run ends. If the run reaches the point where it can no longer stop
+An unhop cannot be stopped: it takes a few seconds even on a large
+board, nearly all of it reading the board from KiCad. Stop stays
+disabled and Esc does nothing while it runs.
+
+Closing the window while a smooth can still stop asks whether to stop it
+and close. Later in a smooth, and during an unhop, the window closes when
+the run ends, unless the run fails: then it stays open on the failure,
+which may say the commit may have landed, and closing again closes it. If
+the smooth reaches the point where it can no longer stop
 while the question is open, the question goes away and the window stays
 open on the run's outcome.
 
@@ -198,7 +217,6 @@ When an unhop ends, the headline says what it did:
   The panel does not list them; [Why a detour stays](unhop.md#why-a-detour-stays)
   gives the reasons a detour stays.
 - **No detours found**.
-- **Stopped: nothing committed**: you pressed Stop.
 
 Below it, the report names the scope, selection or whole board. A box
 with a Copy button lists the nets changed and, for each detour removed,

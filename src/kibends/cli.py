@@ -16,8 +16,9 @@ landed.
 
 `unhop` prints its outcome headline (`present.unhop_headline`), saying
 where to find why detours it left stay (`UNHOP_REASONS`), and logs
-each removed detour; `run_unhop` logs each detour it leaves at debug. Its
-first Ctrl-C while reading is its `stop`, which commits nothing; its
+each removed detour; `run_unhop` logs each detour it leaves at debug. It
+has no stop: a Ctrl-C raises `KeyboardInterrupt`, which ends the run with
+nothing committed, or, during the push, as one that may have landed. Its
 failures are worded by `present.unhop_error_message`.
 
 `kibends-panel` (`panel_main`) opens the panel (`kibends.panel`), imported
@@ -53,7 +54,6 @@ from kibends.present import (
     DEFAULT_SCHEDULE,
     MAPPED_ERRORS,
     MAX_SPACING,
-    STOPPED_MESSAGE,
     SmoothValues,
     error_message,
     non_negative_problem,
@@ -183,14 +183,8 @@ def smooth(options: SmoothOptions) -> None:
 
 def unhop() -> None:
     """Remove the detours selected in KiCad, or every one on the board when
-    nothing is selected, and print the outcome. The first Ctrl-C before the
-    commit stops the run, which then commits nothing
-    (`_first_interrupt_stops`)."""
-    with _first_interrupt_stops() as (stop, on_stage):
-        report = run_unhop(stop=stop, on_stage=on_stage)
-    if report.stopped:
-        logger.info(STOPPED_MESSAGE)
-        return
+    nothing is selected, and print the outcome."""
+    report = run_unhop()
     for line in removed_detours(report):
         logger.info(line)
     reasons = "" if report.removed or not report.left else f" ({UNHOP_REASONS})"

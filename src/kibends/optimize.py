@@ -204,6 +204,7 @@ def optimize_chains(
     static_pads: Sequence[StaticPad] = (),
     to_hold: Callable[[Sequence[PairResult]], Sequence[int]] | None = None,
     stop: Callable[[], bool] | None = None,
+    skip: Callable[[int], bool] | None = None,
     on_progress: Callable[[Progress], None] | None = None,
     arc_chords: ArcChords = NO_CHORDS,
 ) -> RunResult:
@@ -276,7 +277,17 @@ def optimize_chains(
     still out, so the run goes on as when it runs out, with no burst first.
     `stop`, asked whenever the time limit is, ends the running burst the
     same way and the run at once, `Termination.STOPPED`, if it answered true
-    before the limit ran out. A run that `stop` or the iteration cap ends
+    before the limit ran out. `skip`, asked whenever the time limit is and
+    given the level the problem runs at, numbered as `Progress.level` is,
+    answers true once for each request to end that level: a request made
+    at another level, as when the problem left it by itself before the
+    request was read, is the caller's to drop. Before the final level, a
+    request ends the level as the limit does, waiting as it does for an
+    owed burst's first accepted iteration, and the problem goes on at its
+    next level, the limit counted again from then. A request at the final
+    level, or one that the problem entering a level by itself or the limit
+    overtakes, is dropped, so that a request ends at most the level it was
+    taken at. A run that `stop` or the iteration cap ends
     while the problem runs at a coarse level ends it at the final spacing
     (`ProblemState.finish`), at its inputs if it has taken no step; either
     way it says so (`RunResult.before_final_spacing`).
@@ -296,7 +307,8 @@ def optimize_chains(
     It logs at INFO when setup begins, once the problem is built, the
     setup time and the starting length and energy, as the problem enters a
     level of a schedule with coarse levels its spacing (`_stage`), each
-    time the time limit ends a coarse level its spacing (`_hand_over`),
+    time the time limit or `skip` ends a coarse level its spacing and
+    which ended it (`_hand_over`),
     and at each hold what it put back. Each
     outer iteration
     logs its progress at DEBUG, and at INFO once `PROGRESS_INTERVAL` has
@@ -374,24 +386,39 @@ def optimize_chains(
     # (`_core.OwingNotice`): a burst then runs past the limit to its first
     # accepted iteration.
     owing = False
+    # The level a `skip` request was taken at before the final level, until
+    # acted on: one the problem has left by then is dropped.
+    skipping: int | None = None
+    # Whether the running `_core.advance` ended for `skipping`.
+    skipped = False
 
     def owe(now: bool) -> None:
         nonlocal owing
         owing = now
 
     def ended(iterated: bool = False) -> bool:
-        """Whether `stop` or the time limit ends the run, the limit while
-        the problem owes a burst only once the running one has `iterated`."""
-        nonlocal first_end
+        """Whether `stop` ends the run, or the time limit or `skip` the
+        level, those two while the problem owes a burst only once the
+        running one has `iterated`."""
+        nonlocal first_end, skipping, skipped
         if stop is not None and stop():
             first_end = first_end or Termination.STOPPED
             return True
-        if deadline is not None and clock() >= deadline and (iterated or not owing):
+        # Taken before the limit is judged, so that a request the limit
+        # overtakes ends no second level.
+        if skip is not None and skip(report.level) and report.before_final:
+            skipping = report.level
+        if owing and not iterated:
+            return False
+        if deadline is not None and clock() >= deadline:
             first_end = first_end or Termination.TIME_LIMIT
+            return True
+        if skipping == report.level and first_end is None:
+            skipped = True
             return True
         return False
 
-    expired = None if deadline is None and stop is None else ended
+    expired = None if deadline is None and stop is None and skip is None else ended
     report = _Report(problem, clock, origin, begun, owe, on_progress)
     report.start()
 
@@ -407,14 +434,15 @@ def optimize_chains(
 
     def advance(iteration: int, cap: int) -> tuple[Termination, int]:
         """`_core.advance` from `iteration` until `cap`, the time limit
-        counted again whenever it ends a coarse level (`_hand_over`),
-        unless at `cap`, which then ends the run."""
-        nonlocal deadline, first_end
+        counted again whenever it or `skip` ends a coarse level
+        (`_hand_over`), unless at `cap`, which then ends the run."""
+        nonlocal deadline, first_end, skipping, skipped
         while True:
             if not problem.moving:
                 # A hold left nothing free.
                 return Termination.NOTHING_TO_DO, iteration
             report.read_level()
+            skipped = False
             outcome, iteration = _core.advance(
                 problem.state,
                 iteration,
@@ -425,20 +453,22 @@ def optimize_chains(
                 report,
             )
             termination = Termination(outcome)
+            timed_out = first_end is Termination.TIME_LIMIT and limit is not None
             if (
                 termination is not Termination.TIME_LIMIT
-                or first_end is not Termination.TIME_LIMIT
-                or limit is None
+                or not (timed_out or (skipped and first_end is None))
                 or not problem.state.before_final
             ):
                 return termination, iteration
+            skipping = None
             if iteration >= cap:
                 # The cap ends the run, so that a hold after it goes on as
                 # after any cap.
                 first_end = None
                 return Termination.ITERATION_CAP, iteration
-            _hand_over(problem)
-            deadline = clock() + limit
+            _hand_over(problem, LIMIT_REACHED if timed_out else SKIP_ASKED)
+            if limit is not None:
+                deadline = clock() + limit
             first_end = None
 
     iteration = 0
@@ -510,9 +540,10 @@ class _Report:
     `shown`, the last INFO line, and handed to `on_progress`, which first
     hears the start (`start`). The problem entering a level is logged at
     INFO (`_stage`), and whether it owes a burst at its level goes to
-    `on_owing`, and kept with the level read before the run advances
-    (`read_level`) to hand on in the progress. The elapsed seconds count
-    from `origin`."""
+    `on_owing`. The level, read before the run advances (`read_level`) and
+    kept from the notices, is handed on in the progress and to `skip`, and
+    says whether the problem is `before_final`. The elapsed
+    seconds count from `origin`."""
 
     def __init__(
         self,
@@ -530,13 +561,21 @@ class _Report:
         self.on_owing = on_owing
         self.on_progress = on_progress
         self.level = 0
+        self.before_final = True
         self.read_level()
 
     def read_level(self) -> None:
-        """Take the problem's level from its state, which `_core.advance`
-        holds while it reports: before each call to it, the level it
-        reports from then on as `_core.StageNotice`s."""
-        self.level = self.problem.state.level
+        """Take the problem's level, and whether it is before the final
+        one, from its state, which `_core.advance` holds while it reports:
+        before each call to it, the level it reports from then on as
+        `_core.StageNotice`s. A state that has taken no step stands at the
+        final level and is before it; it reads as level 0, as `start` hands
+        it on, the level its first step enters."""
+        state = self.problem.state
+        coarse = len(self.problem.settings.coarse_spacings)
+        unstarted = state.before_final and state.level == coarse
+        self.level = 0 if unstarted else state.level
+        self.before_final = state.before_final
 
     def start(self) -> None:
         """Hand the run's start, at `shown`, to `on_progress` as iteration 0,
@@ -586,6 +625,8 @@ class _Report:
             self.on_owing(notice.owing)
         elif isinstance(notice, _core.StageNotice):
             self.level = notice.level
+            coarse = len(self.problem.settings.coarse_spacings)
+            self.before_final = notice.level < coarse
             logger.info(_stage(self.problem, notice.level))
         else:
             now = self.clock()
@@ -621,16 +662,22 @@ def _stage(problem: _Problem, level: int) -> str:
     return f"Refining {problem.description} at {spacing:g} mm spacing"
 
 
-def _hand_over(problem: _Problem) -> None:
+LIMIT_REACHED = "Time limit reached"
+SKIP_ASKED = "Next level asked for"
+"""What ended a coarse level early, as `_hand_over` logs it: the time limit
+or the caller's `skip`."""
+
+
+def _hand_over(problem: _Problem, reason: str) -> None:
     """The problem, before the final level, goes on at the next, as if it
-    had settled where it runs (`ProblemState.hand_over`). Logs at INFO the
-    level's spacing and the next one's."""
+    had settled where it runs (`ProblemState.hand_over`). Logs at INFO
+    `reason`, the level's spacing and the next one's."""
     level = problem.state.hand_over()
     if level is None:
         return
     settings = problem.settings
     logger.info(
-        f"Time limit reached at {_level_spacing(settings, level):g} mm spacing; "
+        f"{reason} at {_level_spacing(settings, level):g} mm spacing; "
         f"going on at {_level_spacing(settings, level + 1):g} mm spacing "
         f"with {problem.description}"
     )

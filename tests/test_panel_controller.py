@@ -54,15 +54,13 @@ from kibends.panel.controller import (
     FREE_VIAS_CAPTION,
     IDLE_HINT,
     MINUS,
+    MOVING_ON,
+    NEXT_LEVEL,
     NO_BOARD,
     NO_OPTIMIZATION,
     NO_RUN_YET,
     NOTHING_TO_OPTIMIZE,
-    STOP_HINT,
-    STOPPING_HINT,
-    TOO_LATE_HINT,
-    UNHOP_STOP_HINT,
-    UNHOP_STOPPING_HINT,
+    UNHOP_HINT,
     UNREACHABLE,
     Controller,
     FreeVias,
@@ -157,6 +155,7 @@ class Scripted:
     during: Callable[[Stage], None] = lambda _stage: None
     options: list[SmoothOptions] = field(default_factory=list[SmoothOptions])
     stop: Callable[[], bool] | None = None
+    skip: Callable[[int], bool] | None = None
 
     def __call__(
         self,
@@ -164,11 +163,13 @@ class Scripted:
         on_optimized: Callable[[OptimizerReport], None] = lambda _report: None,
         *,
         stop: Callable[[], bool] | None = None,
+        skip: Callable[[int], bool] | None = None,
         on_stage: Callable[[Stage], None] = lambda _stage: None,
         on_progress: Callable[[Progress], None] | None = None,
     ) -> RunReport:
         self.options.append(options)
         self.stop = stop
+        self.skip = skip
         for stage in self.stages:
             on_stage(stage)
             if stage is Stage.OPTIMIZING and on_progress is not None:
@@ -182,28 +183,21 @@ class Scripted:
 
 @dataclass
 class ScriptedUnhop:
-    """An unhop that reports `stages`, calls `during` after each, stops
-    after reading when asked to, and ends with `outcome`."""
+    """An unhop that reports `stages`, calls `during` after each and ends
+    with `outcome`."""
 
     outcome: UnhopReport | BaseException = REMOVED
     stages: Sequence[Stage] = UNHOP_STAGES
     during: Callable[[Stage], None] = lambda _stage: None
     calls: int = 0
-    stop: Callable[[], bool] | None = None
 
     def __call__(
-        self,
-        *,
-        stop: Callable[[], bool] | None = None,
-        on_stage: Callable[[Stage], None] = lambda _stage: None,
+        self, *, on_stage: Callable[[Stage], None] = lambda _stage: None
     ) -> UnhopReport:
         self.calls += 1
-        self.stop = stop
         for stage in self.stages:
             on_stage(stage)
             self.during(stage)
-            if stage is Stage.READING and stop is not None and stop():
-                return UnhopReport((), 0, ScopeKind.BOARD, UserFrame(), stopped=True)
         if isinstance(self.outcome, BaseException):
             raise self.outcome
         return self.outcome
@@ -1088,14 +1082,14 @@ class TestRun:
             "levels 1.6 mm from iteration 0, 0.4 mm from 3, 0.1 mm from 5."
         )
 
-    def test_says_what_stop_does_until_it_is_too_late(self) -> None:
+    def test_the_report_area_is_empty_while_it_runs(self) -> None:
         reports: list[Outcome | str] = []
         p = opened()
         p.scripted.during = lambda _stage: reports.append(p.controller.report)
 
         p.controller.smooth()
 
-        assert reports == [STOP_HINT] * 3 + [TOO_LATE_HINT, COMMITTING_HINT]
+        assert reports == [""] * len(STAGES)
 
     def test_stop_is_enabled_only_while_it_can_stop(self) -> None:
         buttons: list[tuple[bool, bool]] = []
@@ -1348,7 +1342,7 @@ class TestRun:
 
         p.controller.smooth()
 
-        assert seen[0] == (0, STOP_HINT)
+        assert seen[0] == (0, "")
         assert p.controller.graph.levels == ()
 
     def test_runs_again_from_done(self) -> None:
@@ -1403,10 +1397,10 @@ class TestStop:
                 "Stopping…",
                 False,
                 Line("Stopping", " — ending the current step"),
-                STOPPING_HINT,
+                "",
             ),
-            ("Stop", False, Line("Simplifying", " the result"), STOPPING_HINT),
-            ("Stop", False, Line("Committing to KiCad"), COMMITTING_HINT),
+            ("Stop", False, Line("Simplifying", " the result"), ""),
+            ("Stop", False, Line("Committing to KiCad"), ""),
         ]
 
     def test_the_graph_takes_the_points_until_the_last(self) -> None:
@@ -1466,18 +1460,223 @@ class TestStop:
         assert c.state is State.IDLE
 
 
-class TestUnhop:
-    def test_goes_through_its_stages_to_done(self) -> None:
-        p = opened()
+def levels_seen(p: Panel) -> list[tuple[int | None, bool]]:
+    """After each change while optimizing, the level the progress line
+    shows, None before any, and whether Next level is on."""
+    seen: list[tuple[int | None, bool]] = []
+    c = p.controller
 
+    def watch() -> None:
+        if c.state is State.RUNNING and c.progress_line.bold == "Optimizing":
+            line = c.progress_line.rest
+            level = next((n for n in range(1, 4) if f"level {n} of" in line), None)
+            seen.append((level, c.next_level_enabled))
+
+    p.watchers.append(watch)
+    return seen
+
+
+class TestNextLevel:
+    def test_is_on_only_while_optimizing_before_the_final_level(self) -> None:
+        p = opened()
+        p.scripted.progress = LEVELLED
+        seen = levels_seen(p)
+        c = p.controller
+        assert not c.next_level_enabled
+
+        c.smooth()
+
+        # Off while it sets up, before any progress.
+        assert set(seen) == {(None, False), (1, True), (2, True), (3, False)}
+        assert not c.next_level_enabled
+
+    def test_is_off_at_one_spacing(self) -> None:
+        p = opened()
+        seen = levels_seen(p)
+
+        p.controller.smooth()
+
+        assert seen
+        assert not any(on for _, on in seen)
+
+    def test_is_off_before_optimizing_and_after(self) -> None:
+        p = opened()
+        p.scripted.progress = LEVELLED
+        c = p.controller
+        states: list[tuple[Stage, bool]] = []
+        p.scripted.during = lambda stage: states.append((stage, c.next_level_enabled))
+
+        c.smooth()
+
+        assert [on for stage, on in states if stage is not Stage.OPTIMIZING] == [
+            False
+        ] * (len(STAGES) - 1)
+
+    def test_a_press_asks_once_and_turns_it_off_until_the_next_level(
+        self,
+    ) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED
+        asked: list[bool] = []
+        shown: list[tuple[bool, str]] = []
+        pressed: list[bool] = []
+
+        def watch() -> None:
+            last = c.progress_line.rest
+            if "iteration 1" in last and not pressed:
+                pressed.append(True)
+                c.next_level()
+                run = p.scripted
+                assert run.skip is not None
+                asked.extend([run.skip(0), run.skip(0)])
+                shown.append((c.next_level_enabled, c.next_level_label))
+            if "iteration 3" in last and len(shown) == 1:
+                shown.append((c.next_level_enabled, c.next_level_label))
+
+        p.watchers.append(watch)
+        c.smooth()
+
+        assert asked == [True, False]
+        assert shown == [(False, MOVING_ON), (True, NEXT_LEVEL)]
+
+    def test_a_press_the_run_left_its_level_before_reading_is_dropped(
+        self,
+    ) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED
+        asked: list[bool] = []
+        shown: list[tuple[bool, str]] = []
+        pressed: list[int] = []
+
+        def watch() -> None:
+            last = c.progress_line.rest
+            skip = p.scripted.skip
+            if "iteration 2" in last and not pressed:
+                pressed.append(0)
+                # Made at level 0, which then settles by itself.
+                c.next_level()
+                shown.append((c.next_level_enabled, c.next_level_label))
+            if "iteration 3" in last and len(pressed) == 1:
+                pressed.append(1)
+                shown.append((c.next_level_enabled, c.next_level_label))
+                assert skip is not None
+                asked.extend([skip(1), skip(0)])
+                c.next_level()
+                asked.append(skip(1))
+
+        p.watchers.append(watch)
+        c.smooth()
+
+        assert shown == [(False, MOVING_ON), (True, NEXT_LEVEL)]
+        assert asked == [False, False, True]
+
+    def test_a_press_while_it_is_off_asks_nothing(self) -> None:
+        p = opened()
+        c = p.controller
+
+        c.next_level()
+        c.smooth()
+
+        run = p.scripted
+        assert run.skip is not None and not run.skip(0)
+
+    def test_a_stop_turns_it_off(self) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED
+        p.scripted.outcome = STOPPED
+        after: list[bool] = []
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.OPTIMIZING:
+                c.stop()
+                after.append(c.next_level_enabled)
+                c.next_level()
+
+        p.scripted.during = during
+        c.smooth()
+
+        assert after == [False]
+        run = p.scripted
+        assert run.skip is not None and not run.skip(0)
+
+    def test_a_stop_after_a_press_no_longer_says_it_moves_on(self) -> None:
+        p = opened()
+        c = p.controller
+        p.scripted.progress = LEVELLED[:2]
+        p.scripted.outcome = STOPPED
+        labels: list[str] = []
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.OPTIMIZING:
+                c.next_level()
+                labels.append(c.next_level_label)
+                c.stop()
+                labels.append(c.next_level_label)
+
+        p.scripted.during = during
+        c.smooth()
+
+        assert labels == [MOVING_ON, NEXT_LEVEL]
+        assert c.next_level_label == NEXT_LEVEL
+
+    def test_is_off_during_an_unhop(self) -> None:
+        p = opened()
+        c = p.controller
+        seen: list[bool] = []
+        p.unhopping.during = lambda _stage: seen.append(c.next_level_enabled)
+
+        c.unhop()
+
+        assert seen == [False, False]
+
+
+class TestUnhop:
+    def test_shows_its_stages_in_its_status_line_until_done(self) -> None:
+        clock = Manual()
+        statuses: list[str] = []
+        p = panel(clock=clock)
+        p.controller.tick()
+
+        def during(_stage: Stage) -> None:
+            clock.now += 1.5
+            statuses.append(p.controller.status(Operation.UNHOP))
+
+        p.unhopping.during = during
         assert p.controller.unhop()
 
-        assert p.seen == [
-            (State.RUNNING, "Reading the board"),
-            (State.COMMITTING, "Committing to KiCad"),
-            (State.DONE, "Finished"),
+        assert statuses == ["Reading the board… 1.5 s", "Committing to KiCad… 3.0 s"]
+        assert [s for s, _ in p.seen][-3:] == [
+            State.RUNNING,
+            State.COMMITTING,
+            State.DONE,
         ]
+        assert p.controller.status(Operation.UNHOP) == (
+            "Removed 3 detours (6 vias) on 2 nets · just now"
+        )
         assert p.unhopping.calls == 1 and p.scripted.options == []
+
+    def test_a_failure_puts_its_last_result_back_in_its_status_line(self) -> None:
+        p = opened()
+        p.unhopping.outcome = KiCadConnectionError("gone")
+
+        p.controller.unhop()
+
+        assert p.controller.status(Operation.UNHOP) == "No result yet"
+
+    def test_leaves_smooths_progress_line_empty_while_it_runs(self) -> None:
+        lines: list[tuple[Line, str]] = []
+        p = opened()
+        c = p.controller
+        c.smooth()
+        p.unhopping.during = lambda _stage: lines.append((c.progress_line, c.elapsed))
+
+        c.unhop()
+
+        assert lines == [(Line(""), "")] * len(UNHOP_STAGES)
+        assert (c.progress_line, c.elapsed) == (Line("", "Ready"), "")
 
     def test_reports_what_it_removed_with_the_vias_to_copy(self) -> None:
         c = opened().controller
@@ -1538,13 +1737,14 @@ class TestUnhop:
 
         assert outcome(c).warnings == ("Cannot read the project file",)
 
-    def test_ends_on_its_own_line_with_a_smooth_field_invalid(self) -> None:
+    def test_with_a_smooth_field_invalid_smooths_line_asks_for_a_fix(self) -> None:
         c = opened().controller
         c.edit(PanelFields(time_limit="0"))
 
         c.unhop()
 
-        assert c.progress_line == Line("Finished")
+        assert c.progress_line == Line("", "Ready — fix the marked field to smooth")
+        assert c.status(Operation.UNHOP).startswith("Removed 3 detours")
 
     def test_a_field_made_invalid_after_a_smooth_asks_for_a_fix(self) -> None:
         c = opened().controller
@@ -1605,40 +1805,30 @@ class TestUnhop:
         assert not c.unhop_enabled
         assert not c.unhop()
 
-    def test_says_what_stop_does_and_never_that_it_commits(self) -> None:
-        seen: list[tuple[str | Outcome, str]] = []
+    def test_has_no_stop(self) -> None:
+        seen: list[tuple[bool, State]] = []
         p = opened()
+        c = p.controller
 
-        def during(stage: Stage) -> None:
-            c = p.controller
-            if stage is Stage.READING:
-                seen.append((c.report, c.stop_tip))
-                c.stop()
-                seen.append((c.report, c.stop_tip))
+        def during(_stage: Stage) -> None:
+            c.stop()
+            seen.append((c.stop_enabled, c.state))
 
         p.unhopping.during = during
-        p.controller.unhop()
+        c.unhop()
 
-        tip = "Stop before the commit; nothing is committed (Esc)"
-        assert seen == [(UNHOP_STOP_HINT, tip), (UNHOP_STOPPING_HINT, tip)]
-        assert "best result" not in UNHOP_STOP_HINT + UNHOP_STOPPING_HINT
+        assert seen == [(False, State.RUNNING), (False, State.COMMITTING)]
+        assert outcome(c).title == "Removed 3 detours (6 vias) on 2 nets"
 
-    def test_stop_before_the_commit_commits_nothing(self) -> None:
+    def test_says_how_it_commits_while_it_runs(self) -> None:
+        seen: list[str | Outcome] = []
         p = opened()
-        p.controller.unhop()
-        before = p.controller.status(Operation.UNHOP)
-        p.unhopping.during = lambda stage: (
-            p.controller.stop() if stage is Stage.READING else None
-        )
+        p.unhopping.during = lambda _stage: seen.append(p.controller.report)
 
         p.controller.unhop()
 
-        c = p.controller
-        assert outcome(c) == Outcome(
-            Icon.INFO, "Stopped: nothing committed", body="Scope: whole board"
-        )
-        assert c.status(Operation.UNHOP) == before
-        assert c.state is State.DONE
+        assert seen == [UNHOP_HINT, COMMITTING_HINT]
+        assert "Stop" not in UNHOP_HINT
 
     def test_kicad_busy_shows_and_keeps_the_last_result(self) -> None:
         p = opened()
@@ -1656,7 +1846,7 @@ class TestUnhop:
             " — nothing committed",
             "Close any open tool or dialog in KiCad's PCB editor, then Unhop again.",
         )
-        assert c.progress_line == Line("Failed", " while reading the board")
+        assert c.progress_line == Line("", "Ready")
         assert c.status(Operation.UNHOP) == before
 
     def test_a_failure_in_the_push_says_the_commit_may_have_landed(self) -> None:
@@ -1701,17 +1891,24 @@ class TestUnhop:
         assert (outcome(c).title, outcome(c).body) == (title, body)
         assert c.status(Operation.UNHOP) == "No result yet"
 
-    def test_closing_asks_in_unhops_words(self) -> None:
-        questions: list[tuple[bool, str]] = []
+    def test_closing_asks_nothing_and_closes_once_it_ends(self) -> None:
+        answers: list[tuple[bool, bool]] = []
+        statuses: list[str] = []
         p = opened()
-        p.unhopping.during = lambda _stage: questions.append(
-            (p.controller.close_asks, p.controller.close_question)
-        )
+        c = p.controller
 
-        p.controller.unhop()
+        def during(stage: Stage) -> None:
+            if stage is Stage.READING:
+                answers.append((c.close_asks, c.close()))
+            statuses.append(c.status(Operation.UNHOP))
 
-        question = "Stop it before the commit, then close? Nothing is committed."
-        assert questions == [(True, question), (False, question)]
+        p.unhopping.during = during
+        c.unhop()
+
+        assert answers == [(False, False)]
+        assert statuses == ["Closing when the run ends…"] * len(UNHOP_STAGES)
+        assert p.closed == [True]
+        assert outcome(c).title == "Removed 3 detours (6 vias) on 2 nets"
 
     def test_a_smooth_after_an_unhop_says_smooths_words(self) -> None:
         seen: list[tuple[str | Outcome, str]] = []
@@ -1725,9 +1922,7 @@ class TestUnhop:
 
         p.controller.smooth()
 
-        assert seen == [
-            (STOP_HINT, "Stop it and commit the best result so far, then close?")
-        ]
+        assert seen == [("", "Stop it and commit the best result so far, then close?")]
 
 
 class TestStatusLines:
@@ -1796,6 +1991,19 @@ class TestStatusLines:
         assert p.controller.status(Operation.SMOOTH) == (
             "The commit may have landed · just now"
         )
+
+    def test_unhops_keeps_its_result_during_a_smooth(self) -> None:
+        seen: list[str] = []
+        p = opened()
+        p.controller.unhop()
+        before = p.controller.status(Operation.UNHOP)
+        p.scripted.during = lambda _stage: seen.append(
+            p.controller.status(Operation.UNHOP)
+        )
+
+        p.controller.smooth()
+
+        assert seen and set(seen) == {before}
 
     def test_say_how_long_ago(self) -> None:
         clock = Manual()
@@ -2135,18 +2343,42 @@ class TestClose:
         assert stops == [False]
         assert p.closed == [True]
 
-    def test_after_a_failure_mid_close_it_closes(self) -> None:
+    def test_after_a_failure_mid_close_it_stays_open_on_the_failure(self) -> None:
         p = opened()
+        c = p.controller
 
         def during(stage: Stage) -> None:
             if stage is Stage.OPTIMIZING:
-                p.controller.close()
+                c.close()
 
         p.scripted.outcome = KiCadConnectionError("gone")
         p.scripted.during = during
-        p.controller.smooth()
+        c.smooth()
 
-        assert p.closed == [True]
+        assert p.closed == []
+        assert c.state is State.FAILED
+        assert c.progress_line == Line("Failed", " while committing")
+        assert not c.close_asks
+        assert c.close()
+
+    def test_after_an_unhop_push_failure_mid_close_it_stays_open(self) -> None:
+        p = opened()
+        c = p.controller
+        p.unhopping.outcome = CommitUncertainError(
+            "Lost the connection; it may have landed"
+        )
+
+        def during(stage: Stage) -> None:
+            if stage is Stage.READING:
+                c.close()
+
+        p.unhopping.during = during
+        c.unhop()
+
+        assert p.closed == []
+        assert outcome(c).title == "The commit may have landed"
+        assert c.status(Operation.UNHOP) == "The commit may have landed · just now"
+        assert c.close()
 
     def test_no_probes_after_closing(self) -> None:
         probes = Answers([ten_tracks_four_vias()])
