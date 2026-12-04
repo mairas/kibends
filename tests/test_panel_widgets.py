@@ -41,10 +41,10 @@ from kibends.panel.controller import (
     State,
 )
 from kibends.panel.curve import (
+    FLOOR,
     HEIGHT,
     Axis,
     LengthGraph,
-    floor,
     nice_step,
     tick_label,
     x_axis,
@@ -1234,19 +1234,19 @@ class TestScales:
         assert axis.low <= -0.5 and axis.high >= 0.12
         assert len(axis.ticks) <= 5
 
-    @pytest.mark.parametrize(("start", "least"), [(5.0, 0.1), (52.1, 0.521)])
-    def test_the_least_span_below_0_is_01_mm_or_1_percent(
-        self, start: float, least: float
-    ) -> None:
-        assert floor(start) == pytest.approx(least)
+    def test_a_long_selection_scales_to_its_change(self, app: QApplication) -> None:
+        graph = LengthGraph()
+
+        graph.set_graph(graph_of((0.0, 1.6, -0.8), start=3890.0))
+
+        assert graph.up == Axis(-1.0, 2.0, 1.0)
 
     def test_a_tiny_change_keeps_the_least_span(self, app: QApplication) -> None:
         graph = LengthGraph()
 
         graph.set_graph(graph_of((0.0, -0.003, -0.004), start=50.0))
 
-        assert graph.up is not None
-        assert graph.up.low <= -0.5 and graph.up.high == 0.0
+        assert graph.up == Axis(-FLOOR, 0.0, 0.05)
 
     @pytest.mark.parametrize(
         ("value", "step", "label"),
