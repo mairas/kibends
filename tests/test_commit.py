@@ -861,6 +861,17 @@ class TestChunks:
         assert e.value.changed == ("d",)
         assert board.calls == []
 
+    def test_a_moved_via_created_in_a_later_chunk_keeps_its_id(self) -> None:
+        board, chains, selected, vias = via_route()
+
+        run_commit_vias(board, chains, selected, vias)
+
+        assert board.sizes["create"] == [2, 1]
+        (via,) = [i for i in board.created if isinstance(i, kbt.Via)]
+        assert (via.position.x, via.position.y) == (nm(4.0), nm(4.5))
+        assert board.assigned_ids[-1] == via.id.value
+        assert board.selected_ids()[-3:] == board.assigned_ids
+
     def test_a_chunk_whose_items_are_all_gone_refuses_the_commit(self) -> None:
         board, chains, selected = two_chains()
         del board.tracks[2:4]
