@@ -139,7 +139,13 @@ def pad_rows_record() -> Record:
     options = replace(
         options,
         dry_run=True,
-        settings=replace(options.settings, coarse_spacings=SETTINGS.coarse_spacings),
+        # No time limit: where the run ends must not depend on the
+        # runner's speed, as its bits do not.
+        settings=replace(
+            options.settings,
+            coarse_spacings=SETTINGS.coarse_spacings,
+            time_limit=None,
+        ),
     )
     with benchmark.counted() as count:
         report = benchmark.smooth_board(board, options)
