@@ -15,6 +15,7 @@ from collections.abc import (
     Iterator,
     Sequence,
 )
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
@@ -184,13 +185,47 @@ def first_check(
     return captured[0]
 
 
-def _fallback_sink(warned: list[str]) -> int:
-    """A loguru sink that adds each `FALLBACK_WARNING` to `warned`."""
-    return logger.add(
-        lambda m: warned.append(str(m)),
-        level="WARNING",
-        filter=lambda record: record["message"] == FALLBACK_WARNING,
+_LISTENERS: list[list[str]] = []
+"""The lists each `FALLBACK_WARNING` is added to: one for each test and
+each fixture setup in progress."""
+
+_SINK: list[int] = []
+"""The session's one fallback sink. Loguru's `add` costs a few
+milliseconds, too much to pay for each test and each fixture setup."""
+
+
+def pytest_sessionstart() -> None:
+    def to_listeners(message: object) -> None:
+        for warned in _LISTENERS:
+            warned.append(str(message))
+
+    _SINK.append(
+        logger.add(
+            to_listeners,
+            level="WARNING",
+            filter=lambda record: record["message"] == FALLBACK_WARNING,
+        )
     )
+
+
+def pytest_sessionfinish() -> None:
+    # Raises if a test removed every sink, which stopped the fallback from
+    # being seen in every later test. That fails a serial (`-n0`) run;
+    # under xdist the worker swallows it.
+    logger.remove(_SINK.pop())
+
+
+@contextmanager
+def _fallback_listener() -> Generator[list[str]]:
+    """The `FALLBACK_WARNING`s logged while the context is open. Contexts
+    need not close in the order they opened: a generator fixture's opens
+    inside the setup hook's and closes at teardown."""
+    warned: list[str] = []
+    _LISTENERS.append(warned)
+    try:
+        yield warned
+    finally:
+        del _LISTENERS[next(i for i, w in enumerate(_LISTENERS) if w is warned)]
 
 
 _FALLBACK_FIXTURES: list[tuple[str, object]] = []
@@ -206,12 +241,8 @@ def pytest_fixture_setup(
     """Records a fixture whose setup reaches the fallback, which a fixture
     shared by several tests sets up before `no_burst_moved_back_whole`
     listens."""
-    warned: list[str] = []
-    sink = _fallback_sink(warned)
-    try:
+    with _fallback_listener() as warned:
         value = yield
-    finally:
-        logger.remove(sink)
     if warned:
         _FALLBACK_FIXTURES.append((fixturedef.argname, value))
     return value
@@ -233,10 +264,8 @@ def no_burst_moved_back_whole(request: pytest.FixtureRequest) -> Iterator[None]:
     """Fails any test in which a burst's check reaches the fallback that
     moves it back whole (`FALLBACK_WARNING`), or that uses a fixture whose
     setup did, unless marked `fallback`."""
-    warned: list[str] = []
-    sink = _fallback_sink(warned)
-    yield
-    logger.remove(sink)
+    with _fallback_listener() as warned:
+        yield
     reached = warned or _uses_a_fallback_fixture(request.node)
     if reached and request.node.get_closest_marker("fallback") is None:
         pytest.fail("a burst reached the fallback that moves it all back")
