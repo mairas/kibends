@@ -209,8 +209,9 @@ def pytest_sessionstart() -> None:
 
 
 def pytest_sessionfinish() -> None:
-    # Raises if a test removed every sink, which would have stopped the
-    # fallback from being seen in every later test.
+    # Raises if a test removed every sink, which stopped the fallback from
+    # being seen in every later test. That fails a serial (`-n0`) run;
+    # under xdist the worker swallows it.
     logger.remove(_SINK.pop())
 
 
