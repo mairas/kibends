@@ -1109,6 +1109,23 @@ class TestEndOwners:
             via_id: {disc.centre for disc in discs} for via_id, discs in copper.items()
         } == {v.id: {v.position} for v in vias}
 
+    def test_a_carried_end_s_copper_lies_on_its_chain_s_layer(self) -> None:
+        vias, chains = cluster()
+
+        copper = carried_copper(vias, chains)
+
+        assert {
+            via_id: sorted(disc.layer for disc in discs)
+            for via_id, discs in copper.items()
+        } == {
+            via_id: sorted(chains[end.chain].layer for end in ends)
+            for via_id, ends in owned_ends(vias, chains).items()
+        }
+        assert {disc.layer for discs in copper.values() for disc in discs} == {
+            "F.Cu",
+            "B.Cu",
+        }
+
     @pytest.mark.parametrize("reverse", [False, True])
     def test_an_end_as_near_two_vias_reaches_each_through_its_own_stub(
         self, reverse: bool

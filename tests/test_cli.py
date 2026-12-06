@@ -103,7 +103,7 @@ from kibends.run_log import RUN_LOG_MESSAGE
 from kibends.snapshot import (
     KICAD_MAX_ERROR,
     BoardSnapshot,
-    Disc,
+    CarriedDisc,
     SelectionError,
     Via,
 )
@@ -3909,6 +3909,42 @@ class TestMovingVias:
         assert "pad p" in warning
         assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
 
+    @pytest.mark.parametrize(
+        ("off", "stub"),
+        [(0.85, False), (0.6, True)],
+        ids=["past-the-carried-end", "across-the-ring"],
+    )
+    def test_copper_on_another_layer_than_a_carried_end_does_not_hold_the_via(
+        self, connect: Connector, off: float, stub: bool
+    ) -> None:
+        # v carries the end of the 1.5 mm B.Cu track, whose copper reaches
+        # 0.75 mm from its centre on B.Cu alone. The 0.3 mm F.Cu track from
+        # w passes `off` from v's centre: at 0.85 its copper misses v's
+        # 0.5 mm ring and reaches only where the B.Cu end lies, on another
+        # layer; at 0.6 it crosses the ring and reaches the centre through a
+        # stub, which v carries.
+        v = kipy_via("v", "SIG", *VIA, diameter=1.0, drill=0.5)
+        w_at = (8.0, VIA[1] + off)
+        w = kipy_via("w", "SIG", *w_at, diameter=1.0, drill=0.5)
+        route = [
+            kipy_track("b", "SIG", VIA, w_at, width=1.5, layer=BL.BL_B_Cu),
+            kipy_track("f", "SIG", w_at, (0, w_at[1]), width=0.3),
+        ]
+        board = connect.to(
+            CommitBoard(selection=[*route, v, w], tracks=list(route), vias=[v, w])
+        )
+
+        run()
+
+        assert sorted(board.deleted) == ["b", "f", "v", "w"]
+        placed = {(i.position.x, i.position.y) for i in created_vias(board)}
+        assert len(placed) == 2 and VIA_NM not in placed
+        assert placed <= ends(created_on(board, BL.BL_B_Cu))
+        front = ends(created_on(board, BL.BL_F_Cu))
+        assert (nm(0), nm(w_at[1])) in front
+        # w's centre ends the F.Cu track, and v's the stub when it has one.
+        assert len(placed & front) == (2 if stub else 1)
+
     @pytest.mark.parametrize("in_pad", [False, True])
     def test_same_net_pad_on_its_path_stops_the_via_unless_allowed(
         self, connect: Connector, in_pad: bool
@@ -4987,7 +5023,7 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         selected_vias: Sequence[Via] = (),
         *,
         board_vias: Sequence[Via] | None = None,
-        carried: Mapping[str, Sequence[Disc]] | None = None,
+        carried: Mapping[str, Sequence[CarriedDisc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
     ) -> BoardSnapshot:

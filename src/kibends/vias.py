@@ -13,20 +13,22 @@ still does (`chain_cuts`); no other via carries them.
 A selected via moves only when it is unlocked, not on a net of a diff pair
 (`pairs.in_diff_pair`: KiCad's naming rule, with the other net on the
 board, whether or not the selection pairs its tracks), every copper item
-of its net, zones aside, that touches it, or an end it owns, on a layer it
-spans is joined to it, it keeps every layer a selected track touches it
-on, and either it owns an end or a zone of its net reaches it. Joined
-copper is a selected via, or a track of a chain, that the graph of the
-chains and the selected vias connects to it, an edge joining each chain to
-the owner of each of its ends and to each chain of its layer and net that
-shares an end with it (`_Joins`): each edge is a connection the run keeps
-whatever moves, since a via that moves carries the ends it owns and one
-that stays pins them, and ends that meet stay one point. Unselected and
-locked tracks, pads, copper shapes and unselected vias are never joined.
-It keeps a layer when it owns an end of a chain on it or a zone of its
-net reaches it there; else it
-could slide off a track that touches it and be left joining one layer.
-Only a track that gets no stub, a selected group's, can touch it so.
+of its net, zones aside, that touches it on a layer it spans, its ring or
+the copper of an end it owns on that layer, is joined to it, it keeps
+every layer a selected track touches it on, and either it owns an end or
+a zone of its net reaches it. Joined copper is a selected via, or a track
+of a chain, that the graph of the chains and the selected vias connects to
+it, an edge joining each chain to the owner of each of its ends and to
+each chain of its layer and net that shares an end with it (`_Joins`):
+each edge is a connection the run keeps whatever moves, since a via that
+moves carries the ends it owns and one that stays pins them, and ends that
+meet stay one point. Unselected and locked tracks, pads, copper shapes and
+unselected vias are never joined. It keeps a layer when it owns an end of
+a chain on it or a zone of its net reaches it there; else it could slide
+off a track that touches it and be left joining one layer. Only a track
+that gets no stub, a selected group's, can touch it so: a selected track
+that reaches its ring gets a stub to its centre, and one that reaches only
+the copper of an end it owns does so on that end's layer.
 Vias of one net set close together, which touch each other and the tracks
 ending at their neighbours, move so, each on its own; a track ending at
 one whose copper reaches a neighbour's ring reaches its centre through a
@@ -96,6 +98,7 @@ from kibends.energy import ObstacleField
 from kibends.obstacles import CompositeField, containment, core_via, plain_shapes
 from kibends.pairs import in_diff_pair
 from kibends.snapshot import (
+    CarriedDisc,
     Disc,
     Via,
     ViaContact,
@@ -334,15 +337,17 @@ def _candidates(vias: Sequence[Via], layer: str, net: str) -> list[Via]:
 
 def carried_copper(
     vias: Sequence[Via], chains: Sequence[Chain]
-) -> dict[str, tuple[Disc, ...]]:
+) -> dict[str, tuple[CarriedDisc, ...]]:
     """By the id of each of `vias`, the copper of the chain ends it owns
     among them (`owned_ends`), which it would carry, for
     `BoardSnapshot.read` to find what touches it: each a disc of the
     chain's half width on its centre, which a wide track's end makes larger
-    than its ring."""
+    than its ring, on the chain's layer alone."""
     return {
         via_id: tuple(
-            Disc(chain.points[-1 if end.last else 0], chain.width / 2)
+            CarriedDisc(
+                chain.points[-1 if end.last else 0], chain.width / 2, chain.layer
+            )
             for end in ends
             for chain in (chains[end.chain],)
         )
@@ -365,11 +370,11 @@ def movable_vias(
     `vias` are every selected via, among which each chain end has its owner
     (`owned_ends`), and `chains` the selection's chains, cut at the vias
     that may move (`chain_cuts`). `contacts` gives the same-net copper
-    touching each via
-    or the chain ends it owns, as `BoardSnapshot.read` finds it from
-    `carried_copper`, and `zones` the zones of its net whose region reaches
-    each one's ring, which keep it from moving only when, on some layer,
-    its centre does not start where they connect it taken together
+    touching each via, or the chain ends it owns on their own layer, as
+    `BoardSnapshot.read` finds it from `carried_copper`, and `zones` the
+    zones of its net whose region reaches each one's ring, which keep it
+    from moving only when, on some layer, its centre does not start where
+    they connect it taken together
     (`ZoneUnion.centres`). `nets` are the board's net names, which tell its
     diff pairs.
     """
@@ -381,11 +386,14 @@ def movable_vias(
         inside = tuple(zones.get(via.id, ()))
         unions = zone_unions(inside)
         kept = {chains[end.chain].layer for end in ends} | unions.keys()
-        strangers = [
-            c.description
-            for c in contacts.get(via.id, ())
-            if not joins.keeps(c, via.id, kept)
-        ]
+        # A pad or a via touching it on several layers is a contact on each.
+        strangers = list(
+            dict.fromkeys(
+                c.description
+                for c in contacts.get(via.id, ())
+                if not joins.keeps(c, via.id, kept)
+            )
+        )
         held = any(chains[end.chain].held for end in ends)
         reason = _fixed_reason(
             via, nets, strangers, bool(ends), bool(inside), held=held

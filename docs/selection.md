@@ -143,9 +143,9 @@ via moves when all of these hold:
 - it is not locked;
 - it is not on a net of a differential pair (see
   [Differential pairs](differential-pairs.md#vias));
-- every copper item of its net touching it, or touching a chain end it
-  carries, on a layer it spans, is a zone of its net, or a selected track
-  or via that the selection joins to it (below);
+- every copper item of its net touching it on a layer it spans, or
+  touching a chain end it carries on that end's layer, is a zone of its
+  net, or a selected track or via that the selection joins to it (below);
 - on each layer where a selected track touches it, it carries a chain end
   on that layer, or a zone of its net reaches it there;
 - it carries no end of a selected group's track;
@@ -202,9 +202,9 @@ A selected via that does not move stays because:
 - it is on a net of a differential pair;
 - a track of a selected group ends at it;
 - other copper of its net touches it, or touches a chain end it would
-  carry: an unselected or locked track, a pad, a copper shape, an
-  unselected via, or a selected track or via that the selection does not
-  join to it;
+  carry on that end's layer: an unselected or locked track, a pad, a
+  copper shape, an unselected via, or a selected track or via that the
+  selection does not join to it;
 - a selected track touches it on a layer where no selected chain ends at
   it and no zone of its net reaches it, such as a group's track passing
   over it;

@@ -59,7 +59,7 @@ from kibends.snapshot import (
     TEXT_NET,
     Arc,
     BoardSnapshot,
-    Disc,
+    CarriedDisc,
     GroundNets,
     GroundSource,
     LayerSnapshot,
@@ -1248,11 +1248,12 @@ class TestViaContacts:
 
         assert snap.via_contacts == {
             "v": (
-                ViaContact("copper shape shape on B.Cu"),
-                ViaContact("pad back"),
-                ViaContact("track front on F.Cu", "front"),
-                ViaContact("track inner on In1.Cu", "inner"),
-                ViaContact("via w", via_id="w"),
+                ViaContact("copper shape shape on B.Cu", "B.Cu"),
+                ViaContact("pad back", "B.Cu"),
+                ViaContact("track front on F.Cu", "F.Cu", "front"),
+                ViaContact("track inner on In1.Cu", "In1.Cu", "inner"),
+                ViaContact("via w", "B.Cu", via_id="w"),
+                ViaContact("via w", "F.Cu", via_id="w"),
             )
         }
 
@@ -1269,8 +1270,8 @@ class TestViaContacts:
 
         assert snap.via_contacts == {
             "v": (
-                ViaContact("track front on F.Cu", "front"),
-                ViaContact("track inner on In1.Cu", "inner"),
+                ViaContact("track front on F.Cu", "F.Cu", "front"),
+                ViaContact("track inner on In1.Cu", "In1.Cu", "inner"),
             )
         }
 
@@ -1278,13 +1279,46 @@ class TestViaContacts:
         fake = self.contact_board()
         (via,) = read_selection(board(fake)).vias
         # Clear of the via, 0.1 mm from the far track and the far zone.
-        end = Disc((1.1, 0.0), 0.2)
+        end = CarriedDisc((1.1, 0.0), 0.2, "F.Cu")
 
         snap = BoardSnapshot.read(board(fake), ["F.Cu"], [via], carried={"v": [end]})
 
-        assert ViaContact("track far on F.Cu", "far") in snap.via_contacts["v"]
+        assert ViaContact("track far on F.Cu", "F.Cu", "far") in snap.via_contacts["v"]
         # A zone touching only a carried end is no zone the via connects to.
         assert [z.name for z in snap.via_zones["v"]] == ["near"]
+
+    @pytest.mark.parametrize("own", [False, True], ids=["other-layer", "own-layer"])
+    def test_copper_touches_what_a_via_carries_on_its_own_layer_only(
+        self, own: bool
+    ) -> None:
+        # Each carried disc lies 0.1 mm from the copper of a track or of the
+        # blind via u, clear of v's ring: on that copper's layer, or on
+        # another layer v spans.
+        f = kipy_track("f", "SIG", (0, 0), (1, 0))
+        b = kipy_track("b", "SIG", (0, 2), (1, 2), layer=BL.BL_B_Cu)
+        u = kipy_via("u", "SIG", 1.55, 4.0, span=(BL.BL_F_Cu, BL.BL_In1_Cu))
+        v = kipy_via("v", "SIG", 5.0, 5.0)
+        fake = FakeBoard(selection=[v], tracks=[f, b], vias=[v, u])
+        layers = ("F.Cu", "B.Cu", "F.Cu") if own else ("B.Cu", "F.Cu", "B.Cu")
+        near = ((1.1, 0.0), (1.1, 2.0), (1.1, 4.0))
+        discs = [
+            CarriedDisc(at, 0.2, layer) for at, layer in zip(near, layers, strict=True)
+        ]
+        (via,) = read_selection(board(fake)).vias
+
+        snap = BoardSnapshot.read(
+            board(fake), ["F.Cu", "B.Cu"], [via], carried={"v": discs}
+        )
+
+        assert snap.via_contacts["v"] == (
+            (
+                ViaContact("track b on B.Cu", "B.Cu", "b"),
+                ViaContact("track f on F.Cu", "F.Cu", "f"),
+                ViaContact("via u", "F.Cu", via_id="u"),
+            )
+            if own
+            else ()
+        )
 
     def via_zones(self, *zones: kbt.Zone) -> tuple[ViaZone, ...]:
         """The zones recorded for the via, with `zones` added to the board."""
