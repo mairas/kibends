@@ -1281,9 +1281,10 @@ class TestViaContacts:
         # Clear of the via, 0.1 mm from the far track and the far zone.
         end = CarriedDisc((1.1, 0.0), 0.2, "F.Cu")
 
-        snap = BoardSnapshot.read(board(fake), ["F.Cu"], [via], carried={"v": [end]})
+        snap = BoardSnapshot.read(board(fake), ["F.Cu"], [via])
 
-        assert ViaContact("track far on F.Cu", "F.Cu", "far") in snap.via_contacts["v"]
+        contacts = snap.via_copper.contacts({"v": [end]})["v"]
+        assert ViaContact("track far on F.Cu", "F.Cu", "far") in contacts
         # A zone touching only a carried end is no zone the via connects to.
         assert [z.name for z in snap.via_zones["v"]] == ["near"]
 
@@ -1306,11 +1307,9 @@ class TestViaContacts:
         ]
         (via,) = read_selection(board(fake)).vias
 
-        snap = BoardSnapshot.read(
-            board(fake), ["F.Cu", "B.Cu"], [via], carried={"v": discs}
-        )
+        snap = BoardSnapshot.read(board(fake), ["F.Cu", "B.Cu"], [via])
 
-        assert snap.via_contacts["v"] == (
+        assert snap.via_copper.contacts({"v": discs})["v"] == (
             (
                 ViaContact("track b on B.Cu", "B.Cu", "b"),
                 ViaContact("track f on F.Cu", "F.Cu", "f"),

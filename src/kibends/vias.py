@@ -345,7 +345,7 @@ def carried_copper(
 ) -> dict[str, tuple[CarriedDisc, ...]]:
     """By the id of each of `vias`, the copper of the chain ends it owns
     among them (`owned_ends`), which it would carry, for
-    `BoardSnapshot.read` to find what touches it: each a disc of the
+    `snapshot.ViaCopper.contacts` to find what touches it: each a disc of the
     chain's half width on its centre, which a wide track's end makes larger
     than its ring, on the chain's layer alone."""
     return {
@@ -376,7 +376,7 @@ def movable_vias(
     (`owned_ends`), and `chains` the selection's chains, cut at the vias
     that may move (`chain_cuts`). `contacts` gives the same-net copper
     touching each via, or the chain ends it owns on their own layer, as
-    `BoardSnapshot.read` finds it from `carried_copper`, and `zones` the
+    `snapshot.ViaCopper.contacts` finds it from `carried_copper`, and `zones` the
     zones of its net whose region reaches each one's ring, which keep it
     from moving only when, on some layer, its centre does not start where
     they connect it taken together

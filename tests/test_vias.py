@@ -120,20 +120,7 @@ def judge(
     may = [v for v in chosen.vias if may_move(v, chosen.nets)]
     cuts = chain_cuts(may, chosen.vias)
     board_vias = read_vias(fake)
-    bare = extract_chains(
-        chosen.segments,
-        lambda layer, net: (),
-        frame=BOARD_FRAME,
-        cuts=cuts,
-        vias=board_vias,
-    )
-    whole = BoardSnapshot.read(
-        fake,
-        layers,
-        may,
-        board_vias=board_vias,
-        carried=carried_copper(chosen.vias, bare),
-    )
+    whole = BoardSnapshot.read(fake, layers, may, board_vias=board_vias)
     snapshots = {layer: whole.slice(layer, replaced) for layer in layers}
     chains = extract_chains(
         chosen.segments,
@@ -144,7 +131,7 @@ def judge(
     )
     movable = movable_vias(
         chosen.vias,
-        whole.via_contacts,
+        whole.via_copper.contacts(carried_copper(chosen.vias, chains)),
         chains,
         frame=frame,
         zones=whole.via_zones,

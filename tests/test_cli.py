@@ -47,6 +47,7 @@ from conftest import (
     gap_range,
     hop,
     kipy_arc,
+    kipy_circle,
     kipy_copper_zone,
     kipy_group,
     kipy_pad,
@@ -110,7 +111,6 @@ from kibends.run_log import RUN_LOG_MESSAGE
 from kibends.snapshot import (
     KICAD_MAX_ERROR,
     BoardSnapshot,
-    CarriedDisc,
     SelectionError,
     Via,
 )
@@ -3969,6 +3969,79 @@ class TestMovingVias:
         assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
 
     @pytest.mark.parametrize(
+        "holder", ["via w", "pad p", "track t on F.Cu", "copper shape s on F.Cu"]
+    )
+    def test_copper_reaching_a_carried_end_that_reaches_a_track_holds_both(
+        self, connect: Connector, log: list[str], holder: str
+    ) -> None:
+        # The wide end on v's centre reaches 0.5 mm from it: the thin track
+        # r, 0.55 mm away, which the end would join but for `holder`, whose
+        # copper the end reaches 0.4 to 0.46 mm from v's centre, beyond v's
+        # 0.3 mm ring. The end stays on v's centre, where it is r's only
+        # connection, and holds v.
+        wide = [
+            kipy_track("a", "SIG", (0, 0), (4, 0), width=1.0),
+            kipy_track("b", "SIG", (4, 0), VIA, width=1.0),
+            kipy_track("r", "SIG", (1, 4.55), (7, 4.55), width=0.2),
+        ]
+        board = moving_via_board()
+        board.tracks = [*wide, *detour_back()]
+        board.selection = [*board.tracks, *board.vias]
+        match holder:
+            case "via w":
+                board.vias.append(kipy_via("w", "SIG", 3.3, 4.0))
+            case "pad p":
+                board.pads = [kipy_pad("p", "SIG", 3.6 - PAD_HALF_SIZE, 4.0)]
+            case "copper shape s on F.Cu":
+                disc = kipy_circle((3.3, 4.0), 0.3, filled=True, shape_id="s")
+                disc.net = kbt.Net(name="SIG")
+                board.shapes = [disc]
+            case _:
+                board.tracks.append(
+                    kipy_track("t", "SIG", (3.45, 3.9), (2, 3.9), width=0.2)
+                )
+        connect.to(board)
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert created_vias(board) == [] and "v" not in board.deleted
+        (warning,) = [line for line in log if "stays fixed" in line]
+        assert holder in warning
+        assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
+        assert "r" not in board.deleted
+
+    def test_a_track_through_a_stub_end_on_a_locked_via_s_ring_reaches_it(
+        self, connect: Connector
+    ) -> None:
+        # s ends 0.25 mm from the locked via's centre, inside its ring, and
+        # the thin r passes 0.1 mm from that end, through its copper and
+        # the ring: s's end stays where the ring holds it, and r reaches the
+        # via's centre through a stub of its own, as v moves elsewhere.
+        locked_at = (10.0, 4.0)
+        board = moving_via_board()
+        board.tracks += [
+            kipy_track("s", "SIG", (10, 2), (10, 3.75), width=0.25),
+            kipy_track("r", "SIG", (8, 3.85), (12, 3.85), width=0.1),
+        ]
+        board.vias.append(kipy_via("l", "SIG", *locked_at, locked=True))
+        board.selection = [*board.tracks, *board.vias]
+        connect.to(board)
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert len(created_vias(board)) == 1
+        assert {"l", "s"}.isdisjoint(board.deleted)
+        thin = [t for t in created_on(board, BL.BL_F_Cu) if t.width == nm(0.1)]
+        assert sorted(p for t in thin for p in ends([t])) == [
+            (nm(8), nm(3.85)),
+            (nm(10), nm(4)),
+            (nm(10), nm(4)),
+            (nm(12), nm(3.85)),
+        ]
+
+    @pytest.mark.parametrize(
         ("off", "stub"),
         [(0.85, False), (0.6, True)],
         ids=["past-the-carried-end", "across-the-ring"],
@@ -5082,7 +5155,6 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         selected_vias: Sequence[Via] = (),
         *,
         board_vias: Sequence[Via] | None = None,
-        carried: Mapping[str, Sequence[CarriedDisc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
     ) -> BoardSnapshot:
@@ -5092,7 +5164,6 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             layers,
             selected_vias,
             board_vias=board_vias,
-            carried=carried,
             every_copper_layer=every_copper_layer,
             with_pad_connections=with_pad_connections,
         )

@@ -12,6 +12,11 @@ splits tracks at their centres, and hands them to that read.
 `BoardSnapshot.slice` gives one `LayerSnapshot` per layer without further
 requests.
 
+For the vias it is asked for, the read keeps the same-net copper that may
+touch them (`ViaCopper`), so that what touches each, its ring and the
+chain ends it would carry, is found once the chains are known, without
+further requests (`ViaCopper.contacts`).
+
 For each candidate via that may move, the snapshot records the zones of
 its net that may connect to it (`ViaZone`, `_via_zones`). kibends never
 reads a zone's fill, which holds where other copper stood at the last
@@ -525,10 +530,9 @@ class BoardSnapshot:
     pair_gaps: Mapping[str, float]
     """By net, the clearance it keeps from the other net of its diff pair
     instead of the netclass clearance, mm (`_pair_gaps`)."""
-    via_contacts: Mapping[str, tuple[ViaContact, ...]]
-    """By via id, for the vias asked for: the same-net copper touching each,
-    or the copper it carries on the same layer, on each copper layer it
-    spans, the via itself and copper zones left out."""
+    via_copper: ViaCopper
+    """The same-net copper of the vias asked for, which finds what touches
+    each (`ViaCopper.contacts`)."""
     via_zones: Mapping[str, tuple[ViaZone, ...]]
     """By via id, for the vias asked for: the copper zones of its net that
     may connect to it, with the regions it stays inside; empty when none
@@ -556,15 +560,13 @@ class BoardSnapshot:
         *,
         board_vias: Sequence[Via] | None = None,
         board_tracks: Sequence[kbt.Track | kbt.ArcTrack] | None = None,
-        carried: Mapping[str, Sequence[CarriedDisc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
         moved_tracks: Collection[str] = (),
     ) -> BoardSnapshot:
         """Read the board once for the copper layers `layers`, or for every
-        copper layer the board enables, and the copper touching
-        `selected_vias` or, on its layer, the copper `carried` gives, by via
-        id, as moving with each; with `with_pad_connections`, also the layers
+        copper layer the board enables, and the same-net copper of
+        `selected_vias` (`via_copper`); with `with_pad_connections`, also the layers
         on which each plated through-hole pad connects, from what the read
         already holds, without a further request. Pads are judged on the
         layers read only, so a caller judging them on every layer asks for
@@ -638,9 +640,9 @@ class BoardSnapshot:
             clearances=clearances,
             default_clearance=default_clearance,
             pair_gaps=_pair_gaps(classes, clearances),
-            via_contacts=_via_contacts(
+            via_copper=_via_copper(
                 board,
-                {v: (carried or {}).get(v.id, ()) for v in selected_vias},
+                selected_vias,
                 _BoardCopper(
                     all_tracks, kipy_pads, shapeless, pad_shapes, vias, shapes
                 ),
@@ -659,6 +661,13 @@ class BoardSnapshot:
             ),
             moved_zones=_moved_zones(zone_regions, all_tracks, moved_tracks),
         )
+
+    @cached_property
+    def via_contacts(self) -> Mapping[str, tuple[ViaContact, ...]]:
+        """By via id, for the vias asked for: the same-net copper touching
+        each one's ring, as `ViaCopper.contacts` finds it with no chain
+        ends carried."""
+        return self.via_copper.contacts({})
 
     def ground_nets(self, given: Collection[str] = ()) -> GroundNets:
         """The nets `given`, else those with copper zones on at least two
@@ -1270,29 +1279,93 @@ class _Copper(NamedTuple):
     contact: ViaContact
 
 
-def _via_contacts(
+@dataclass(frozen=True)
+class ViaCopper:
+    """The same-net copper that may touch the `selected` vias of one read,
+    on the copper layers they span: tracks, pads on every layer they lie
+    on, copper shapes, and the board's `vias`; copper zones left out."""
+
+    selected: tuple[Via, ...]
+    copper: tuple[_Copper, ...]
+    vias: tuple[Via, ...]
+    pad_layers: frozenset[str]
+    """The copper layers whose pad copper the read holds."""
+
+    def contacts(
+        self, carried: Mapping[str, Sequence[CarriedDisc]]
+    ) -> dict[str, tuple[ViaContact, ...]]:
+        """By id of each selected via, with the discs of the chain ends it
+        carries (`carried`, by via id), the copper on a layer it spans that
+        touches its ring or a carried disc on that layer, one contact on
+        each layer touched. A carried disc can be wider than the ring, and
+        copper on another layer that reaches only it does not touch the via.
+
+        Another via that touches it is a contact on each layer they share
+        among those the read knows of: the layers whose pads it read, those
+        their spans end on and those of the carried discs. Reading every
+        copper layer, as a run moving vias does, finds it on each layer
+        they share."""
+        return {
+            via.id: tuple(sorted(self._touching(via, carried.get(via.id, ()))))
+            for via in self.selected
+        }
+
+    def _touching(self, via: Via, carried: Sequence[CarriedDisc]) -> set[ViaContact]:
+        def discs(layer: str) -> list[Disc]:
+            """The via's copper on `layer`."""
+            return [
+                via.ring,
+                *(Disc(d.centre, d.radius) for d in carried if d.layer == layer),
+            ]
+
+        def via_reaches(other: Via, layer: str) -> bool:
+            return any(
+                math.dist(other.position, d.centre) <= d.radius + other.diameter / 2
+                for d in discs(layer)
+            )
+
+        def shared(other: Via) -> list[str]:
+            known = {
+                *self.pad_layers,
+                *via.span,
+                *other.span,
+                *(d.layer for d in carried),
+            }
+            return sorted(L for L in known if via.reaches(L) and other.reaches(L))
+
+        return {
+            c.contact
+            for c in self.copper
+            if c.net == via.net
+            and via.reaches(c.layer)
+            and any(
+                c.geometry.distance(Point(d.centre)) <= d.radius + c.reach
+                for d in discs(c.layer)
+            )
+        } | {
+            ViaContact(f"via {other.id}", layer, via_id=other.id)
+            for other in self.vias
+            if other.net == via.net and other.id != via.id
+            for layer in shared(other)
+            if via_reaches(other, layer)
+        }
+
+
+def _via_copper(
     board: kipy.board.Board,
-    selected: Mapping[Via, Sequence[CarriedDisc]],
+    selected: Sequence[Via],
     copper: _BoardCopper,
     enabled: set[BoardLayer.ValueType] | None,
-) -> dict[str, tuple[ViaContact, ...]]:
-    """By selected via, with the discs of the chain ends it carries, the
-    same-net copper on a copper layer it spans that touches its ring or a
-    carried disc on that layer, one contact on each layer touched. A
-    carried disc can be wider than the ring, and copper on another layer
-    that reaches only it does not touch the via.
-
-    Another via that touches it is a contact on each layer they share among
-    those the read knows of: the layers read, those their spans end on and
-    those of the carried discs. Reading every copper layer, as a run moving
-    vias does, finds it on each layer they share.
+) -> ViaCopper:
+    """The copper of `selected`'s nets that may touch them, from what the
+    read holds.
 
     Pad copper on layers the snapshot did not read costs one request per
     such layer, asked only for pads of the vias' nets, and one for the
     board's `enabled` layers unless the caller has them.
     """
     if not selected:
-        return {}
+        return ViaCopper((), (), (), frozenset(copper.pad_shapes))
     nets = {v.net for v in selected}
     pad_shapes = dict(copper.pad_shapes)
     of_nets = [p for p in copper.kipy_pads if p.net.name in nets]
@@ -1339,46 +1412,12 @@ def _via_contacts(
         and (geometry := _shape_geometry(s)) is not None
         for layer in (canonical_name(s.layer),)
     ]
-
-    def touching(via: Via, carried: Sequence[CarriedDisc]) -> set[ViaContact]:
-        def discs(layer: str) -> list[Disc]:
-            """The via's copper on `layer`."""
-            return [
-                via.ring,
-                *(Disc(d.centre, d.radius) for d in carried if d.layer == layer),
-            ]
-
-        def via_reaches(other: Via, layer: str) -> bool:
-            return any(
-                math.dist(other.position, d.centre) <= d.radius + other.diameter / 2
-                for d in discs(layer)
-            )
-
-        def shared(other: Via) -> list[str]:
-            known = {*pad_shapes, *via.span, *other.span, *(d.layer for d in carried)}
-            return sorted(L for L in known if via.reaches(L) and other.reaches(L))
-
-        return {
-            c.contact
-            for c in found
-            if c.net == via.net
-            and via.reaches(c.layer)
-            and any(
-                c.geometry.distance(Point(d.centre)) <= d.radius + c.reach
-                for d in discs(c.layer)
-            )
-        } | {
-            ViaContact(f"via {other.id}", layer, via_id=other.id)
-            for other in copper.vias
-            if other.net == via.net and other.id != via.id
-            for layer in shared(other)
-            if via_reaches(other, layer)
-        }
-
-    return {
-        via.id: tuple(sorted(touching(via, carried)))
-        for via, carried in selected.items()
-    }
+    return ViaCopper(
+        tuple(selected),
+        tuple(found),
+        tuple(v for v in copper.vias if v.net in nets),
+        frozenset(pad_shapes),
+    )
 
 
 class _ZoneRegions:

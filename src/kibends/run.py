@@ -636,26 +636,6 @@ def _read(
     # Selected vias without tracks that can be modified leave no chains: only
     # the stitching vias among them move.
     chained = bool(kept) or not selection.vias
-    # Pins never change a chain's order or ends, which is all that the
-    # ends' owners among every selected via, and `movable_vias`, look at.
-    # Stubs to pads need the board's copper and are left out here. They end
-    # on pads' anchors, where a via that may move would touch the pad and
-    # so stay, so the ends a moving via owns are the same without them.
-    carried = carried_copper(
-        selection.vias,
-        split_chains(
-            kept,
-            locked,
-            lambda _l, _n: (),
-            frame=frame,
-            left_out=lambda _line: None,
-            cuts=chain_cuts(may, selection.vias),
-            vias=board_vias,
-            via_tolerance=START_TOLERANCE,
-        )
-        if may and chained
-        else [],
-    )
     # A moving via meets the copper of every layer it spans, so a selection
     # holding one, or a candidate that may be added, reads them all. The
     # candidates' contacts and zones come from the same read.
@@ -665,7 +645,6 @@ def _read(
         {s.layer for s in selected if not s.locked},
         [*may, *candidates],
         board_vias=board_vias,
-        carried=carried,
         every_copper_layer=moves,
         with_pad_connections=moves and paired,
     )
@@ -695,9 +674,11 @@ def _read(
         if chained
         else []
     )
+    # The chain ends a via would carry are known only now: the copper that
+    # pins, read above, decides where chains end (`chain._join_point`).
     movable = movable_vias(
         selection.vias,
-        whole.via_contacts,
+        whole.via_copper.contacts(carried_copper(selection.vias, chains)),
         chains,
         frame=frame,
         zones=whole.via_zones,
