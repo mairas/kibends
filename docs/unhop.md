@@ -16,8 +16,9 @@ kibends unhop -v    # also says why each detour it found stays
 A detour is a path of straight tracks on an outer layer, F.Cu or B.Cu,
 between two vias of one net, where:
 
-- each via joins the path to exactly one other track, and both those
-  tracks lie on one shared layer, the one the path moves to;
+- each via joins the path to one or more tracks on one shared layer, the
+  one the path moves to, the same at both vias, and to nothing else: a T,
+  a cross or any star of tracks meeting exactly on a via's centre counts;
 - nothing else of the net touches either via, on any layer: no other
   track, pad, copper shape or via;
 - every track at a via ends exactly on its centre;
@@ -25,7 +26,9 @@ between two vias of one net, where:
   else of the net touches the path between the vias.
 
 The path may be of any length and its tracks of any width. Moved, its ends
-meet the tracks on the shared layer end to end where the vias were.
+meet the tracks on the shared layer end to end where the vias were; where
+a via joined several, they all keep their ends on that point and meet the
+moved path there.
 
 These are not detours, and unhop leaves them alone:
 
@@ -35,6 +38,13 @@ These are not detours, and unhop leaves them alone:
 - a path that branches, or that a pad, a via or another track of its net
   touches on the way;
 - two vias already joined by one track on the shared layer.
+
+A hop whose via also holds, on its centre, a track on the path's own
+layer, or a track on a third layer, is a detour in every other respect,
+but unhop leaves it with reason "branch": the via is that track's only
+link to the rest of the route, so removing it would cut the track off.
+Where a detour beside it moves and deletes one of its vias, it is gone
+after the run and is not counted.
 
 ## Selection
 
@@ -68,6 +78,7 @@ of these reasons:
 | arc | The path holds an arc track. |
 | overlapping | The detour shares a via with another, or its path is another's track on the shared layer (below). |
 | partly selected | Only some of its vias and path tracks are selected. |
+| branch | A via also holds a track of the net, on its centre, on the path's layer or on a third layer, which would lose its connection (above). It is decided before the board is read and takes precedence over every other reason. Selecting more changes it only where that track is the path of another hop: with both hops selected whole, both are left overlapping instead. |
 
 ## Two hops in a row
 
@@ -77,6 +88,17 @@ reason "overlapping", and a second run finds them again. Select one of
 them whole, its two vias and its path, and run unhop on the selection: a
 selection run counts only the detours it selects whole, so the selected
 one moves and the others are left as partly selected.
+
+Two paths on the path's layer that leave one via, each to a via of its
+own, are two overlapping detours, and unhop never removes that via:
+moving one path alone would leave the other's end where the via was.
+Selecting one of them whole does not free it either; both are then left
+with reason "branch".
+
+The same holds where a detour's track on the shared layer runs on to a
+via that is a T or a star on the detour's layer: that track is the path
+of a second detour, and the two are left "overlapping". Select the first
+one whole to remove it.
 
 ## One pass
 

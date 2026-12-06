@@ -20,6 +20,7 @@ from kipy.wrapper import Wrapper
 
 from kibends import commit, unhop
 from kibends.coords import UserFrame
+from kibends.present import unhop_headline
 from kibends.run import ScopeKind, Stage
 from kibends.unhop import RemovedDetour, UnhopReport
 
@@ -146,6 +147,63 @@ class TestRunUnhop:
             assert (moved[0].start.x, moved[0].start.y) == (nm(5), nm(y))
             assert (moved[-1].end.x, moved[-1].end.y) == (nm(10), nm(y))
             assert {(nm(5), nm(y)), (nm(10), nm(y))} <= on_a
+
+    def test_tracks_branching_on_a_at_a_via_meet_the_moved_path_there(
+        self, connect: Connect
+    ) -> None:
+        h = bent("h", 5)
+        branches = [
+            kipy_track("up", "SIG", (10, 5), (10, 0)),
+            kipy_track("down", "SIG", (10, 5), (10, 10)),
+        ]
+        board = connect(detour_board(h, tracks=branches))
+
+        report = unhop.run_unhop()
+
+        assert removed_pairs(report) == [("SIG", (5.0, 5.0))]
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        centre = (nm(10), nm(5))
+        after = [
+            t
+            for t in (*board.tracks, *board.created)
+            if isinstance(t, kbt.Track)
+            and t.id.value not in board.deleted
+            and centre in ((t.start.x, t.start.y), (t.end.x, t.end.y))
+        ]
+        assert {t.layer for t in after} == {BL.BL_F_Cu}
+        kept = sorted(t.id.value for t in after if t not in board.created)
+        assert kept == ["down", "h.a2", "up"]
+        [moved] = [t for t in after if t in board.created]
+        assert (moved.end.x, moved.end.y) == centre
+
+    def test_a_branched_hop_is_left_without_reading_the_board(
+        self, connect: Connect, log: list[str]
+    ) -> None:
+        spur = kipy_track("spur", "SIG", (10, 5), (10, 9), layer=BL.BL_B_Cu)
+        plain = connect(detour_board(tracks=[spur]))
+        unhop.run_unhop()
+        board = connect(detour_board(bent("h", 5), tracks=[spur]))
+
+        report = unhop.run_unhop()
+
+        assert (report.removed, report.left) == ((), 1)
+        assert unhop_headline(report).startswith("No detours removed; 1 left")
+        assert board.calls == []
+        assert board.reads == plain.reads
+        (line,) = [line for line in log if "Left " in line]
+        assert line.startswith("DEBUG")
+        assert line.rstrip().endswith("(4.000, 3.000) and (9.000, 3.000): branch")
+
+    def test_a_detour_moves_beside_a_branched_hop(self, connect: Connect) -> None:
+        spur = kipy_track("spur", "SIG", (10, 25), (10, 29), layer=BL.BL_B_Cu)
+        tee = kipy_track("tee", "SIG", (10, 5), (10, 0))
+        board = connect(detour_board(bent("h", 5), bent("c", 25), tracks=[spur, tee]))
+
+        report = unhop.run_unhop()
+
+        assert removed_pairs(report) == [("SIG", (5.0, 5.0))]
+        assert report.left == 1
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
 
     def test_two_removed_and_one_left_for_clearance(
         self, connect: Connect, log: list[str]
