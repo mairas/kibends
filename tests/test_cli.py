@@ -10,7 +10,14 @@ import subprocess
 import sys
 import types
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -3232,13 +3239,23 @@ SWAP_ENDS = {"v0": (2, 1), "v1": (2, 2), "v2": (1, 2)}
 centre on F.Cu and on B.Cu."""
 
 
-def layer_swap_board(unselected: Sequence[kbt.Track] = ()) -> CommitBoard:
+def layer_swap_board(
+    unselected: Sequence[kbt.Track] = (), locked: Collection[str] = ()
+) -> CommitBoard:
     """PWR from (0, 0) on F.Cu through the selected vias at `SWAP` and back
     up to (10, 0) on B.Cu, both layers running between the vias with a vertex
-    on each centre, every track selected and `unselected` on the board too.
+    on each centre, every track selected and `unselected` on the board too,
+    the vias whose ids are in `locked` locked.
     Pulled straight, the route draws the vias up toward y = 0."""
     vias = [
-        kipy_via(f"v{k}", "PWR", *at, diameter=1.0, drill=SWAP_DRILL)
+        kipy_via(
+            f"v{k}",
+            "PWR",
+            *at,
+            diameter=1.0,
+            drill=SWAP_DRILL,
+            locked=f"v{k}" in locked,
+        )
         for k, at in enumerate(SWAP)
     ]
     route = [
@@ -3467,6 +3484,48 @@ class TestMovingVias:
             math.dist(a, b) / NM_PER_MM >= SWAP_APART
             for a, b in itertools.combinations([held, *centres], 2)
         )
+
+    @pytest.mark.parametrize("locked", ["v0", "v1"])
+    def test_a_locked_via_of_a_layer_swap_holds_only_itself(
+        self, connect: Connector, log: list[str], locked: str
+    ) -> None:
+        # The chains run through the locked via's centre, pinned there, so
+        # its neighbours keep every connection as they move.
+        board = connect.to(layer_swap_board(locked=[locked]))
+
+        run("--verbose")
+
+        (stays,) = [line for line in log if "stays fixed" in line]
+        assert f"Via {locked} " in stays and "it is locked" in stays
+        assert sorted(board.deleted) == sorted(board_ids(board) - {locked})
+        k = int(locked[1:])
+        held = (nm(SWAP[k][0]), nm(SWAP[k][1]))
+        assert ends_at(board, [held]) == {held: SWAP_ENDS[locked]}
+        centres = [(v.position.x, v.position.y) for v in created_vias(board)]
+        moved = {counts: c for c, counts in ends_at(board, centres).items()}
+        others = [v for v in SWAP_ENDS if v != locked]
+        assert sorted(moved) == sorted(SWAP_ENDS[v] for v in others)
+        for via_id in others:
+            x, y = SWAP[int(via_id[1:])]
+            assert math.dist(moved[SWAP_ENDS[via_id]], (nm(x), nm(y))) > nm(0.1)
+
+    def test_a_neighbour_a_locked_via_frees_inside_its_hole_to_hole_is_refused(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The holes of `SWAP` lie 0.6 mm apart. Freed by the chains through
+        # v1, v0 and v2 start inside the rule against it: a refused run is
+        # an accepted outcome.
+        board = connect.to(layer_swap_board(locked=["v1"]))
+
+        message = exit_message(log, "--hole-to-hole=0.7")
+
+        assert "starts inside" in message
+        assert all(
+            f"via {v} is 0.100 mm inside its clearance of via v1" in message
+            for v in ("v0", "v2")
+        )
+        assert board.deleted == []
+        assert not created_vias(board)
 
     def test_a_via_at_a_width_change_carries_both_ends(
         self, connect: Connector

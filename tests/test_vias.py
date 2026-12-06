@@ -1359,6 +1359,80 @@ class TestSelectedCopperTouchingAVia:
         assert [end_point(chains, e) for e in moving.ends] == [CLUSTER[1]] * 3
         assert reasons(log) == {"l": "it is locked"}
 
+    def test_a_locked_via_the_chains_pass_through_joins_them(
+        self, log: list[str]
+    ) -> None:
+        # Not cut at v1, the chains keep a vertex pinned on its centre, so
+        # v0 and v2, whose ends reach its ring, stay connected to it.
+        vias = cluster_vias()
+        vias[1].locked = True
+        route = cluster_route()
+
+        movable, _ = judge([*route, *vias], route, vias)
+
+        assert [m.via.id for m in movable] == ["v0", "v2"]
+        assert reasons(log) == {"v1": "it is locked"}
+
+    def test_a_diff_pair_s_vias_stay_though_its_chains_join_them(
+        self, log: list[str]
+    ) -> None:
+        plus, minus = "/USB/D+", "/USB/D-"
+        vias = [
+            kipy_via(f"v{k}", plus, *at, diameter=1.0, drill=0.5)
+            for k, at in enumerate(CLUSTER)
+        ]
+        route = [
+            kipy_track(f"{prefix}{k}", plus, a, b, width=1.5, layer=layer)
+            for prefix, layer, y in (("f", BL.BL_F_Cu, 0.0), ("b", BL.BL_B_Cu, 8.0))
+            for k, (a, b) in enumerate(pairwise([(0.0, y), *CLUSTER, (10.0, y)]))
+        ]
+        other = kipy_track("n", minus, (0, 12), (10, 12))
+
+        movable, _ = judge([*route, *vias], [*route, other], vias)
+
+        assert movable == []
+        assert reasons(log) == {
+            v.id.value: f"it is on {plus}, a net of a diff pair" for v in vias
+        }
+
+    @pytest.mark.parametrize(
+        ("kind", "moves"),
+        [(ViaType.VT_THROUGH, ["m"]), (ViaType.VT_BLIND, [])],
+        ids=["through", "blind"],
+    )
+    def test_a_locked_via_joins_only_chains_on_layers_it_reaches(
+        self, log: list[str], kind: ViaType.ValueType, moves: list[str]
+    ) -> None:
+        # The rings of m and l overlap on F.Cu; the B.Cu chain from m passes
+        # l's centre, which only a through via reaches. Narrow, no track
+        # reaches the other via's ring, so none gets a stub to l.
+        m = kipy_via("m", "PWR", *VIA, diameter=1.0, drill=0.5)
+        at = (VIA[0] + 0.8, VIA[1])
+        bottom = BL.BL_B_Cu if kind == ViaType.VT_THROUGH else BL.BL_In1_Cu
+        lock = kipy_via(
+            "l",
+            "PWR",
+            *at,
+            diameter=1.0,
+            drill=0.5,
+            locked=True,
+            via_type=kind,
+            span=(BL.BL_F_Cu, bottom),
+        )
+        route = [
+            kipy_track("f", "PWR", (0.0, 0.0), VIA),
+            kipy_track("b0", "PWR", VIA, at, layer=BL.BL_B_Cu),
+            kipy_track("b1", "PWR", at, (10.0, 4.0), layer=BL.BL_B_Cu),
+        ]
+
+        movable, _ = judge([*route, m, lock], route, [m, lock])
+
+        assert [v.via.id for v in movable] == moves
+        assert reasons(log) == {
+            "l": "it is locked",
+            **({} if moves else {"m": "via l connects to it"}),
+        }
+
     @pytest.mark.parametrize("toward", [1, -1], ids=["down", "up"])
     def test_a_track_split_at_a_junction_is_joined_when_one_part_is(
         self, log: list[str], toward: int

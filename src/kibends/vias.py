@@ -18,13 +18,16 @@ the copper of an end it owns on that layer, is joined to it, it keeps
 every layer a selected track touches it on, and either it owns an end or
 a zone of its net reaches it. Joined copper is a selected via, or a track
 of a chain, that the graph of the chains and the selected vias connects to
-it, an edge joining each chain to the owner of each of its ends and to
-each chain of its layer and net that shares an end with it (`_Joins`):
-each edge is a connection the run keeps whatever moves, since a via that
-moves carries the ends it owns and one that stays pins them, and ends that
-meet stay one point. Unselected and locked tracks, pads, copper shapes and
-unselected vias are never joined. It keeps a layer when it owns an end of
-a chain on it or a zone of its net reaches it there; else it could slide
+it, an edge joining each chain to the owner of each of its ends, to each
+selected via that may not move (`may_move`) of its net, reaching its
+layer, on whose centre it has a vertex, and to each chain of its layer and
+net that shares an end with it (`_Joins`): each edge is a connection the
+run keeps whatever moves, since a via that moves carries the ends it owns,
+one that stays pins them, one that may not move cuts no chain and pins the
+vertex on its centre, and ends that meet stay one point. Unselected and
+locked tracks, pads, copper shapes and unselected vias are never joined.
+It keeps a layer when it owns an end of a chain on it or a zone of its net
+reaches it there; else it could slide
 off a track that touches it and be left joining one layer. Only a track
 that gets no stub, a selected group's, can touch it so: a selected track
 that reaches its ring gets a stub to its centre, and one that reaches only
@@ -381,7 +384,7 @@ def movable_vias(
     diff pairs.
     """
     owned = owned_ends(vias, chains)
-    joins = _Joins(owned, chains)
+    joins = _Joins(owned, chains, [v for v in vias if not may_move(v, nets)])
     movable: list[MovableVia] = []
     for via in vias:
         ends = owned[via.id]
@@ -423,24 +426,35 @@ def movable_vias(
 
 class _Joins:
     """The graph whose nodes are the chains and the selected vias, an edge
-    joining each chain to the via that owns each of its ends, and the chains
-    of one layer and net that share an end: connections the run keeps
-    whatever moves, since a via that moves carries the ends it owns and one
-    that stays pins them, and ends that meet stay one point, pinned there,
-    carried together or moving together as a junction's. It answers only
-    whether copper is joined; the layers a via keeps are `movable_vias`'s
-    to judge."""
+    joining each chain to the via that owns each of its ends, each chain to
+    each selected via that may not move on whose centre it has a vertex, on
+    a layer of the via's net it reaches, and the chains of one layer and net
+    that share an end: connections the run keeps whatever moves, since a via
+    that moves carries the ends it owns, one that stays pins them, a via
+    that may not move cuts no chain and pins the vertex on its centre
+    (`chain.AnchoredCopper`), and ends that meet stay one point, pinned
+    there, carried together or moving together as a junction's. It answers
+    only whether copper is joined; the layers a via keeps are
+    `movable_vias`'s to judge."""
 
     def __init__(
-        self, owned: Mapping[str, Sequence[ChainEnd]], chains: Sequence[Chain]
+        self,
+        owned: Mapping[str, Sequence[ChainEnd]],
+        chains: Sequence[Chain],
+        staying: Sequence[Via],
     ) -> None:
         """The graph of `chains` and the selected vias, by id in `owned`
-        with the ends each owns."""
+        with the ends each owns, of which `staying` may not move."""
         links: dict[int | str, list[int | str]] = defaultdict(list)
         for via_id, ends in owned.items():
             for end in ends:
                 links[via_id].append(end.chain)
                 links[end.chain].append(via_id)
+        for k, chain in enumerate(chains):
+            for via in _candidates(staying, chain.layer, chain.net):
+                if any(carries(via.ring, p) for p in chain.points):
+                    links[via.id].append(k)
+                    links[k].append(via.id)
         meeting: dict[tuple[str, str, Point2], list[int]] = defaultdict(list)
         for k, chain in enumerate(chains):
             for p in dict.fromkeys((chain.points[0], chain.points[-1])):

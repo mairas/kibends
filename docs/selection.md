@@ -159,8 +159,10 @@ centre, the one with the smaller id. The selection joins two selected
 vias when selected chains lead from one to the other through selected
 vias and junctions, each chain with one end belonging to the via before
 it, or meeting the chain before it, and the other to the via after it.
-It joins a selected track to a via when one of the chains the track is
-part of is joined to it so. These
+A chain that runs through the centre of a selected via that may not move,
+locked or on a net of a differential pair, on a layer the via spans, also
+leads to it, since the via holds the chain's vertex there. It joins a selected track to a
+via when one of the chains the track is part of is joined to it so. These
 connections hold whichever of the vias move, so moving a via loses
 nothing joined to it. Unselected and locked tracks, pads, copper shapes
 and unselected vias are never joined.
