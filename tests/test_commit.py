@@ -785,6 +785,20 @@ class TestCommitDetours:
 
         assert board.calls == []
 
+    def test_an_extra_a_track_changed_since_reading_refuses_the_commit(
+        self,
+    ) -> None:
+        h = hop("h", HOP_POINTS)
+        tee = kipy_track("tee", "SIG", HOP_POINTS[-1], (10, 0))
+        board = detour_board(Hop([*h.tracks, tee], h.vias))
+        detoured = found(board)
+        tee.locked = True
+
+        with pytest.raises(commit.BoardChangedError, match="tee"):
+            commit.commit_detours(cast(kipy.board.Board, board), detoured)
+
+        assert board.calls == []
+
     def test_a_refused_create_drops_the_commit(self) -> None:
         board = detour_board(hop("h", HOP_POINTS), refuse_create=True)
 

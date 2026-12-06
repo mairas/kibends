@@ -147,6 +147,34 @@ class TestRunUnhop:
             assert (moved[-1].end.x, moved[-1].end.y) == (nm(10), nm(y))
             assert {(nm(5), nm(y)), (nm(10), nm(y))} <= on_a
 
+    def test_tracks_branching_on_a_at_a_via_meet_the_moved_path_there(
+        self, connect: Connect
+    ) -> None:
+        h = bent("h", 5)
+        branches = [
+            kipy_track("up", "SIG", (10, 5), (10, 0)),
+            kipy_track("down", "SIG", (10, 5), (10, 10)),
+        ]
+        board = connect(detour_board(h, tracks=branches))
+
+        report = unhop.run_unhop()
+
+        assert removed_pairs(report) == [("SIG", (5.0, 5.0))]
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        centre = (nm(10), nm(5))
+        after = [
+            t
+            for t in (*board.tracks, *board.created)
+            if isinstance(t, kbt.Track)
+            and t.id.value not in board.deleted
+            and centre in ((t.start.x, t.start.y), (t.end.x, t.end.y))
+        ]
+        assert {t.layer for t in after} == {BL.BL_F_Cu}
+        kept = sorted(t.id.value for t in after if t not in board.created)
+        assert kept == ["down", "h.a2", "up"]
+        [moved] = [t for t in after if t in board.created]
+        assert (moved.end.x, moved.end.y) == centre
+
     def test_two_removed_and_one_left_for_clearance(
         self, connect: Connect, log: list[str]
     ) -> None:

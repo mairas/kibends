@@ -1,21 +1,21 @@
 """Finding layer-change detours, and judging which of them may move.
 
 A detour is a path of tracks on an outer layer B between two vias of its
-net, where each via spans B and another layer A and holds exactly two
-track ends on its centre, the path's on B and one on A, and each joint of
-the path is exactly two track ends of the net on B. Unhop moves the path
-to A as drawn and deletes both vias, so the path's ends meet the A tracks
-end to end at the former via centres.
+net, where each via spans B and another layer A, and holds on its centre
+the path's end on B and any number of track ends on A, at least one, and
+nothing else; and each joint of the path is exactly two track ends of the
+net on B. Unhop moves the path to A as drawn and deletes both vias, so the
+path's ends meet the A tracks end to end at the former via centres.
 
 `find` works before the board read, on every track, arc and via in
 integer nanometres, so that ends match exactly; it does not go through
-`chain.split_chains`, which cuts at vias and splits at width changes. A
-via qualifies by its topology alone (`find`'s `hop_tracks`); the walk
-starts from qualifying vias only, in a selection run from those that
-are selected or whose tracks are, and goes along each of their tracks on
-an outer layer to a qualifying via whose other track is on the start's
-layer A and is not the start's A track. A detour found from both of its
-vias is kept once. Detours that share a via, or where one's path is
+`chain.split_chains`, which cuts at vias and splits at width changes. The
+walk starts from each via alone on its centre with track ends there on
+more than one layer, in a selection run from those that are selected or
+whose tracks are, and goes along each of their tracks on an outer layer to
+the next via; the two vias qualify by the ends on their centres alone
+(`find`'s `detour`), and no track on A may end on both. A detour found
+from both of its vias is kept once. Detours that share a via, or where one's path is
 another's A track, as two hops in a row give, are all left
 ("overlapping"): moving them would delete a via twice or leave a path end
 on the wrong layer. A selection run counts only the detours it selects
@@ -79,10 +79,6 @@ from kibends.snapshot import (
 
 Piece = Segment | Arc
 """A track as read, straight or an arc, in integer nanometres."""
-
-HOP_TRACKS = 2
-"""Track ends a via of a detour holds on its centre: the path's and the A
-track's."""
 
 
 class Reason(enum.Enum):
@@ -199,24 +195,19 @@ def find(
     for v in vias:
         vias_at[v.net, _nm(v.position)].append(v)
 
-    def hop_tracks(via: Via) -> tuple[Piece, Piece] | None:
-        """`via`'s two tracks, if it qualifies: no other via of its net on
-        its centre, and exactly two track ends there, on two layers it
-        spans, one of them outer."""
+    def starts(via: Via) -> list[Piece]:
+        """The tracks to walk from `via`: those on an outer layer it spans
+        with an end on its centre, if it is the only via of its net there
+        and ends there lie on more than one layer."""
         centre = _nm(via.position)
         on = ends[via.net, centre]
-        if len(vias_at[via.net, centre]) != 1 or len(on) != HOP_TRACKS:
-            return None
-        a, b = on
-        if a.layer == b.layer or not (via.reaches(a.layer) and via.reaches(b.layer)):
-            return None
-        if not {a.layer, b.layer} & OUTER_COPPER:
-            return None
-        return a, b
+        if len(vias_at[via.net, centre]) != 1 or len({p.layer for p in on}) < 2:
+            return []
+        return [p for p in on if p.layer in OUTER_COPPER and via.reaches(p.layer)]
 
-    def walk(v1: Via, start: Piece, join: Piece) -> Detour | None:
-        """The detour from `v1` along `start`, on B, back to `join`'s layer
-        A: each joint exactly two track ends of the net on B, and no via."""
+    def walk(v1: Via, start: Piece) -> tuple[Via, list[Piece]] | None:
+        """The far via and the path from `v1` along `start`, on B: each
+        joint exactly two track ends of the net on B, and no via."""
         path = [start]
         at = _far_end(start, _nm(v1.position))
         while not vias_at[v1.net, at]:
@@ -227,50 +218,53 @@ def find(
             path.append(onward[0])
             at = _far_end(onward[0], at)
         here = vias_at[v1.net, at]
-        if len(here) != 1 or here[0] is v1:
+        if len(here) != 1 or here[0] is v1 or not here[0].reaches(start.layer):
             return None
-        v2 = here[0]
-        pair = hop_tracks(v2)
-        if pair is None or not any(p is path[-1] for p in pair):
+        return here[0], path
+
+    def detour(v1: Via, v2: Via, path: list[Piece]) -> Detour | None:
+        """The detour of `path` between `v1` and `v2`, if each via holds an
+        end on a layer A they both span, and nothing else but the path's
+        end, and no track on A ends on both."""
+        layer = path[0].layer
+        rest = [
+            [p for p in ends[v.net, _nm(v.position)] if p is not own]
+            for v, own in ((v1, path[0]), (v2, path[-1]))
+        ]
+        first, second = ({p.layer for p in on} - {layer} for on in rest)
+        common = [a for a in first & second if v1.reaches(a) and v2.reaches(a)]
+        if len(common) != 1 or len(first | second) != 1:
             return None
-        other = pair[1] if pair[0] is path[-1] else pair[0]
-        if other.layer != join.layer or other.id == join.id:
+        if any(p.layer == layer for on in rest for p in on):
+            return None
+        joins = (tuple(rest[0]), tuple(rest[1]))
+        if {p.id for p in joins[0]} & {p.id for p in joins[1]}:
             return None
         if v2.id < v1.id:
             return Detour(
                 v1.net,
                 (v2, v1),
                 tuple(reversed(path)),
-                ((other,), (join,)),
-                start.layer,
-                join.layer,
+                (joins[1], joins[0]),
+                layer,
+                common[0],
             )
-        return Detour(
-            v1.net,
-            (v1, v2),
-            tuple(path),
-            ((join,), (other,)),
-            start.layer,
-            join.layer,
-        )
+        return Detour(v1.net, (v1, v2), tuple(path), joins, layer, common[0])
 
     chosen = None if selected is None else frozenset(selected)
-    found: dict[tuple[str, str, str], Detour] = {}
+    found: dict[tuple[str, str, str, frozenset[str]], Detour] = {}
     for via in vias:
-        pair = hop_tracks(via)
-        if pair is None:
-            continue
         # A path selected without its vias is found too, so it is left as
         # partly selected rather than not found.
         if (
             chosen is not None
             and via.id not in chosen
-            and not any(p.id in chosen for p in pair)
+            and not any(p.id in chosen for p in ends[via.net, _nm(via.position)])
         ):
             continue
-        for start, join in (pair, (pair[1], pair[0])):
-            if start.layer in OUTER_COPPER and (d := walk(via, start, join)):
-                found.setdefault((*d.order, d.layer), d)
+        for start in starts(via):
+            if (walked := walk(via, start)) and (d := detour(via, *walked)):
+                found.setdefault((*d.order, d.layer, d.path_ids), d)
     detours = sorted(found.values(), key=lambda d: d.order)
     over = _overlapping(
         detours
