@@ -15,7 +15,7 @@ Each detour left is logged at debug with its reason, its net and its vias'
 positions in the run's frame; the report counts them. The moved ones go to
 `commit.commit_detours` in one commit, which a selection's run follows by
 selecting the moved tracks. The commit re-reads every item it deletes
-and both A tracks, but not copper added at the vias' centres between the
+and every A track at the vias, but not copper added at the vias' centres between the
 read and the push, a window `smooth`'s commit leaves too. `run_unhop`
 tells `on_stage` `Stage.READING`, then `Stage.COMMITTING` when there is
 something to commit. It takes no stop: nearly all of a run is KiCad

@@ -214,9 +214,9 @@ def commit_detours(
     """Move each detour's path to its A layer as drawn and delete both its
     vias, in one KiCad commit, then select the moved tracks if `select`.
 
-    Every path track, both vias and both A tracks are re-read first, in
-    chunks of at most `CHUNK_SIZE` items, and the run refuses if any
-    changed. A moved track is a copy of the path track on the A track's
+    Every path track, both vias and every A track at them are re-read
+    first, in chunks of at most `CHUNK_SIZE` items, and the run refuses if
+    any changed. A moved track is a copy of the path track on the A tracks'
     layer, which KiCad gives a new id.
     Empty `detours` raise ValueError, since they would push an empty undo
     step. The push goes through `push_board` when one is given, as in
@@ -224,7 +224,7 @@ def commit_detours(
     if not detours:
         raise ValueError("Nothing to commit")
     path = [p for d in detours for p in d.path]
-    joins = [j for d in detours for j in d.joins]
+    joins = [j for d in detours for j in d.a_tracks]
     vias = [v for d in detours for v in d.vias]
     pieces = [*path, *joins]
     current, _ = _unchanged_items(
@@ -235,7 +235,7 @@ def commit_detours(
         [p for p in pieces if isinstance(p, Arc)],
     )
     moved = [
-        _on_layer(current[p.id], current[d.joins[0].id])
+        _on_layer(current[p.id], current[d.a_tracks[0].id])
         for d in detours
         for p in d.path
     ]

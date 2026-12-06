@@ -110,8 +110,9 @@ class Detour:
     path: tuple[Piece, ...]
     """The tracks on `layer` from `vias[0]` to `vias[1]`, in order, each as
     drawn."""
-    joins: tuple[Piece, Piece]
-    """The track on `to_layer` at each of `vias`, in their order."""
+    joins: tuple[tuple[Piece, ...], tuple[Piece, ...]]
+    """The tracks on `to_layer` with an end on each of `vias`' centres, in
+    their order."""
     layer: str
     """B, an outer layer."""
     to_layer: str
@@ -123,8 +124,13 @@ class Detour:
 
     @cached_property
     def track_ids(self) -> frozenset[str]:
-        """The path's and both A tracks'."""
-        return self.path_ids | {j.id for j in self.joins}
+        """The path's and every A track's."""
+        return self.path_ids | {j.id for j in self.a_tracks}
+
+    @property
+    def a_tracks(self) -> tuple[Piece, ...]:
+        """The A tracks at both vias."""
+        return (*self.joins[0], *self.joins[1])
 
     @property
     def order(self) -> tuple[str, str]:
@@ -235,12 +241,17 @@ def find(
                 v1.net,
                 (v2, v1),
                 tuple(reversed(path)),
-                (other, join),
+                ((other,), (join,)),
                 start.layer,
                 join.layer,
             )
         return Detour(
-            v1.net, (v1, v2), tuple(path), (join, other), start.layer, join.layer
+            v1.net,
+            (v1, v2),
+            tuple(path),
+            ((join,), (other,)),
+            start.layer,
+            join.layer,
         )
 
     chosen = None if selected is None else frozenset(selected)
@@ -285,16 +296,16 @@ def _far_end(piece: Piece, at: NmPoint) -> NmPoint:
 
 def _overlapping(detours: Sequence[Detour]) -> list[Detour]:
     """Those of `detours` that share a via with another, or whose path is
-    another's A track, or whose A track is another's path."""
+    another's A track, or one of whose A tracks is another's path."""
     by_via = Counter(v.id for d in detours for v in d.vias)
-    joins = {j.id for d in detours for j in d.joins}
+    joins = {j.id for d in detours for j in d.a_tracks}
     paths = {i for d in detours for i in d.path_ids}
     return [
         d
         for d in detours
         if any(by_via[v.id] > 1 for v in d.vias)
         or d.path_ids & joins
-        or any(j.id in paths for j in d.joins)
+        or any(j.id in paths for j in d.a_tracks)
     ]
 
 
@@ -342,17 +353,17 @@ def _is_detour(detour: Detour, snapshot: BoardSnapshot) -> bool:
 
     A via's contacts count every same-net track whose copper reaches its
     ring, so every track of the detour and the partner via are exempt, and
-    so is a track on A whose copper meets that via's A track, which keeps
-    it connected once the via goes."""
+    so is a track on A whose copper meets one of that via's A tracks, which
+    keeps it connected once the via goes."""
     on_a = {t.id: t for t in snapshot.tracks[detour.to_layer]}
     for k, via in enumerate(detour.vias):
         partner = detour.vias[1 - k].id
-        join = on_a[detour.joins[k].id]
+        joins = [on_a[j.id] for j in detour.joins[k]]
         for contact in snapshot.via_contacts[via.id]:
             track = contact.track_id
             if contact.via_id == partner or (track in detour.track_ids):
                 continue
-            if track not in on_a or not _meet(on_a[track], join):
+            if track not in on_a or not any(_meet(on_a[track], j) for j in joins):
                 return False
     return not _path_touched(detour, snapshot)
 

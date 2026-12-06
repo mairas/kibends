@@ -159,7 +159,7 @@ class TestFind:
         assert pair(detour) == HOP
         assert (detour.layer, detour.to_layer, detour.net) == ("B.Cu", "F.Cu", "SIG")
         assert [p.id for p in detour.path] == ["h.p0"]
-        assert [j.id for j in detour.joins] == ["h.a1", "h.a2"]
+        assert [[j.id for j in js] for js in detour.joins] == [["h.a1"], ["h.a2"]]
 
     def test_a_long_path_of_mixed_widths_is_one_detour(self) -> None:
         points = [(5.0 + 1.6 * k, 5.0 + (k % 2) * 0.4) for k in range(11)]
@@ -185,7 +185,7 @@ class TestFind:
 
         assert pair(detour) == HOP
         assert [p.id for p in detour.path] == ["h.p1", "h.p0"]
-        assert [j.id for j in detour.joins] == ["h.a2", "h.a1"]
+        assert [[j.id for j in js] for js in detour.joins] == [["h.a2"], ["h.a1"]]
 
     def test_an_inner_layer_path_is_not_a_detour(self) -> None:
         inner = hop("h", [(5, 5), (10, 5)], layer=IN1)
