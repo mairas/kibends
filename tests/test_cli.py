@@ -3164,6 +3164,21 @@ def moving_via_board(*, refuse_create_vias: bool = False) -> CommitBoard:
     )
 
 
+def carried_end_board() -> CommitBoard:
+    """`moving_via_board` with a 1 mm F.Cu route a-b to v's centre and a
+    selected 0.2 mm track r at y = 4.55, through b's end copper but not v's
+    ring."""
+    board = moving_via_board()
+    board.tracks = [
+        kipy_track("a", "SIG", (0, 0), (4, 0), width=1.0),
+        kipy_track("b", "SIG", (4, 0), VIA, width=1.0),
+        kipy_track("r", "SIG", (1, 4.55), (7, 4.55), width=0.2),
+        *detour_back(),
+    ]
+    board.selection = [*board.tracks, *board.vias]
+    return board
+
+
 DIFF_PAIR_GAP = 0.15
 """mm, the diff-pair gap of a pair's netclass, narrower than CLEARANCE."""
 
@@ -4008,6 +4023,74 @@ class TestMovingVias:
         assert created_vias(board) == [] and "v" not in board.deleted
         (warning,) = [line for line in log if "stays fixed" in line]
         assert holder in warning
+        assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
+        assert "r" not in board.deleted
+
+    def test_copper_reaching_only_a_carried_end_holds_the_via_naming_it(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The wide end on v's centre reaches the thin track r, 0.55 mm away,
+        # beyond v's 0.3 mm ring. v owns the end, so moving v would take
+        # r's only connection with it: r holds v.
+        board = connect.to(carried_end_board())
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert created_vias(board) == [] and "v" not in board.deleted
+        (warning,) = [line for line in log if "stays fixed" in line]
+        assert warning.rstrip().endswith(
+            "Via v at (4.000, 4.000) stays fixed: track r on F.Cu connects to it"
+        )
+        assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
+        assert "r" not in board.deleted
+
+    def test_a_carried_end_reaching_a_track_joined_to_the_via_lets_it_move(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # r, which the wide end on v's centre reaches, runs on through r2 to
+        # w, where the B.Cu route from v ends: v keeps its own end and moves
+        # with it, and r stays joined to v through w. The pad holds a's far
+        # end, which v would otherwise shrink the wide track into.
+        board = carried_end_board()
+        board.tracks.append(kipy_track("r2", "SIG", (7, 4.55), (8, 0), width=0.2))
+        board.vias.append(kipy_via("w", "SIG", 8.0, 0.0))
+        board.selection = [*board.tracks, *board.vias]
+        board.pads = [kipy_pad("p", "SIG", 0, 0, layers=(BL.BL_F_Cu,))]
+        connect.to(board)
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert not [line for line in log if "stays fixed" in line]
+        assert "v" in board.deleted
+        placed = {(i.position.x, i.position.y) for i in created_vias(board)}
+        assert len(placed) == len({"v", "w"} & set(board.deleted))
+        assert VIA_NM not in placed
+        assert placed <= ends(created_on(board, BL.BL_F_Cu))
+        assert placed <= ends(created_on(board, BL.BL_B_Cu))
+
+    def test_a_carried_end_stays_on_a_via_a_zone_keeps_on_its_layer(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # a-b joins v through w and the B.Cu route, and the zone keeps v on
+        # F.Cu, so v could move if b's end left it for r. The end is v's
+        # own, and r's only connection: v stays, held by r.
+        board = carried_end_board()
+        board.tracks[0] = kipy_track("a", "SIG", (8, 0), (4, 0), width=1.0)
+        board.vias.append(kipy_via("w", "SIG", 8.0, 0.0))
+        board.selection = [*board.tracks, *board.vias]
+        board.zones = [
+            kipy_copper_zone("plane", "SIG", kipy_rect(2, 2, 6, 4.3), [BL.BL_F_Cu])
+        ]
+        connect.to(board)
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert "v" not in board.deleted
+        (warning,) = [line for line in log if "Via v " in line and "stays" in line]
+        assert warning.rstrip().endswith("track r on F.Cu connects to it")
         assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
         assert "r" not in board.deleted
 
