@@ -10,12 +10,14 @@ for the found detours' layers and with the contacts and zones of their vias
 alone, and judge them (`detours.judge`), with the clearances the project
 file gives, the board's net names and its groups. The tracks fetched for
 the search are handed to that read, so the board's tracks are fetched once.
+A hop that branches at a via is left before the read, which it does not
+widen.
 
 Each detour left is logged at debug with its reason, its net and its vias'
 positions in the run's frame; the report counts them. The moved ones go to
 `commit.commit_detours` in one commit, which a selection's run follows by
 selecting the moved tracks. The commit re-reads every item it deletes
-and both A tracks, but not copper added at the vias' centres between the
+and every A track at the vias, but not copper added at the vias' centres between the
 read and the push, a window `smooth`'s commit leaves too. `run_unhop`
 tells `on_stage` `Stage.READING`, then `Stage.COMMITTING` when there is
 something to commit. It takes no stop: nearly all of a run is KiCad
@@ -159,10 +161,11 @@ def _judged(
     vias: Sequence[Via],
 ) -> Judged:
     """`found` judged against one read of the board; nothing is read when
-    nothing was found, and the groups, which cost the board's text, only
-    when some detour is left to judge besides the overlapping ones."""
+    nothing but branched hops was found, and the groups, which cost the
+    board's text, only when some detour is left to judge besides the
+    overlapping ones."""
     if not found.detours and not found.overlapping:
-        return Judged((), ())
+        return Judged((), found.left_branched)
     snapshot = BoardSnapshot.read(
         board,
         found.layers,
