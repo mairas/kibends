@@ -143,9 +143,9 @@ via moves when all of these hold:
 - it is not locked;
 - it is not on a net of a differential pair (see
   [Differential pairs](differential-pairs.md#vias));
-- every copper item of its net touching it, or touching a chain end it
-  carries, on a layer it spans, is a zone of its net, or a selected track
-  or via that the selection joins to it (below);
+- every copper item of its net touching it on a layer it spans, or
+  touching a chain end it carries on that end's layer, is a zone of its
+  net, or a selected track or via that the selection joins to it (below);
 - on each layer where a selected track touches it, it carries a chain end
   on that layer, or a zone of its net reaches it there;
 - it carries no end of a selected group's track;
@@ -159,8 +159,10 @@ centre, the one with the smaller id. The selection joins two selected
 vias when selected chains lead from one to the other through selected
 vias and junctions, each chain with one end belonging to the via before
 it, or meeting the chain before it, and the other to the via after it.
-It joins a selected track to a via when one of the chains the track is
-part of is joined to it so. These
+A chain that runs through the centre of a selected via that may not move,
+locked or on a net of a differential pair, on a layer the via spans, also
+leads to it, since the via holds the chain's vertex there. It joins a selected track to a
+via when one of the chains the track is part of is joined to it so. These
 connections hold whichever of the vias move, so moving a via loses
 nothing joined to it. Unselected and locked tracks, pads, copper shapes
 and unselected vias are never joined.
@@ -202,9 +204,9 @@ A selected via that does not move stays because:
 - it is on a net of a differential pair;
 - a track of a selected group ends at it;
 - other copper of its net touches it, or touches a chain end it would
-  carry: an unselected or locked track, a pad, a copper shape, an
-  unselected via, or a selected track or via that the selection does not
-  join to it;
+  carry on that end's layer: an unselected or locked track, a pad, a
+  copper shape, an unselected via, or a selected track or via that the
+  selection does not join to it;
 - a selected track touches it on a layer where no selected chain ends at
   it and no zone of its net reaches it, such as a group's track passing
   over it;

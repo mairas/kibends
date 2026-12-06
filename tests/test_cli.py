@@ -10,7 +10,14 @@ import subprocess
 import sys
 import types
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -40,6 +47,7 @@ from conftest import (
     gap_range,
     hop,
     kipy_arc,
+    kipy_circle,
     kipy_copper_zone,
     kipy_group,
     kipy_pad,
@@ -103,7 +111,6 @@ from kibends.run_log import RUN_LOG_MESSAGE
 from kibends.snapshot import (
     KICAD_MAX_ERROR,
     BoardSnapshot,
-    Disc,
     SelectionError,
     Via,
 )
@@ -3232,13 +3239,23 @@ SWAP_ENDS = {"v0": (2, 1), "v1": (2, 2), "v2": (1, 2)}
 centre on F.Cu and on B.Cu."""
 
 
-def layer_swap_board(unselected: Sequence[kbt.Track] = ()) -> CommitBoard:
+def layer_swap_board(
+    unselected: Sequence[kbt.Track] = (), locked: Collection[str] = ()
+) -> CommitBoard:
     """PWR from (0, 0) on F.Cu through the selected vias at `SWAP` and back
     up to (10, 0) on B.Cu, both layers running between the vias with a vertex
-    on each centre, every track selected and `unselected` on the board too.
+    on each centre, every track selected and `unselected` on the board too,
+    the vias whose ids are in `locked` locked.
     Pulled straight, the route draws the vias up toward y = 0."""
     vias = [
-        kipy_via(f"v{k}", "PWR", *at, diameter=1.0, drill=SWAP_DRILL)
+        kipy_via(
+            f"v{k}",
+            "PWR",
+            *at,
+            diameter=1.0,
+            drill=SWAP_DRILL,
+            locked=f"v{k}" in locked,
+        )
         for k, at in enumerate(SWAP)
     ]
     route = [
@@ -3467,6 +3484,48 @@ class TestMovingVias:
             math.dist(a, b) / NM_PER_MM >= SWAP_APART
             for a, b in itertools.combinations([held, *centres], 2)
         )
+
+    @pytest.mark.parametrize("locked", ["v0", "v1"])
+    def test_a_locked_via_of_a_layer_swap_holds_only_itself(
+        self, connect: Connector, log: list[str], locked: str
+    ) -> None:
+        # The chains run through the locked via's centre, pinned there, so
+        # its neighbours keep every connection as they move.
+        board = connect.to(layer_swap_board(locked=[locked]))
+
+        run("--verbose")
+
+        (stays,) = [line for line in log if "stays fixed" in line]
+        assert f"Via {locked} " in stays and "it is locked" in stays
+        assert sorted(board.deleted) == sorted(board_ids(board) - {locked})
+        k = int(locked[1:])
+        held = (nm(SWAP[k][0]), nm(SWAP[k][1]))
+        assert ends_at(board, [held]) == {held: SWAP_ENDS[locked]}
+        centres = [(v.position.x, v.position.y) for v in created_vias(board)]
+        moved = {counts: c for c, counts in ends_at(board, centres).items()}
+        others = [v for v in SWAP_ENDS if v != locked]
+        assert sorted(moved) == sorted(SWAP_ENDS[v] for v in others)
+        for via_id in others:
+            x, y = SWAP[int(via_id[1:])]
+            assert math.dist(moved[SWAP_ENDS[via_id]], (nm(x), nm(y))) > nm(0.1)
+
+    def test_a_neighbour_a_locked_via_frees_inside_its_hole_to_hole_is_refused(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        # The holes of `SWAP` lie 0.6 mm apart. Freed by the chains through
+        # v1, v0 and v2 start inside the rule against it: a refused run is
+        # an accepted outcome.
+        board = connect.to(layer_swap_board(locked=["v1"]))
+
+        message = exit_message(log, "--hole-to-hole=0.7")
+
+        assert "starts inside" in message
+        assert all(
+            f"via {v} is 0.100 mm inside its clearance of via v1" in message
+            for v in ("v0", "v2")
+        )
+        assert board.deleted == []
+        assert not created_vias(board)
 
     def test_a_via_at_a_width_change_carries_both_ends(
         self, connect: Connector
@@ -3908,6 +3967,115 @@ class TestMovingVias:
         (warning,) = [line for line in log if "stays fixed" in line]
         assert "pad p" in warning
         assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
+
+    @pytest.mark.parametrize(
+        "holder", ["via w", "pad p", "track t on F.Cu", "copper shape s on F.Cu"]
+    )
+    def test_copper_reaching_a_carried_end_that_reaches_a_track_holds_both(
+        self, connect: Connector, log: list[str], holder: str
+    ) -> None:
+        # The wide end on v's centre reaches 0.5 mm from it: the thin track
+        # r, 0.55 mm away, which the end would join but for `holder`, whose
+        # copper the end reaches 0.4 to 0.46 mm from v's centre, beyond v's
+        # 0.3 mm ring. The end stays on v's centre, where it is r's only
+        # connection, and holds v.
+        wide = [
+            kipy_track("a", "SIG", (0, 0), (4, 0), width=1.0),
+            kipy_track("b", "SIG", (4, 0), VIA, width=1.0),
+            kipy_track("r", "SIG", (1, 4.55), (7, 4.55), width=0.2),
+        ]
+        board = moving_via_board()
+        board.tracks = [*wide, *detour_back()]
+        board.selection = [*board.tracks, *board.vias]
+        match holder:
+            case "via w":
+                board.vias.append(kipy_via("w", "SIG", 3.3, 4.0))
+            case "pad p":
+                board.pads = [kipy_pad("p", "SIG", 3.6 - PAD_HALF_SIZE, 4.0)]
+            case "copper shape s on F.Cu":
+                disc = kipy_circle((3.3, 4.0), 0.3, filled=True, shape_id="s")
+                disc.net = kbt.Net(name="SIG")
+                board.shapes = [disc]
+            case _:
+                board.tracks.append(
+                    kipy_track("t", "SIG", (3.45, 3.9), (2, 3.9), width=0.2)
+                )
+        connect.to(board)
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert created_vias(board) == [] and "v" not in board.deleted
+        (warning,) = [line for line in log if "stays fixed" in line]
+        assert holder in warning
+        assert VIA_NM in ends(created_on(board, BL.BL_F_Cu))
+        assert "r" not in board.deleted
+
+    def test_a_track_through_a_stub_end_on_a_locked_via_s_ring_reaches_it(
+        self, connect: Connector
+    ) -> None:
+        # s ends 0.25 mm from the locked via's centre, inside its ring, and
+        # the thin r passes 0.1 mm from that end, through its copper and
+        # the ring: s's end stays where the ring holds it, and r reaches the
+        # via's centre through a stub of its own, as v moves elsewhere.
+        locked_at = (10.0, 4.0)
+        board = moving_via_board()
+        board.tracks += [
+            kipy_track("s", "SIG", (10, 2), (10, 3.75), width=0.25),
+            kipy_track("r", "SIG", (8, 3.85), (12, 3.85), width=0.1),
+        ]
+        board.vias.append(kipy_via("l", "SIG", *locked_at, locked=True))
+        board.selection = [*board.tracks, *board.vias]
+        connect.to(board)
+
+        run()
+
+        assert "push_commit" in board.calls
+        assert len(created_vias(board)) == 1
+        assert {"l", "s"}.isdisjoint(board.deleted)
+        thin = [t for t in created_on(board, BL.BL_F_Cu) if t.width == nm(0.1)]
+        assert sorted(p for t in thin for p in ends([t])) == [
+            (nm(8), nm(3.85)),
+            (nm(10), nm(4)),
+            (nm(10), nm(4)),
+            (nm(12), nm(3.85)),
+        ]
+
+    @pytest.mark.parametrize(
+        ("off", "stub"),
+        [(0.85, False), (0.6, True)],
+        ids=["past-the-carried-end", "across-the-ring"],
+    )
+    def test_copper_on_another_layer_than_a_carried_end_does_not_hold_the_via(
+        self, connect: Connector, off: float, stub: bool
+    ) -> None:
+        # v carries the end of the 1.5 mm B.Cu track, whose copper reaches
+        # 0.75 mm from its centre on B.Cu alone. The 0.3 mm F.Cu track from
+        # w passes `off` from v's centre: at 0.85 its copper misses v's
+        # 0.5 mm ring and reaches only where the B.Cu end lies, on another
+        # layer; at 0.6 it crosses the ring and reaches the centre through a
+        # stub, which v carries.
+        v = kipy_via("v", "SIG", *VIA, diameter=1.0, drill=0.5)
+        w_at = (8.0, VIA[1] + off)
+        w = kipy_via("w", "SIG", *w_at, diameter=1.0, drill=0.5)
+        route = [
+            kipy_track("b", "SIG", VIA, w_at, width=1.5, layer=BL.BL_B_Cu),
+            kipy_track("f", "SIG", w_at, (0, w_at[1]), width=0.3),
+        ]
+        board = connect.to(
+            CommitBoard(selection=[*route, v, w], tracks=list(route), vias=[v, w])
+        )
+
+        run()
+
+        assert sorted(board.deleted) == ["b", "f", "v", "w"]
+        placed = {(i.position.x, i.position.y) for i in created_vias(board)}
+        assert len(placed) == 2 and VIA_NM not in placed
+        assert placed <= ends(created_on(board, BL.BL_B_Cu))
+        front = ends(created_on(board, BL.BL_F_Cu))
+        assert (nm(0), nm(w_at[1])) in front
+        # w's centre ends the F.Cu track, and v's the stub when it has one.
+        assert len(placed & front) == (2 if stub else 1)
 
     @pytest.mark.parametrize("in_pad", [False, True])
     def test_same_net_pad_on_its_path_stops_the_via_unless_allowed(
@@ -4987,7 +5155,6 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         selected_vias: Sequence[Via] = (),
         *,
         board_vias: Sequence[Via] | None = None,
-        carried: Mapping[str, Sequence[Disc]] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
     ) -> BoardSnapshot:
@@ -4997,7 +5164,6 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             layers,
             selected_vias,
             board_vias=board_vias,
-            carried=carried,
             every_copper_layer=every_copper_layer,
             with_pad_connections=with_pad_connections,
         )
