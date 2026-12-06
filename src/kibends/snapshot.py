@@ -1324,6 +1324,16 @@ class ViaCopper:
                 for d in discs(layer)
             )
 
+        every_disc = [via.ring, *(Disc(d.centre, d.radius) for d in carried)]
+
+        def near(other: Via) -> bool:
+            """Whether `other` reaches any of the via's discs on any layer:
+            a cheap test before the layers they share."""
+            return any(
+                math.dist(other.position, d.centre) <= d.radius + other.diameter / 2
+                for d in every_disc
+            )
+
         def shared(other: Via) -> list[str]:
             known = {
                 *self.pad_layers,
@@ -1345,7 +1355,10 @@ class ViaCopper:
         } | {
             ViaContact(f"via {other.id}", layer, via_id=other.id)
             for other in self.vias
-            if other.net == via.net and other.id != via.id
+            if other.net == via.net
+            and other.id != via.id
+            and via.shares_layer(other)
+            and near(other)
             for layer in shared(other)
             if via_reaches(other, layer)
         }
