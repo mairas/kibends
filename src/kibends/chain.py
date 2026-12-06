@@ -8,7 +8,10 @@ a vertex on its anchor, the pad's position or the via's centre
 tracks of more than one width (`_width_change`), the selection splits into
 chains that end there, loose unless copper pins them; an end that reaches
 into another selected track may join it there (`_join_mid_track_ends`,
-`_may_join`). Pins never change a chain's order or its ends.
+`_may_join`). The copper that pins can change where chains end: such an
+end stays where that copper reaches it too (`_join_point`), and a closed
+loop is cut where it pins (`_cut_loop`), so the chain ends a via carries
+are known only from an extraction given all of it (`run._read`).
 
 A closed loop is cut where its net touches it, into a chain whose two ends
 share the cut: at the junction it hangs off, else at a point other copper
