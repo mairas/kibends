@@ -423,6 +423,25 @@ class TestJudge:
             [(("v2", "v3"), Reason.BRANCH)],
         )
 
+    def test_a_detour_whose_a_track_is_a_hop_to_a_tee_is_left(self) -> None:
+        """h's A track h.a2 runs to a via whose T on B makes it a hop
+        too, so the two overlap and both stay (docs/unhop.md, Two hops in
+        a row). Selecting h whole moves it."""
+        fake = board_of(
+            straight(),
+            tracks=[
+                kipy_track("t1", "SIG", (15, 5), (15, 0), layer=B),
+                kipy_track("t2", "SIG", (15, 5), (15, 10), layer=B),
+            ],
+            vias=[kipy_via("v3", "SIG", 15, 5)],
+        )
+
+        assert outcome(judge(fake)) == (
+            [],
+            [(HOP, Reason.OVERLAPPING), (("h.v2", "v3"), Reason.OVERLAPPING)],
+        )
+        assert moved(judge(fake, {"h.v1", "h.v2", "h.p0"})) == [HOP]
+
     def test_two_paths_from_one_via_are_both_left_overlapping(self) -> None:
         judged = judge(two_paths())
 
