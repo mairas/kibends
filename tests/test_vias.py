@@ -1246,6 +1246,13 @@ def judge_cluster(
     return [m.via.id for m in movable]
 
 
+UNKEPT = (
+    "on a layer where no selected chain ends at it and no zone of its net reaches it"
+)
+"""How a reason words a joined track touching a via on a layer it would
+slide off."""
+
+
 class TestSelectedCopperTouchingAVia:
     """Selected tracks and vias touching a via hold it only when the run does
     not keep them connected to it, or when it would leave a layer they touch
@@ -1411,23 +1418,44 @@ class TestSelectedCopperTouchingAVia:
         assert [m.via.id for m in movable] == (["v", "w"] if joined else ["v"])
         assert warnings(log) == []
 
+    @pytest.mark.parametrize("off", [0.1, 0.4])
     def test_a_held_chain_passing_it_on_a_layer_it_carries_no_end_on_holds_it(
-        self, log: list[str]
+        self, log: list[str], off: float
     ) -> None:
         # The group's track gets no stub; w joins it to v, which carries no
-        # end on F.Cu and so would slide off it.
-        v = kipy_via("v", "SIG", *BESIDE_A)
+        # end on F.Cu and so would slide off it. 0.4 mm off the track's
+        # centreline, v's ring still reaches its copper.
+        at = (BESIDE_A[0], off)
+        v = kipy_via("v", "SIG", *at)
         w = kipy_via("w", "SIG", *VIA)
-        to_w = kipy_track("g", "SIG", BESIDE_A, VIA, layer=BL.BL_B_Cu)
+        to_w = kipy_track("g", "SIG", at, VIA, layer=BL.BL_B_Cu)
         group = kipy_group("Tuning Pattern", front())
 
         movable, _ = judge([group, to_w, v, w], [*front(), to_w], [v, w])
 
         assert movable == []
         assert reasons(log) == {
-            "v": "track a on F.Cu connects to it",
+            "v": f"track a on F.Cu touches it {UNKEPT}",
             "w": "a track of a selected group ends at it",
         }
+
+    def test_an_unjoined_track_and_a_held_chain_on_an_unkept_layer_both_hold_it(
+        self, log: list[str]
+    ) -> None:
+        # u, unselected, ends on v's centre on In1.Cu; the group's track a
+        # passes v on F.Cu, joined to it through w.
+        v = kipy_via("v", "SIG", *BESIDE_A)
+        w = kipy_via("w", "SIG", *VIA)
+        to_w = kipy_track("g", "SIG", BESIDE_A, VIA, layer=BL.BL_B_Cu)
+        u = kipy_track("u", "SIG", BESIDE_A, (2.0, 3.0), layer=BL.BL_In1_Cu)
+        group = kipy_group("Tuning Pattern", front())
+
+        movable, _ = judge([group, to_w, v, w], [*front(), to_w, u], [v, w])
+
+        assert movable == []
+        assert reasons(log)["v"] == (
+            f"track u on In1.Cu connects to it; track a on F.Cu touches it {UNKEPT}"
+        )
 
     def test_a_zone_on_the_layer_of_a_chain_passing_it_frees_it(
         self, log: list[str]

@@ -28,7 +28,9 @@ a chain on it or a zone of its net reaches it there; else it could slide
 off a track that touches it and be left joining one layer. Only a track
 that gets no stub, a selected group's, can touch it so: a selected track
 that reaches its ring gets a stub to its centre, and one that reaches only
-the copper of an end it owns does so on that end's layer.
+the copper of an end it owns does so on that end's layer. A via held so
+names that track and layer in its debug line, apart from the copper that
+is not joined to it.
 Vias of one net set close together, which touch each other and the tracks
 ending at their neighbours, move so, each on its own; a track ending at
 one whose copper reaches a neighbour's ring reaches its centre through a
@@ -386,17 +388,25 @@ def movable_vias(
         inside = tuple(zones.get(via.id, ()))
         unions = zone_unions(inside)
         kept = {chains[end.chain].layer for end in ends} | unions.keys()
+        touching = contacts.get(via.id, ())
         # A pad or a via touching it on several layers is a contact on each.
         strangers = list(
+            dict.fromkeys(c.description for c in touching if not joins.joins(c, via.id))
+        )
+        # Joined vias are carried or pinned with it whatever layer they
+        # touch it on; a joined track only on a layer it keeps.
+        sliding = list(
             dict.fromkeys(
                 c.description
-                for c in contacts.get(via.id, ())
-                if not joins.keeps(c, via.id, kept)
+                for c in touching
+                if c.track_id is not None
+                and c.layer not in kept
+                and joins.joins(c, via.id)
             )
         )
         held = any(chains[end.chain].held for end in ends)
         reason = _fixed_reason(
-            via, nets, strangers, bool(ends), bool(inside), held=held
+            via, nets, strangers, sliding, bool(ends), bool(inside), held=held
         ) or (_edge_reason(via, unions))
         if reason is None:
             for layer, union in unions.items():
@@ -417,7 +427,9 @@ class _Joins:
     of one layer and net that share an end: connections the run keeps
     whatever moves, since a via that moves carries the ends it owns and one
     that stays pins them, and ends that meet stay one point, pinned there,
-    carried together or moving together as a junction's."""
+    carried together or moving together as a junction's. It answers only
+    whether copper is joined; the layers a via keeps are `movable_vias`'s
+    to judge."""
 
     def __init__(
         self, owned: Mapping[str, Sequence[ChainEnd]], chains: Sequence[Chain]
@@ -449,23 +461,20 @@ class _Joins:
                     if node not in self._part:
                         self._part[node] = via_id
                         reached.append(node)
-        self._chains = chains
         self._chains_of: dict[str, list[int]] = defaultdict(list)
         for k, chain in enumerate(chains):
             for s in chain.segment_ids:
                 self._chains_of[s].append(k)
 
-    def keeps(self, contact: ViaContact, via_id: str, layers: Collection[str]) -> bool:
-        """Whether the run keeps `contact`, copper touching the via `via_id`
-        or an end it owns, connected to it: a selected via joined to it, or
-        a track one of whose chains is joined to it, on one of `layers`."""
+    def joins(self, contact: ViaContact, via_id: str) -> bool:
+        """Whether the graph joins `contact`, copper touching the via
+        `via_id` or an end it owns, to it: a selected via joined to it, or a
+        track one of whose chains is joined to it."""
         here = self._part[via_id]
         if contact.track_id is None:
             return contact.via_id is not None and self._part.get(contact.via_id) == here
-        of = self._chains_of.get(contact.track_id, [])
-        return (
-            any(self._part.get(k) == here for k in of)
-            and self._chains[of[0]].layer in layers
+        return any(
+            self._part.get(k) == here for k in self._chains_of.get(contact.track_id, [])
         )
 
 
@@ -473,20 +482,33 @@ def _fixed_reason(
     via: Via,
     nets: Collection[str],
     strangers: Sequence[str],
+    sliding: Sequence[str],
     ended: bool,
     zoned: bool,
     *,
     held: bool,
 ) -> str | None:
+    """Why `via` stays fixed, or None. `strangers` is the copper touching it
+    that is not joined to it, `sliding` the joined tracks touching it on a
+    layer it does not keep."""
     if via.locked:
         return "it is locked"
     if in_diff_pair(via.net, nets):
         return f"it is on {via.net}, a net of a diff pair"
     if held:
         return "a track of a selected group ends at it"
+    touches: list[str] = []
     if strangers:
         verb = "connects" if len(strangers) == 1 else "connect"
-        return f"{', '.join(strangers)} {verb} to it"
+        touches.append(f"{', '.join(strangers)} {verb} to it")
+    if sliding:
+        verb = "touches" if len(sliding) == 1 else "touch"
+        touches.append(
+            f"{', '.join(sliding)} {verb} it on a layer where no selected chain"
+            " ends at it and no zone of its net reaches it"
+        )
+    if touches:
+        return "; ".join(touches)
     if not ended and not zoned:
         return "no selected track ends at it and no zone of its net reaches it"
     return None
