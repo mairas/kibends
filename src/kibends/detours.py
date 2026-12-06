@@ -13,24 +13,33 @@ integer nanometres, so that ends match exactly; it does not go through
 walk starts from each via alone on its centre with track ends there on
 more than one layer, in a selection run from those that are selected or
 whose tracks are, and goes along each of their tracks on an outer layer to
-the next via; the two vias qualify by the ends on their centres alone
-(`find`'s `detour`), and no track on A may end on both. A detour found
-from both of its vias is kept once. Detours that share a via, or where one's path is
-another's A track, as two hops in a row give, are all left
-("overlapping"): moving them would delete a via twice or leave a path end
-on the wrong layer. A selection run counts only the detours it selects
-whole, so a selected detour moves beside an unselected one it shares a via
-with, which is left as partly selected.
+the next via. The walked path is a hop when both vias hold ends on one
+layer A they both span and no track on A ends on both (`find`'s `hop`); a
+hop found from both of its vias is kept once. A hop whose via also holds
+an end on a third layer, or an end on B other than its path's, is left
+before the read ("branch", `_unbranched`): removing the via would cut
+that end off. The one exception is an end on B that is the path of
+another unbranched hop counted, which shares the via and so overlaps it.
+A branched hop a via of which a moved detour deletes is not left (`judge`).
+Detours that share a via, or where one's path is another's A track, as
+two hops in a row give, are all left ("overlapping"): moving them would
+delete a via twice or leave a path end on the wrong layer. So two paths on
+B from one via are never removed. A selection run counts only the
+detours it selects whole, so a selected detour moves beside an unselected
+one it shares a via with, which is left as partly selected, and a hop
+whose end on B is the path of one it does not select whole is branched.
 
 `judge` works on the board as read for the found detours' layers and vias
-(`Found.layers`, `Found.vias`, `Found.moved_tracks`). It first drops what
-is not a detour after all (`_is_detour`): a via that same-net copper other
-than the detour's own tracks and its partner via touches, or a path whose
-copper touches same-net copper on B other than its own tracks and the two
-vias, since moving it would drop that connection. Then it leaves, with a
-reason, what may not move (`_reason`): a partly selected detour, a path
-holding an arc, a grouped or locked item, a diff-pair net, a via a zone of
-its net reaches or a path such a zone meets on B ("zone"). Last comes
+(`Found.layers`, `Found.vias`, `Found.moved_tracks`); the branched hops
+need no read. It first drops what is not a detour after all
+(`_is_detour`): a via that same-net copper other than the detour's own
+tracks, the paths of detours sharing it, and its partner via touches, or
+a path whose copper touches same-net copper on B other than its own
+tracks, those paths and the two vias, since moving it would drop that
+connection. Then it leaves, with a reason, what may not move
+(`_reason`): a partly selected detour, a path holding an arc, a grouped or
+locked item, a diff-pair net, a via a zone of its net reaches or a path
+such a zone meets on B ("zone"). Last comes
 clearance on A (`_MovedTo`): a path whose copper there would come inside a
 clearance of the static field by more than the start check allows
 (`inside.START_TOLERANCE`) is left, and so are both of two moved paths of
@@ -44,7 +53,7 @@ second run.
 
 import enum
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
@@ -93,6 +102,7 @@ class Reason(enum.Enum):
     OVERLAPPING = "overlapping"
     ARC = "arc"
     PARTLY_SELECTED = "partly selected"
+    BRANCH = "branch"
 
 
 @dataclass(frozen=True)
@@ -150,6 +160,13 @@ class Found:
     selected: frozenset[str] | None
     """The ids of the selected tracks, arcs and vias; None for the whole
     board."""
+    branched: tuple[Detour, ...] = ()
+    """Walked hops a via of which holds an end that would stay on B, or an
+    end on a third layer, by `Detour.order`; left without the read."""
+
+    @property
+    def left_branched(self) -> tuple[Left, ...]:
+        return tuple(Left(d, Reason.BRANCH) for d in self.branched)
 
     @property
     def vias(self) -> list[Via]:
@@ -222,37 +239,42 @@ def find(
             return None
         return here[0], path
 
-    def detour(v1: Via, v2: Via, path: list[Piece]) -> Detour | None:
-        """The detour of `path` between `v1` and `v2`, if each via holds an
-        end on a layer A they both span, and nothing else but the path's
-        end, and no track on A ends on both."""
+    def hop(v1: Via, v2: Via, path: list[Piece]) -> _Hop | None:
+        """The hop of `path` between `v1` and `v2`, if both vias hold an end
+        on a layer A they both span, and no track on A ends on both."""
         layer = path[0].layer
         rest = [
             [p for p in ends[v.net, _nm(v.position)] if p is not own]
             for v, own in ((v1, path[0]), (v2, path[-1]))
         ]
         first, second = ({p.layer for p in on} - {layer} for on in rest)
-        common = [a for a in first & second if v1.reaches(a) and v2.reaches(a)]
-        if len(common) != 1 or len(first | second) != 1:
+        common = sorted(a for a in first & second if v1.reaches(a) and v2.reaches(a))
+        if not common:
             return None
-        if any(p.layer == layer for on in rest for p in on):
-            return None
-        joins = (tuple(rest[0]), tuple(rest[1]))
+        to_layer = common[0]
+        joins = (
+            tuple(p for p in rest[0] if p.layer == to_layer),
+            tuple(p for p in rest[1] if p.layer == to_layer),
+        )
         if {p.id for p in joins[0]} & {p.id for p in joins[1]}:
             return None
+        on_b = frozenset(p.id for on in rest for p in on if p.layer == layer)
+        third = len(first | second) > 1
         if v2.id < v1.id:
-            return Detour(
+            d = Detour(
                 v1.net,
                 (v2, v1),
                 tuple(reversed(path)),
                 (joins[1], joins[0]),
                 layer,
-                common[0],
+                to_layer,
             )
-        return Detour(v1.net, (v1, v2), tuple(path), joins, layer, common[0])
+        else:
+            d = Detour(v1.net, (v1, v2), tuple(path), joins, layer, to_layer)
+        return _Hop(d, on_b, third)
 
     chosen = None if selected is None else frozenset(selected)
-    found: dict[tuple[str, str, str, frozenset[str]], Detour] = {}
+    walked: dict[tuple[str, str, str, frozenset[str]], _Hop] = {}
     for via in vias:
         # A path selected without its vias is found too, so it is left as
         # partly selected rather than not found.
@@ -263,19 +285,56 @@ def find(
         ):
             continue
         for start in starts(via):
-            if (walked := walk(via, start)) and (d := detour(via, *walked)):
-                found.setdefault((*d.order, d.layer, d.path_ids), d)
-    detours = sorted(found.values(), key=lambda d: d.order)
-    over = _overlapping(
-        detours
-        if chosen is None
-        else [d for d in detours if {v.id for v in d.vias} | d.path_ids <= chosen]
-    )
+            if (far := walk(via, start)) and (h := hop(via, *far)):
+                walked.setdefault((*h.detour.order, h.detour.layer, h.path_ids), h)
+    hops = sorted(walked.values(), key=lambda h: h.detour.order)
+    counted = [
+        h
+        for h in hops
+        if chosen is None or {v.id for v in h.detour.vias} | h.path_ids <= chosen
+    ]
+    whole = _unbranched(hops, counted)
+    kept = {h.path_ids for h in whole}
+    over = _overlapping([h.detour for h in counted if h.path_ids in kept])
     return Found(
-        tuple(d for d in detours if d not in over),
-        tuple(d for d in detours if d in over),
+        tuple(h.detour for h in whole if h.detour not in over),
+        tuple(h.detour for h in whole if h.detour in over),
         chosen,
+        tuple(h.detour for h in hops if h.path_ids not in kept),
     )
+
+
+class _Hop(NamedTuple):
+    """A walked path between two vias with ends on a common layer A, which
+    is a detour unless it branches at a via."""
+
+    detour: Detour
+    on_b: frozenset[str]
+    """The tracks on B other than the path with an end on either via's
+    centre."""
+    third: bool
+    """Whether either via holds an end on a layer other than A and B."""
+
+    @property
+    def path_ids(self) -> frozenset[str]:
+        return self.detour.path_ids
+
+
+def _unbranched(hops: Sequence[_Hop], counted: Sequence[_Hop]) -> list[_Hop]:
+    """Those of `hops` that do not branch: no end on a third layer at a
+    via, and every other end on B there the path of an unbranched hop among
+    `counted`, which shares that via with it and so overlaps it. Removing
+    an unbranched hop's vias then leaves nothing of the net on B or another
+    layer there; a hop whose B end is excused only by a branched one is
+    branched too, until none changes."""
+    in_counted = {h.path_ids for h in counted}
+    kept = [h for h in hops if not h.third]
+    while True:
+        paths = {i for h in kept if h.path_ids in in_counted for i in h.path_ids}
+        unbranched = [h for h in kept if h.on_b <= paths]
+        if len(unbranched) == len(kept):
+            return kept
+        kept = unbranched
 
 
 def _nm(position: Point2) -> NmPoint:
@@ -316,14 +375,19 @@ def judge(
     diff pairs, and `grouped` the ids of the members of its groups and
     tuning patterns, at any depth (`snapshot.grouped_ids`). A detour that
     is not one after all is in neither result."""
-    left = [
+    sharing: dict[str, set[str]] = defaultdict(set)
+    for d in (*found.detours, *found.overlapping):
+        for v in d.vias:
+            sharing[v.id] |= d.path_ids
+    left: list[Left] = []
+    left += [
         Left(d, Reason.OVERLAPPING)
         for d in found.overlapping
-        if _is_detour(d, snapshot)
+        if _is_detour(d, snapshot, sharing)
     ]
     candidates: list[Detour] = []
     for d in found.detours:
-        if not _is_detour(d, snapshot):
+        if not _is_detour(d, snapshot, sharing):
             continue
         reason = _reason(d, snapshot, found.selected, nets, grouped)
         if reason is None:
@@ -335,31 +399,42 @@ def judge(
     left += [Left(d, Reason.CLEARANCE) for d in candidates if d not in clear]
     conflicting = layers.conflicting(clear)
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
-    return Judged(
-        tuple(d for d in clear if d not in conflicting),
-        tuple(sorted(left, key=lambda k: k.detour.order)),
-    )
+    moved = tuple(d for d in clear if d not in conflicting)
+    # A branched hop a via of which a moved detour deletes is gone after
+    # the run, not left.
+    deleted = {v.id for d in moved for v in d.vias}
+    left += [
+        k
+        for k in found.left_branched
+        if not any(v.id in deleted for v in k.detour.vias)
+    ]
+    return Judged(moved, tuple(sorted(left, key=lambda k: k.detour.order)))
 
 
-def _is_detour(detour: Detour, snapshot: BoardSnapshot) -> bool:
+def _is_detour(
+    detour: Detour, snapshot: BoardSnapshot, sharing: Mapping[str, set[str]]
+) -> bool:
     """Whether nothing else of its net needs either via or touches the
     path on B.
 
     A via's contacts count every same-net track whose copper reaches its
     ring, so every track of the detour and the partner via are exempt, and
     so is a track on A whose copper meets one of that via's A tracks, which
-    keeps it connected once the via goes."""
+    keeps it connected once the via goes. So are the paths of the found
+    detours that share a via with it (`sharing`, the path ids by via id),
+    which leave it overlapping instead."""
+    others = {i for v in detour.vias for i in sharing[v.id]} - detour.path_ids
     on_a = {t.id: t for t in snapshot.tracks[detour.to_layer]}
     for k, via in enumerate(detour.vias):
         partner = detour.vias[1 - k].id
         joins = [on_a[j.id] for j in detour.joins[k]]
         for contact in snapshot.via_contacts[via.id]:
             track = contact.track_id
-            if contact.via_id == partner or (track in detour.track_ids):
+            if contact.via_id == partner or track in detour.track_ids | others:
                 continue
             if track not in on_a or not any(_meet(on_a[track], j) for j in joins):
                 return False
-    return not _path_touched(detour, snapshot)
+    return not _path_touched(detour, snapshot, others)
 
 
 def _meet(a: Track, b: Track) -> bool:
@@ -368,17 +443,22 @@ def _meet(a: Track, b: Track) -> bool:
     return gap <= (a.width + b.width) / 2
 
 
-def _path_touched(detour: Detour, snapshot: BoardSnapshot) -> bool:
-    """Whether same-net copper on B other than the path's own tracks and
-    the detour's vias touches a path track's copper: a track, a via, a pad
-    or a copper shape. Moving the path would drop that connection."""
+def _path_touched(
+    detour: Detour, snapshot: BoardSnapshot, exempt: Collection[str]
+) -> bool:
+    """Whether same-net copper on B other than the path's own tracks, the
+    tracks `exempt` and the detour's vias touches a path track's copper: a
+    track, a via, a pad or a copper shape. Moving the path would drop that
+    connection."""
     layer = detour.layer
     own = {v.id for v in detour.vias}
     others: list[tuple[BaseGeometry, float]] = [
         *(
             (touching_line(t.centreline), t.width / 2)
             for t in snapshot.tracks[layer]
-            if t.net == detour.net and t.id not in detour.path_ids
+            if t.net == detour.net
+            and t.id not in detour.path_ids
+            and t.id not in exempt
         ),
         *(
             (Point(v.position), v.diameter / 2)
