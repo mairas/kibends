@@ -31,8 +31,9 @@ reaches it there; else it could slide
 off a track that touches it and be left joining one layer. Only a track
 that gets no stub, a selected group's, can touch it so: a selected track
 that reaches its ring gets a stub to its centre, and one that reaches only
-the copper of an end it owns does so on that end's layer. A via held so
-names that track and layer in its debug line, apart from the copper that
+the copper of an end it owns does so on that end's layer, since an end on
+its centre joins no track and stays there (`chain.split_chains`). A via
+held so names that track and layer in its debug line, apart from the copper that
 is not joined to it.
 Vias of one net set close together, which touch each other and the tracks
 ending at their neighbours, move so, each on its own; a track ending at
