@@ -440,7 +440,7 @@ class TestJudge:
             [],
             [(HOP, Reason.OVERLAPPING), (("h.v2", "v3"), Reason.OVERLAPPING)],
         )
-        assert moved(judge(fake, {"h.v1", "h.v2", "h.p0"})) == [HOP]
+        assert outcome(judge(fake, {"h.v1", "h.v2", "h.p0"})) == ([HOP], [])
 
     def test_two_paths_from_one_via_are_both_left_overlapping(self) -> None:
         judged = judge(two_paths())
@@ -641,15 +641,14 @@ class TestJudge:
         assert {reason for _, reason in judged.left} == {Reason.OVERLAPPING}
         assert len(judged.left) == 3
 
-    def test_a_selected_hop_moves_beside_an_unselected_one_it_shares_a_via_with(
+    def test_a_selected_hop_moves_and_takes_the_via_of_one_beside_it(
         self,
     ) -> None:
+        """v1 to v2 is partly selected, but moving v0 to v1 deletes v1, so
+        it is gone after the run and not left."""
         judged = judge(two_hops(), {"v0", "v1", "p0"})
 
-        assert moved(judged) == [("v0", "v1")]
-        assert [(pair(d), reason) for d, reason in judged.left] == [
-            (("v1", "v2"), Reason.PARTLY_SELECTED)
-        ]
+        assert outcome(judged) == ([("v0", "v1")], [])
 
     def test_two_selected_hops_in_a_row_are_left_overlapping(self) -> None:
         judged = judge(two_hops(), {"v0", "v1", "v2", "p0", "p1"})

@@ -20,14 +20,15 @@ an end on a third layer, or an end on B other than its path's, is left
 before the read ("branch", `_unbranched`): removing the via would cut
 that end off. The one exception is an end on B that is the path of
 another unbranched hop counted, which shares the via and so overlaps it.
-A branched hop a via of which a moved detour deletes is not left (`judge`).
 Detours that share a via, or where one's path is another's A track, as
 two hops in a row give, are all left ("overlapping"): moving them would
 delete a via twice or leave a path end on the wrong layer. So two paths on
 B from one via are never removed. A selection run counts only the
 detours it selects whole, so a selected detour moves beside an unselected
-one it shares a via with, which is left as partly selected, and a hop
-whose end on B is the path of one it does not select whole is branched.
+one it shares a via with, and a hop whose end on B is the path of one it
+does not select whole is branched. A hop that would be left for any
+reason, but a via of which a moved detour deletes, is gone after the run,
+and `judge` does not list it.
 
 `judge` works on the board as read for the found detours' layers and vias
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`); the branched hops
@@ -379,7 +380,7 @@ def judge(
     for d in (*found.detours, *found.overlapping):
         for v in d.vias:
             sharing[v.id] |= d.path_ids
-    left: list[Left] = []
+    left = [*found.left_branched]
     left += [
         Left(d, Reason.OVERLAPPING)
         for d in found.overlapping
@@ -400,15 +401,10 @@ def judge(
     conflicting = layers.conflicting(clear)
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
     moved = tuple(d for d in clear if d not in conflicting)
-    # A branched hop a via of which a moved detour deletes is gone after
-    # the run, not left.
+    # A hop a via of which a moved detour deletes is gone after the run.
     deleted = {v.id for d in moved for v in d.vias}
-    left += [
-        k
-        for k in found.left_branched
-        if not any(v.id in deleted for v in k.detour.vias)
-    ]
-    return Judged(moved, tuple(sorted(left, key=lambda k: k.detour.order)))
+    kept = [k for k in left if not any(v.id in deleted for v in k.detour.vias)]
+    return Judged(moved, tuple(sorted(kept, key=lambda k: k.detour.order)))
 
 
 def _is_detour(

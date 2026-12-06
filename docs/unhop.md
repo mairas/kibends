@@ -43,8 +43,6 @@ A hop whose via also holds, on its centre, a track on the path's own
 layer, or a track on a third layer, is a detour in every other respect,
 but unhop leaves it with reason "branch": the via is that track's only
 link to the rest of the route, so removing it would cut the track off.
-Where a detour beside it moves and deletes one of its vias, it is gone
-after the run and is not counted.
 
 ## Selection
 
@@ -65,7 +63,8 @@ project file.
 
 A detour it leaves is not listed. The outcome line counts them when none
 was removed, and `-v` logs each with its net, its vias' positions and one
-of these reasons:
+of these reasons. A detour one of whose vias another detour's removal
+deletes is gone after the run, and is neither counted nor logged.
 
 | Reason | Why |
 |---|---|
@@ -78,7 +77,7 @@ of these reasons:
 | arc | The path holds an arc track. |
 | overlapping | The detour shares a via with another, or its path is another's track on the shared layer (below). |
 | partly selected | Only some of its vias and path tracks are selected. |
-| branch | A via also holds a track of the net, on its centre, on the path's layer or on a third layer, which would lose its connection (above). It takes precedence over every other reason. Where that track is the path of another hop that does not branch itself, selecting both whole leaves both overlapping instead. Where a detour beside it moves and deletes one of its vias, it is not counted. |
+| branch | A via also holds a track of the net, on its centre, on the path's layer or on a third layer, which would lose its connection (above). It takes precedence over every other reason. Where that track is the path of another hop that does not branch itself, selecting both whole leaves both overlapping instead. |
 
 ## Two hops in a row
 
@@ -87,7 +86,8 @@ overlapping detours that share their vias. unhop leaves all three, with
 reason "overlapping", and a second run finds them again. Select one of
 them whole, its two vias and its path, and run unhop on the selection: a
 selection run counts only the detours it selects whole, so the selected
-one moves and the others are left as partly selected.
+one moves and deletes its two vias. A detour that shared one of them is
+gone, and is not counted; a second run finds the route's remaining hops.
 
 Two paths on the path's layer that leave one via, each to a via of its
 own, are two overlapping detours, and unhop never removes that via:
