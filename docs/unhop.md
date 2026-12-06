@@ -95,6 +95,11 @@ moving one path alone would leave the other's end where the via was.
 Selecting one of them whole does not free it either; both are then left
 with reason "branch".
 
+The same holds where a detour's track on the shared layer runs on to a
+via that is a T or a star on the detour's layer: that track is the path
+of a second detour, and the two are left "overlapping". Select the first
+one whole to remove it.
+
 ## One pass
 
 unhop judges every detour against the board as it read it. A detour
