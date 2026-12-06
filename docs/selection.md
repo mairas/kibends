@@ -109,8 +109,12 @@ neck-down slides to the wide route's other end
 A track that ends on the middle of another, a T, branches there too: the
 other track is split at the point nearest the end, and the end moves onto
 it. If that is not clean, for example the track crosses the other instead
-of ending on it, runs along it, or other copper is on its end, the end
-keeps its place and the other track is held where they touch.
+of ending on it, runs along it, or other copper, such as a pad, is on its
+end, the end keeps its place and the other track is held where they touch.
+An end on the centre of a via keeps its place too, whether the via moves
+or not. A via that may move carries the end, and moves only when the rest
+of the selection joins the other track to it as well; otherwise it stays,
+since the end is the other track's only connection to it.
 
 Tracks of two widths that overlap, as at a neck-down whose narrow track
 ends inside the wide one's copper rather than on its end, stay separate
