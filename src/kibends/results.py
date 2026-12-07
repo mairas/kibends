@@ -123,8 +123,8 @@ class RunResult:
     abnormally, and how many. A burst moves every chain, section and via,
     so it is counted once."""
     before_final_spacing: bool = False
-    """Whether the run stopped, at its iteration cap or the caller's stop,
-    while the problem ran at a coarse level or had taken no
+    """Whether the caller's stop ended the run while the problem ran at a
+    coarse level or had taken no
     step: its result is that level's best state subdivided to the final
     spacing, or, where that costs more than its input, no coarse burst
     ended normally or it took no step, its input."""
