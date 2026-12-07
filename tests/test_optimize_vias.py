@@ -65,6 +65,7 @@ from kibends.obstacles import (
     ChainCentreline,
     Obstacle,
     Obstacles,
+    build_obstacles,
     own_net_stops,
     split_via_obstacles,
     via_via_inflation,
@@ -385,14 +386,18 @@ class TestInsideAZone:
         assert via.position[1] <= edge + scenarios.PARAMS.standoff
 
 
-def layer(name: str, via_keepouts: tuple[BaseGeometry, ...] = ()) -> LayerSnapshot:
+def layer(
+    name: str,
+    via_keepouts: tuple[BaseGeometry, ...] = (),
+    track_keepouts: tuple[BaseGeometry, ...] = (),
+) -> LayerSnapshot:
     return LayerSnapshot(
         layer=name,
         pads=(),
         tracks=(),
         vias=(),
         graphics=(),
-        track_keepouts=(),
+        track_keepouts=track_keepouts,
         via_keepouts=via_keepouts,
         edge_paths=(),
         clearances={},
@@ -442,6 +447,55 @@ class TestViaKeepout:
         assert violation.depth == pytest.approx(
             KEEPOUT_DEPTH + scenarios.VIA_DIAMETER / 2
         )
+
+
+def beside_track_keepout(keepout: BaseGeometry, on: str) -> ViasScenario:
+    """The detour route with a rule area keeping out tracks, not vias, on
+    layer `on` of F.Cu, In1.Cu and B.Cu; the F.Cu chain's static field
+    holds it where it is on F.Cu."""
+    via = scenarios.through_via("v", "N", scenarios.DETOUR_VIA)
+    layers = [
+        layer(name, track_keepouts=(keepout,) if name == on else ())
+        for name in ("F.Cu", "In1.Cu", "B.Cu")
+    ]
+    top = build_obstacles(layers[0], "N", scenarios.PAIR_WIDTH)
+    return ViasScenario(
+        "track-keepout",
+        scenarios.route("N", scenarios.DETOUR_VIA, top=top),
+        (scenarios.joining(via, 0, build_via_obstacles(layers, via)),),
+    )
+
+
+class TestTrackKeepout:
+    def test_a_via_starting_inside_one_moves_within_it(self) -> None:
+        # On an inner layer, where no track of the via's is.
+        result = run(beside_track_keepout(box(3, -1, 7, 5), "In1.Cu"))
+
+        (via,) = result.vias
+        assert via.position[1] == pytest.approx(0.0, abs=ON_THE_ROUTE)
+
+    def test_the_end_a_via_carries_keeps_out_of_it(self) -> None:
+        keepout = box(3, -1, 7, 1.5)
+
+        result = run(beside_track_keepout(keepout, "F.Cu"))
+
+        # The F.Cu chain's field keeps its copper out, the end on the via's
+        # centre included, while the via's ring may reach into it.
+        (via,) = result.vias
+        top = LineString(result.chains[0].polyline)
+        assert top.distance(keepout) >= scenarios.PAIR_WIDTH / 2 - INSIDE_TOLERANCE
+        assert Point(via.position).distance(keepout) < scenarios.VIA_DIAMETER / 2
+
+    def test_a_carried_end_starting_inside_one_is_refused_and_not_the_via(
+        self,
+    ) -> None:
+        top = scenarios.DETOUR_VIA[1] + KEEPOUT_DEPTH
+
+        (violation,) = refused(
+            lambda: run(beside_track_keepout(box(3, -1, 7, top), "F.Cu"))
+        )
+
+        assert (violation.subject, violation.obstacle) == ("N top", "track keepout")
 
 
 def test_a_move_cutting_an_edge_across_a_corner_is_not_taken() -> None:

@@ -659,6 +659,19 @@ class TestViaKeepouts:
 
         assert distance[0] == pytest.approx(1 - RADIUS)
 
+    def test_one_keeping_out_tracks_only_is_no_obstacle(self) -> None:
+        tracks_only = kipy_zone(
+            kipy_rect(2, -1, 4, 1),
+            [BL.BL_F_Cu],
+            keepout_tracks=True,
+            keepout_vias=False,
+        )
+        fake = FakeBoard(zones=[tracks_only], vias=[moving_via()])
+
+        distance, _ = field_of(fake).signed_distance(points((2.5, 0)))
+
+        assert np.isinf(distance[0])
+
 
 class TestViaDrill:
     def test_another_net_hole_keeps_the_hole_clearance_from_the_ring(self) -> None:
