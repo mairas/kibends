@@ -292,6 +292,7 @@ class TestReadPanel:
         fields = PanelFields(
             ground_nets="GND, PGND  AGND",
             time_limit="2.5",
+            max_iterations="350",
             weight_by_width=False,
             repulsion="0",
             falloff_range="0.7",
@@ -307,6 +308,7 @@ class TestReadPanel:
         assert values == SmoothValues(
             ground_nets=("GND", "PGND", "AGND"),
             time_limit=2.5,
+            max_iterations=350,
             weight_by_width=False,
             repulsion=0.0,
             falloff_range=0.7,
@@ -323,6 +325,27 @@ class TestReadPanel:
 
         assert values.ground_nets == ()
         assert values.time_limit is None
+
+    def test_max_iterations_reads_as_a_whole_number(self) -> None:
+        assert read(max_iterations=" 350 ").max_iterations == 350
+
+    def test_the_default_max_iterations_is_the_command_lines(self) -> None:
+        assert read().max_iterations == 200
+
+    @pytest.mark.parametrize(
+        ("text", "problem"),
+        [
+            (" ", "needs a value"),
+            ("0", "must be positive"),
+            ("-3", "must be positive"),
+            ("2.5", "must be a whole number"),
+            ("many", "must be a whole number"),
+        ],
+    )
+    def test_a_bad_max_iterations_is_refused(self, text: str, problem: str) -> None:
+        assert invalid(max_iterations=text) == {
+            Field.MAX_ITERATIONS: f"Max iterations: {problem}"
+        }
 
     def test_a_zero_time_limit_is_refused(self) -> None:
         assert invalid(time_limit="0") == {
@@ -369,9 +392,12 @@ class TestReadPanel:
         assert invalid(**{name: " "}) == {field: f"{field.value}: needs a value"}
 
     def test_every_invalid_field_has_its_message(self) -> None:
-        assert set(invalid(repulsion="-1", time_limit="0", spacing="")) == {
+        assert set(
+            invalid(repulsion="-1", time_limit="0", max_iterations="0", spacing="")
+        ) == {
             Field.REPULSION,
             Field.TIME_LIMIT,
+            Field.MAX_ITERATIONS,
             Field.SPACING,
         }
 

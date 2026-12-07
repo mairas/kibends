@@ -826,6 +826,7 @@ class Controller:
                 PanelFields(),
                 ground_nets=f.ground_nets,
                 time_limit=f.time_limit,
+                max_iterations=f.max_iterations,
                 weight_by_width=f.weight_by_width,
                 add_free_vias=f.add_free_vias,
                 allow_via_in_pad=f.allow_via_in_pad,

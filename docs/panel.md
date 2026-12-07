@@ -73,6 +73,7 @@ a warning sign beside its arrow.
 |---|---|---|
 | Ground nets | detected | The nets whose vias and through-hole pads are returns for the others ([Return vias](return-vias.md)). |
 | Time limit | none | Seconds each spacing level may optimize. At the last level, the run stops and commits the best result so far. |
+| Max iterations | 200 | Iterations each spacing level may take. A coarse level that reaches it hands over to the next, whose count starts again; at the last level, the run stops and commits the best result so far. Raise it for large selections that stop at the cap. |
 | Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
 | Add free vias | on | Also move the unselected stitching vias within Attraction's range of a selected via or a selected track's copper ([Stitching vias](selection.md#stitching-vias)). Ignored, and disabled, while Attraction is 0, and in a whole-board run. |
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
@@ -93,8 +94,8 @@ Under Advanced:
 | Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. One value runs at it alone, which rarely helps. |
 
 Restore defaults resets the fields under Advanced, and leaves Ground
-nets, Time limit, Weight by width, Add free vias and Allow via in pad as
-they are.
+nets, Time limit, Max iterations, Weight by width, Add free vias and Allow
+via in pad as they are.
 
 With the defaults, a 90° corner around a pad gets a bend radius of about
 1.3 mm. More Repulsion or a longer range widens bends and spreads tracks

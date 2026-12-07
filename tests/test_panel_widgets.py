@@ -293,6 +293,7 @@ class TestLayout:
         assert [i.accessibleName() for i in inputs] == [
             "Ground nets",
             "Time limit",
+            "Max iterations",
             "Repulsion",
             "Repulsion range",
             "Attraction",
@@ -317,6 +318,7 @@ class TestLayout:
             w.nets,
             w.use_detected,
             w.edits[Field.TIME_LIMIT],
+            w.edits[Field.MAX_ITERATIONS],
             w.weight_by_width,
             w.free_vias,
             w.via_in_pad,
@@ -375,6 +377,30 @@ class TestLayout:
         )
         assert not w.use_detected.isVisible()
         assert w.edits[Field.TIME_LIMIT].placeholderText() == "none"
+
+    def test_max_iterations_shows_its_default_with_no_placeholder(
+        self, window: Make
+    ) -> None:
+        w = window(Scripted())
+        edit = w.edits[Field.MAX_ITERATIONS]
+
+        assert edit.text() == "200" and edit.placeholderText() == ""
+        assert edit.isVisible() and "per spacing level" in texts(w)
+
+    def test_mnemonics_do_not_collide(self, window: Make) -> None:
+        w = window(Scripted())
+        labelled: list[QLabel | QAbstractButton] = [
+            *w.findChildren(QLabel),
+            *w.findChildren(QAbstractButton),
+        ]
+        keys = [
+            t[t.index("&") + 1].lower()
+            for t in (x.text() for x in labelled)
+            if "&" in t
+        ]
+
+        assert "i" in keys
+        assert len(keys) == len(set(keys))
 
 
 class TestEditing:
@@ -449,6 +475,7 @@ class TestEditing:
         w = window(Scripted())
         typed = {
             Field.TIME_LIMIT: "5",
+            Field.MAX_ITERATIONS: "350",
             Field.REPULSION: "0.7",
             Field.RANGE: "0.4",
             Field.ATTRACTION: "0.2",
@@ -462,6 +489,7 @@ class TestEditing:
 
         assert w.controller.fields == PanelFields(
             time_limit="5",
+            max_iterations="350",
             repulsion="0.7",
             falloff_range="0.4",
             attraction="0.2",
@@ -535,6 +563,45 @@ class TestEditing:
         assert w.smooth_button.toolTip() == "Repulsion: must not be negative"
         assert w.progress.text() == "Ready — fix the marked field to smooth"
 
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("", "Max iterations: needs a value"),
+            ("0", "Max iterations: must be positive"),
+            ("-3", "Max iterations: must be positive"),
+            ("2.5", "Max iterations: must be a whole number"),
+            ("many", "Max iterations: must be a whole number"),
+        ],
+    )
+    def test_a_bad_max_iterations_is_marked_once_left(
+        self, window: Make, text: str, message: str
+    ) -> None:
+        w = window(Scripted())
+        edit = w.edits[Field.MAX_ITERATIONS]
+        edit.setFocus()
+        edit.selectAll()
+        QTest.keyClick(edit, Qt.Key.Key_Delete)
+
+        QTest.keyClicks(edit, text)
+        assert message not in texts(w)
+        w.edits[Field.TIME_LIMIT].setFocus()
+
+        assert message in texts(w)
+        assert edit.accessibleDescription() == message
+        assert not w.smooth_button.isEnabled()
+
+    def test_typed_max_iterations_reach_the_run(self, window: Make) -> None:
+        run = Scripted()
+        w = window(run)
+        edit = w.edits[Field.MAX_ITERATIONS]
+        edit.selectAll()
+        QTest.keyClicks(edit, "350")
+
+        w.smooth_button.click()
+        settle()
+
+        assert run.options[0].settings.max_iterations == 350
+
     def test_a_folded_card_counts_the_fields_to_fix(self, window: Make) -> None:
         w = window(Scripted())
         w.smooth_card.fold.click()
@@ -546,6 +613,8 @@ class TestEditing:
         assert w.smooth_card.fold.iconSize().width() > plain
         w.controller.edit(PanelFields(time_limit="-3", spacing="0.4 0.5"))
         assert w.smooth_card.fold.text() == "Smooth — 2 fields need a fix"
+        w.controller.edit(PanelFields(max_iterations="0"))
+        assert w.smooth_card.fold.text() == "Smooth — 1 field needs a fix"
         w.smooth_card.fold.click()
         assert w.smooth_card.fold.text() == "Smooth"
 
@@ -566,6 +635,8 @@ class TestEditing:
         w.disclosure.click()
         w.edits[Field.REPULSION].setText("0.9")
         QTest.keyClicks(w.edits[Field.TIME_LIMIT], "5")
+        w.edits[Field.MAX_ITERATIONS].selectAll()
+        QTest.keyClicks(w.edits[Field.MAX_ITERATIONS], "350")
         w.weight_by_width.click()
         w.edits[Field.REPULSION].textEdited.emit("0.9")
 
@@ -573,6 +644,7 @@ class TestEditing:
 
         assert w.edits[Field.REPULSION].text() == "0.5"
         assert w.edits[Field.TIME_LIMIT].text() == "5"
+        assert w.edits[Field.MAX_ITERATIONS].text() == "350"
         assert not w.weight_by_width.isChecked()
 
     def test_fields_are_read_only_while_running(self, window: Make) -> None:
