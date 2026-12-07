@@ -71,6 +71,8 @@ from kibends.via_moves import MovingVias
 from kibends.vias import ViaInput
 
 SETTINGS = DEFAULT_SETTINGS
+START_ONLY = replace(SETTINGS, coarse_spacings=(), max_iterations=1)
+"""Settings for a test of whether a run starts, which need not optimize."""
 PAD_AT = (10.0, 0.0)
 """Where the chain ends, pinned on a pad."""
 BESIDE_GAP = 0.15
@@ -513,7 +515,7 @@ def inside_the_arc(radius: float, depth: float) -> Callable[[], RunResult]:
     return lambda: optimize_chains(
         [chain],
         scenarios.PARAMS,
-        SETTINGS,
+        START_ONLY,
         vias=[via],
         arc_chords=arc_chords([arc]),
         pair_gaps={},
@@ -1495,8 +1497,6 @@ def u_section(depth: float) -> PairInput:
     )
 
 
-START_ONLY = replace(SETTINGS, coarse_spacings=(), max_iterations=1)
-"""Settings for a test of whether a run starts, which need not optimize."""
 BESIDE_START = 0.3
 """mm between a chain's pinned start and another chain's pinned end: inside
 their clearance."""
@@ -1759,7 +1759,11 @@ def beside_an_outer_arc(nearer: float) -> Callable[[], RunResult]:
     assert (len(points) - 1, len(snap.tracks[0].centreline.coords) - 1) == (18, 19)
     chain = selected("arc", "SIG", build_obstacles(snap, "SIG", PAIR_WIDTH), *points)
     return lambda: optimize_chains(
-        [chain], scenarios.PARAMS, SETTINGS, arc_chords=arc_chords([arc]), pair_gaps={}
+        [chain],
+        scenarios.PARAMS,
+        START_ONLY,
+        arc_chords=arc_chords([arc]),
+        pair_gaps={},
     )
 
 
@@ -1803,7 +1807,7 @@ def test_two_selected_concentric_arcs_at_clearance_start() -> None:
     assert inner != outer
 
     optimize_chains(
-        chains, scenarios.PARAMS, SETTINGS, arc_chords=arc_chords(arcs), pair_gaps={}
+        chains, scenarios.PARAMS, START_ONLY, arc_chords=arc_chords(arcs), pair_gaps={}
     )
 
 
