@@ -76,7 +76,8 @@
 //! tolerance, so one still gaining energy while its length grows may stop
 //! sooner beside them. The run converges when the problem has settled, not
 //! on abnormal bursts, and otherwise stops at the iteration
-//! cap or at the time limit, which ends the running burst before its next
+//! cap, counted at each level (`advance`),
+//! or at the time limit, which ends the running burst before its next
 //! line-search trial, at its last accepted point (`burst`), or a step
 //! before its burst (`state::State::step`); a cut burst's
 //! state goes through the checks and the
@@ -84,11 +85,12 @@
 //! problem owes a burst at its level (`Notice::Owing`,
 //! `state::State::owes_burst`), so that the caller's time limit lets
 //! those bursts reach an iteration: each burst tells its stop whether it
-//! has accepted one (`burst::Stop`). At the time limit the caller may hand
-//! the problem, if still before the final level, over to its next level, as
-//! if it had settled there (`state::State::hand_over`), and advance again,
-//! so that a time limit counts once for each level and every level the
-//! problem is handed to runs a burst. The problem keeps its best state
+//! has accepted one (`burst::Stop`). At the time limit or the cap the
+//! caller may hand the problem, if still before the final level, over to
+//! its next level, as if it had settled there (`state::State::hand_over`),
+//! and advance again, so that a time limit and the cap count once for each
+//! level and every level the problem is handed to runs a burst, given a
+//! cap of at least one. The problem keeps its best state
 //! either way. A run where the problem settled without moving anything had
 //! nothing to do.
 
@@ -330,11 +332,17 @@ pub enum Outcome {
     TimeLimit,
 }
 
-/// Outer iterations of `problem` from `iteration` until `cap`, each giving
-/// it one burst unless it has settled, until it has settled or `expired`
-/// answers true, asked after each step and within it (`State::step`).
-/// `gave_up` says the problem was given up on before. After each outer
-/// iteration it reports its progress.
+/// Outer iterations of `problem`, counted on from the run's `iteration`,
+/// each giving it one burst unless it has settled, until it has settled,
+/// `expired` answers true, asked after each step and within it
+/// (`State::step`), or it has run `cap` at the level it runs at. The count
+/// at a level starts at the call, which comes at a level's first entry, a
+/// hand-over or a hold, and again when a step settles its level and enters
+/// the next, so that a level settling in the iteration that reaches `cap`
+/// leaves the next a full count. A first step's entry at the coarsest
+/// level comes before its burst, which counts there. `gave_up` says the
+/// problem was given up on before. After each outer iteration it reports
+/// its progress.
 pub fn advance<E: From<NotFinite>>(
     problem: &mut State,
     iteration: &mut u64,
@@ -346,12 +354,21 @@ pub fn advance<E: From<NotFinite>>(
 ) -> Result<Outcome, E> {
     let mut owing = problem.owes_burst();
     report(Notice::Owing { owing })?;
-    while *iteration < cap {
+    let mut at_level = 0;
+    while at_level < cap {
         *iteration += 1;
+        at_level += 1;
         let mut out_of_time = false;
         let mut change = 0.0;
         if !problem.settled {
+            // Only a level settled and left raises the level from the one
+            // the step bursts at, 0 for an unstarted problem, which stands
+            // at the final level until its step enters level 0.
+            let level = problem.bursting_level();
             let stepped = problem.step(expired.as_deref_mut(), bursts, report)?;
+            if problem.level > level {
+                at_level = 0;
+            }
             if let Some(stepped) = stepped {
                 change = python_max(change, stepped);
             }

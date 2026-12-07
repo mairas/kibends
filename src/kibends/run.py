@@ -373,8 +373,9 @@ class OptimizerReport:
     """Outer iterations, each giving the problem one burst unless it has
     settled, holds included."""
     before_final_spacing: bool
-    """Whether the run stopped at its iteration cap or the caller's stop
-    while the problem ran at a coarse spacing."""
+    """Whether the caller's stop ended the run while the problem ran at a
+    coarse spacing; the iteration cap and the time limit end a run only at
+    the final spacing."""
     elapsed: float
     """Wall time of the optimize stage, holds included, s."""
     abnormal: tuple[tuple[str, int], ...]

@@ -255,7 +255,14 @@ def optimize_chains(
     its best state, and its tracks' length stalled over `stall_window`
     bursts (`stalled`); at a coarse level it hands over instead; the run
     converges when it has, and gives up (`Termination.GAVE_UP`) if it
-    settled on abnormal bursts. With a time limit in `settings`, the limit
+    settled on abnormal bursts. The iteration cap counts the outer
+    iterations at each level, from when the problem enters it: a coarse
+    level that reaches it goes on at its next level as one the time limit
+    ends does, the limit counted again from then (`_hand_over`), and at the
+    final level it ends the run, `Termination.ITERATION_CAP`. A level that
+    settles in the iteration that reaches the cap hands over as any that
+    settles, and its next level counts from zero. With a time limit in
+    `settings`, the limit
     runs out once `clock` reads it or more past the end of setup, when
     optimizing starts, and the problem owes no burst at its level
     (`_core.OwingNotice`): it owes one when it has not settled and has run
@@ -272,9 +279,9 @@ def optimize_chains(
     above level 0 runs a burst, and the limit counts at most once for each
     level, besides the overrun of the burst running when it runs out, about
     an L-BFGS iteration for an owed one, and the holds. Should it run out in
-    the outer iteration that reaches the iteration cap with the problem
-    before the final level, the cap ends the run; after a hold the limit is
-    still out, so the run goes on as when it runs out, with no burst first.
+    the outer iteration that reaches the iteration cap, the level is handed
+    over once, as the limit hands it over; after a hold the limit is still
+    out, so the run goes on as when it runs out, with no burst first.
     `stop`, asked whenever the time limit is, ends the running burst the
     same way and the run at once, `Termination.STOPPED`, if it answered true
     before the limit ran out. `skip`, asked whenever the time limit is and
@@ -287,7 +294,8 @@ def optimize_chains(
     next level, the limit counted again from then. A request at the final
     level, or one that the problem entering a level by itself or the limit
     overtakes, is dropped, so that a request ends at most the level it was
-    taken at. A run that `stop` or the iteration cap ends
+    taken at; one in the iteration that reaches the cap hands the level over
+    once. A run that `stop` ends
     while the problem runs at a coarse level ends it at the final spacing
     (`ProblemState.finish`), at its inputs if it has taken no step; either
     way it says so (`RunResult.before_final_spacing`).
@@ -298,7 +306,8 @@ def optimize_chains(
     state (`_Problem.go_on_from`), with the members and vias that would
     come too close to the section, or to what was put back, put back where
     they started; the others keep their progress. The iteration cap
-    counts again from the hold. A run that would end at the time limit or
+    counts again from the hold, at the level the problem runs at. A run
+    that would end at the time limit or
     on `stop`, even in the iteration it converged, runs no further burst
     and ends on whichever ended it: it asks `to_hold` again after each hold, since
     what a hold put back may be bent too tightly, until it names no
@@ -307,8 +316,8 @@ def optimize_chains(
     It logs at INFO when setup begins, once the problem is built, the
     setup time and the starting length and energy, as the problem enters a
     level of a schedule with coarse levels its spacing (`_stage`), each
-    time the time limit or `skip` ends a coarse level its spacing and
-    which ended it (`_hand_over`),
+    time the time limit, `skip` or the iteration cap ends a coarse level
+    its spacing and which ended it (`_hand_over`),
     and at each hold what it put back. Each
     outer iteration
     logs its progress at DEBUG, and at INFO once `PROGRESS_INTERVAL` has
@@ -432,10 +441,11 @@ def optimize_chains(
             ScaledObjective(objective, scale, revert), start, revert, settings, expired
         )
 
-    def advance(iteration: int, cap: int) -> tuple[Termination, int]:
-        """`_core.advance` from `iteration` until `cap`, the time limit
-        counted again whenever it or `skip` ends a coarse level
-        (`_hand_over`), unless at `cap`, which then ends the run."""
+    def advance(iteration: int) -> tuple[Termination, int]:
+        """`_core.advance` from the run's `iteration`, the iteration cap
+        counted at each level, handing each coarse level the cap, the time
+        limit or `skip` ends over to the next (`_hand_over`) and counting
+        the time limit again from there."""
         nonlocal deadline, first_end, skipping, skipped
         while True:
             if not problem.moving:
@@ -446,7 +456,7 @@ def optimize_chains(
             outcome, iteration = _core.advance(
                 problem.state,
                 iteration,
-                cap,
+                settings.max_iterations,
                 gave_up is not None,
                 expired,
                 burst,
@@ -454,31 +464,31 @@ def optimize_chains(
             )
             termination = Termination(outcome)
             timed_out = first_end is Termination.TIME_LIMIT and limit is not None
-            if (
-                termination is not Termination.TIME_LIMIT
-                or not (timed_out or (skipped and first_end is None))
-                or not problem.state.before_final
+            if termination is Termination.ITERATION_CAP:
+                reason = CAP_REACHED
+            elif termination is Termination.TIME_LIMIT and timed_out:
+                reason = LIMIT_REACHED
+            elif (
+                termination is Termination.TIME_LIMIT and skipped and first_end is None
             ):
+                reason = SKIP_ASKED
+            else:
+                return termination, iteration
+            if not problem.state.before_final:
                 return termination, iteration
             skipping = None
-            if iteration >= cap:
-                # The cap ends the run, so that a hold after it goes on as
-                # after any cap.
-                first_end = None
-                return Termination.ITERATION_CAP, iteration
-            _hand_over(problem, LIMIT_REACHED if timed_out else SKIP_ASKED)
+            _hand_over(problem, reason)
             if limit is not None:
                 deadline = clock() + limit
             first_end = None
 
     iteration = 0
-    cap = settings.max_iterations
     termination = Termination.ITERATION_CAP
     while True:
         # Past the time limit, what a hold puts back is judged again, with
         # no burst, until it leaves no section to hold.
         if termination is not Termination.TIME_LIMIT:
-            termination, iteration = advance(iteration, cap)
+            termination, iteration = advance(iteration)
             if termination is Termination.NOTHING_TO_DO:
                 return result(Termination.NOTHING_TO_DO, iteration, best=False)
         named: Sequence[int] = () if to_hold is None else to_hold(sections(best=True))
@@ -503,7 +513,6 @@ def optimize_chains(
         )
         problem = rebuilt
         report.problem = problem
-        cap = iteration + settings.max_iterations
         # A stop or the time limit in the iteration that converged still
         # ends the run, as the hold has undone the convergence.
         if first_end is not None:
@@ -664,8 +673,9 @@ def _stage(problem: _Problem, level: int) -> str:
 
 LIMIT_REACHED = "Time limit reached"
 SKIP_ASKED = "Next level asked for"
-"""What ended a coarse level early, as `_hand_over` logs it: the time limit
-or the caller's `skip`."""
+CAP_REACHED = "Iteration cap reached"
+"""What ended a coarse level early, as `_hand_over` logs it: the time limit,
+the caller's `skip` or the iteration cap."""
 
 
 def _hand_over(problem: _Problem, reason: str) -> None:

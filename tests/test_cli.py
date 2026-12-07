@@ -818,11 +818,11 @@ class TestSmooth:
 
         monkeypatch.setattr(pipeline, "optimize_chains", capped)
 
-        run()
+        run("--max-iterations=350")
 
-        assert any(
-            line.startswith("WARNING") and "without converging" in line for line in log
-        )
+        (warning,) = [line for line in log if line.startswith("WARNING The optimizer")]
+        assert "cap of 350 outer iterations per spacing level" in warning
+        assert "final spacing without converging" in warning
         assert "push_commit" in board.calls
 
     @pytest.mark.usefixtures("coarse_optimizer")
@@ -5671,8 +5671,8 @@ def plane_board() -> CommitBoard:
 
 
 PLANE_BURSTS = 25
-"""Outer iterations for `plane_board`, a cap that keeps its run short: once
-the via reaches its region's top it only creeps along it
+"""Outer iterations at each level for `plane_board`, a cap that keeps its
+run short: once the via reaches its region's top it only creeps along it
 (https://github.com/mairas/kibends/issues/21)."""
 
 
@@ -5744,7 +5744,7 @@ def test_outcome_counts_a_pair_s_rejected_moves_and_warns_of_nothing() -> None:
         "Optimizer: converged after 7 iterations in 0.0 s, 4 rejected edge moves"
     )
     # Abnormal bursts are logged at debug only.
-    assert cli.report_warnings(report) == []
+    assert cli.report_warnings(report, 200) == []
 
 
 @pytest.mark.parametrize(
@@ -5773,7 +5773,27 @@ def test_a_stop_says_only_when_it_came_before_the_final_spacing(
         UserFrame((0.0, 0.0)),
     )
 
-    assert cli.report_warnings(report) == warnings
+    assert cli.report_warnings(report, 200) == warnings
+
+
+def test_the_cap_warning_names_the_cap_per_level_not_the_runs_total() -> None:
+    report = pipeline.OptimizerReport(
+        (),
+        (),
+        (),
+        Termination.ITERATION_CAP,
+        437,
+        False,
+        0.5,
+        (),
+        UserFrame((0.0, 0.0)),
+    )
+
+    assert cli.report_warnings(report, 200) == [
+        "The optimizer stopped at the final spacing without converging, at its "
+        "cap of 200 outer iterations per spacing level; using the best result "
+        "found"
+    ]
 
 
 def test_says_what_it_optimizes(connect: Connector, log: list[str]) -> None:
@@ -7169,8 +7189,8 @@ https://github.com/mairas/kibends/issues/50. The fold needs the settings it
 was found at, `FOLDING`, not the defaults."""
 
 FOLDING = OptimizerSettings(burst_maxiter=100, lbfgs_ftol=1e-15, max_iterations=1)
-"""The defaults when the fold was found, for one outer iteration, as the fold
-came in the first burst."""
+"""The defaults when the fold was found, for one outer iteration at each
+level, as the fold came in the first burst."""
 
 
 @pytest.mark.parametrize(("net", "x"), FOLDED)

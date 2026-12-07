@@ -1075,6 +1075,12 @@ impl State {
         self.unstarted || self.coarse()
     }
 
+    /// The level its next step bursts at: 0 if it has taken no step, whose
+    /// `level` is the final one until that step enters level 0.
+    pub fn bursting_level(&self) -> usize {
+        if self.unstarted { 0 } else { self.level }
+    }
+
     /// Whether it owes a burst at its level, which a time limit waits for:
     /// it has not settled and has run none at a level a handover took it to.
     /// Level 0 is never one: the coarsest is entered at a first step, which
@@ -2581,6 +2587,166 @@ mod tests {
 
         assert!(!single.unstarted);
         assert_eq!(stages(&mut single, &mut toward(0.5)).0, Vec::<usize>::new());
+    }
+
+    /// How an `advance` of `p` capped at `cap` from the run's `iteration`
+    /// ends and the levels its bursts ran at.
+    fn capped(p: &mut State, iteration: &mut u64, cap: u64) -> (Outcome, Vec<usize>) {
+        let mut ran = Vec::new();
+        let outcome = advance(
+            p,
+            iteration,
+            cap,
+            false,
+            None,
+            &mut toward(0.5),
+            &mut |notice| {
+                if let Notice::Burst(b) = notice {
+                    ran.push(b.level);
+                }
+                Ok(())
+            },
+        )
+        .expect("finite");
+        (outcome, ran)
+    }
+
+    /// The bursts an uncapped run of the problem `capped` tests use runs at
+    /// each level.
+    fn per_level() -> Vec<usize> {
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+        let (_, ran) = stages(&mut p, &mut toward(0.5));
+        (0..=LEVELS.len())
+            .map(|level| ran.iter().filter(|&&l| l == level).count())
+            .collect()
+    }
+
+    #[test]
+    fn the_cap_counts_from_the_first_entry_at_the_coarsest_level() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+        let cap = 3;
+        assert!(per_level()[0] > cap);
+
+        let mut iteration = 0;
+
+        let (outcome, ran) = capped(&mut p, &mut iteration, cap as u64);
+
+        assert_eq!(outcome, Outcome::IterationCap);
+        assert_eq!(ran, vec![0; cap]);
+        assert_eq!(iteration, cap as u64);
+        assert_eq!(p.level, 0);
+    }
+
+    #[test]
+    fn a_level_handed_over_at_the_cap_gets_a_cap_of_its_own() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+        let cap = 3;
+        assert!(per_level().iter().all(|&n| n > cap));
+        let mut ran = Vec::new();
+        let mut iteration = 0;
+
+        for level in 0..=LEVELS.len() {
+            if level > 0 {
+                assert_eq!(p.hand_over().expect("finite"), Some(level - 1));
+            }
+            let (outcome, at) = capped(&mut p, &mut iteration, cap as u64);
+            assert_eq!(outcome, Outcome::IterationCap);
+            ran.extend(at);
+        }
+
+        let expected: Vec<usize> = (0..=LEVELS.len()).flat_map(|l| vec![l; cap]).collect();
+        assert_eq!(ran, expected);
+        // The run's iterations, not the level's.
+        assert_eq!(iteration, expected.len() as u64);
+    }
+
+    #[test]
+    fn a_level_that_settles_in_the_iteration_that_reaches_the_cap_goes_on_uncapped() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+        let counts = per_level();
+        // The coarsest level settles at its cap, the others within it.
+        let cap = counts[0];
+        assert!(counts.iter().all(|&n| n <= cap));
+
+        let mut iteration = 0;
+
+        let (outcome, ran) = capped(&mut p, &mut iteration, cap as u64);
+
+        assert_eq!(outcome, Outcome::Converged);
+        assert_eq!(ran.len(), counts.iter().sum::<usize>());
+        assert_eq!(iteration, ran.len() as u64);
+        assert_eq!(p.level, LEVELS.len());
+    }
+
+    #[test]
+    fn a_level_that_settles_before_the_cap_leaves_the_next_a_full_count() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+        let counts = per_level();
+        // Above the coarsest level's bursts by less than the next level's,
+        // so that a cap counted over the run would end the next level.
+        let cap = counts[0] + 1;
+        assert!(counts[1] > 1 && counts.iter().all(|&n| n < cap));
+
+        let (outcome, ran) = capped(&mut p, &mut 0, cap as u64);
+
+        assert_eq!(outcome, Outcome::Converged);
+        assert_eq!(ran.len(), counts.iter().sum::<usize>());
+    }
+
+    #[test]
+    fn a_level_entered_by_a_first_step_that_settles_the_coarsest_gets_a_full_count() {
+        // Straight across the post fails the guard, so the lone chain is
+        // held and the coarsest level settles in the first step.
+        let mut p = coarse_problem(post(), BOW, &LEVELS);
+        assert!(p.unstarted);
+        let mut ran = Vec::new();
+
+        advance(
+            &mut p,
+            &mut 0,
+            1,
+            false,
+            None,
+            &mut toward(0.0),
+            &mut |notice| {
+                if let Notice::Burst(b) = notice {
+                    ran.push(b.level);
+                }
+                Ok(())
+            },
+        )
+        .expect("finite");
+
+        assert!(ran.starts_with(&[0, 1]), "{ran:?}");
+    }
+
+    #[test]
+    fn an_advance_again_at_a_level_it_capped_counts_the_cap_afresh() {
+        // As after a hold.
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+        let cap = 2;
+        let mut iteration = 0;
+
+        let (_, first) = capped(&mut p, &mut iteration, cap);
+        let (outcome, again) = capped(&mut p, &mut iteration, cap);
+
+        assert_eq!(outcome, Outcome::IterationCap);
+        assert_eq!((first, again), (vec![0, 0], vec![0, 0]));
+    }
+
+    #[test]
+    fn a_cap_of_zero_runs_no_burst() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
+
+        let mut iteration = 0;
+
+        let (outcome, ran) = capped(&mut p, &mut iteration, 0);
+
+        assert_eq!(
+            (outcome, ran, iteration),
+            (Outcome::IterationCap, vec![], 0)
+        );
+        assert!(p.before_final());
     }
 
     /// An `expired` that answers true from its `from`-th question on,

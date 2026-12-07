@@ -111,7 +111,7 @@ close the result gets to the optimum.
 | Option | Default | Effect, and when to touch it |
 |---|---|---|
 | `--chord-tolerance MM` | 0.01 | How far the committed straight tracks may depart from the smooth curve. Raise it for fewer, longer track segments. |
-| `--max-iterations N` | 200 | The most iterations a run takes before it commits its best result. Raise it if runs end at the iteration cap. |
+| `--max-iterations N` | 200 | The most iterations each spacing level takes. A coarse level that reaches it hands over to the next, whose count starts again; at the final spacing the run commits its best result. Raise it if runs end at the iteration cap. |
 | `--settled-change MM` | half `--chord-tolerance` | The tracks count as settled when an iteration moves none by this much. Rarely worth changing. |
 | `--stall-tolerance MM` | 0.001 | The tracks also count as settled when they shorten by less than this over `--stall-window` iterations, each track's length times its weight ([Track width](panel.md#track-width)). Raising it saves little time. |
 | `--stall-window N` | 3 | The iterations the stall check looks back over. |

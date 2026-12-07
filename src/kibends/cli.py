@@ -198,7 +198,7 @@ def smooth(options: SmoothOptions) -> None:
 
     def show(optimized: OptimizerReport) -> None:
         print(format_outcome(optimized))
-        for warning in report_warnings(optimized):
+        for warning in report_warnings(optimized, options.settings.max_iterations):
             logger.warning(warning)
         for description, n in optimized.abnormal:
             logger.debug(
@@ -242,21 +242,17 @@ def format_outcome(report: OptimizerReport) -> str:
     )
 
 
-def report_warnings(report: OptimizerReport) -> list[str]:
-    """An iteration cap, saying whether the run stopped before its final
-    spacing, or a time limit, which runs out only at the final spacing, one
-    line each; a stop, only when it came before the final spacing, since
-    the user asked for it."""
-    unfinished = (
-        "before reaching the final spacing"
-        if report.before_final_spacing
-        else "without converging"
-    )
+def report_warnings(report: OptimizerReport, max_iterations: int) -> list[str]:
+    """The iteration cap, `max_iterations` per spacing level, or the time
+    limit, both of which end a run only at the final spacing, one line
+    each; a stop, only when it came before the final spacing, since the
+    user asked for it."""
     warnings: list[str] = []
     if report.termination is Termination.ITERATION_CAP:
         warnings.append(
-            f"The optimizer stopped at its cap of {report.iterations} "
-            f"outer iterations {unfinished}; using the best result found"
+            "The optimizer stopped at the final spacing without converging, "
+            f"at its cap of {max_iterations} outer iterations per spacing "
+            "level; using the best result found"
         )
     if report.termination is Termination.TIME_LIMIT:
         warnings.append(
@@ -406,7 +402,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         metavar="MM",
         help="Distances between a chain's vertices that the run optimizes at, "
         "coarsest first, each handing over to the next as the tracks "
-        "settle or --time-limit runs out; the last, at most "
+        "settle, --time-limit runs out or --max-iterations is reached; the "
+        "last, at most "
         f"{MAX_SPACING:g}, is the final spacing, and one value runs at it alone "
         f"(default: {' '.join(f'{s:g}' for s in DEFAULT_SCHEDULE)})",
     )
@@ -444,8 +441,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=_positive_int,
         default=DEFAULT_SETTINGS.max_iterations,
         metavar="N",
-        help="Outer iterations, each one burst unless the tracks have "
-        "settled, after which the optimizer stops with the best result found "
+        help="Outer iterations each spacing level may take, each one burst "
+        "unless the tracks have settled; a coarse level that reaches it hands "
+        "over to the next, and at the final spacing the optimizer stops with "
+        "the best result found "
         f"(default: {DEFAULT_SETTINGS.max_iterations})",
     )
     smooth_parser.add_argument(

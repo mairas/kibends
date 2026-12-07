@@ -14,15 +14,15 @@ Stop, and closing during one waits for it to end without asking. A run
 that fails drops a pending close, so the window stays open on the failure.
 
 Next level asks a smooth to leave the coarse spacing level it optimizes at
-for the next, as the time limit does when it runs out at a coarse level
-(`optimize.optimize_chains`, its `skip`). It is on while Stop is and the
-smooth optimizes before its final level, by the level and level count of
-its latest progress; once pressed it stays off, its label saying the run
-is moving on, until the progress shows another level. A press is made at
-the level the latest progress shows (`_Press`) and ends that level only:
-one the optimizer reads at another, having left the level by itself, is
-dropped, so the button turning on again at the next level never leaves a
-press behind to end that one.
+for the next, as the time limit running out or Max iterations being
+reached does at a coarse level (`optimize.optimize_chains`, its `skip`).
+It is on while Stop is and the smooth optimizes before its final level, by
+the level and level count of its latest progress; once pressed it stays
+off, its label saying the run is moving on, until the progress shows
+another level. A press is made at the level the latest progress shows
+(`_Press`) and ends that level only: one the optimizer reads at another,
+having left the level by itself, is dropped, so the button turning on
+again at the next level never leaves a press behind to end that one.
 
 Smooth's progress line (`progress_line`) and its elapsed time follow the
 latest smooth until an unhop starts, are empty while the unhop runs and
@@ -826,6 +826,7 @@ class Controller:
                 PanelFields(),
                 ground_nets=f.ground_nets,
                 time_limit=f.time_limit,
+                max_iterations=f.max_iterations,
                 weight_by_width=f.weight_by_width,
                 add_free_vias=f.add_free_vias,
                 allow_via_in_pad=f.allow_via_in_pad,

@@ -5,9 +5,9 @@ another, and brings its own window forward at start (`instance`).
 `PanelWindow` lays out one column: the scope line (what an operation
 touches), one card per operation (`card`), then the report area, which
 shows the latest run of either operation. The Smooth card, open at
-launch, holds the settings (Ground nets, Time limit, Weight by width, Add
-free vias and Allow via in pad, then the rest behind an Advanced fold,
-folded at launch) and, outside its fold, its status line, the graph's
+launch, holds the settings (Ground nets, Time limit, Max iterations,
+Weight by width, Add free vias and Allow via in pad, then the rest behind
+an Advanced fold, folded at launch) and, outside its fold, its status line, the graph's
 header and graph (`curve`), which appear when the first smooth starts and
 then stay, then its progress line with the elapsed time and, under it,
 Next level and Stop, right-aligned on one row. The Unhop card, folded at
@@ -174,6 +174,7 @@ UNHOP_TEXT = (
 ATTRIBUTES = {
     Field.GROUND_NETS: "ground_nets",
     Field.TIME_LIMIT: "time_limit",
+    Field.MAX_ITERATIONS: "max_iterations",
     Field.REPULSION: "repulsion",
     Field.RANGE: "falloff_range",
     Field.ATTRACTION: "attraction",
@@ -183,6 +184,7 @@ ATTRIBUTES = {
 """The `PanelFields` attribute each field's edit holds."""
 DIGITS = {
     Field.TIME_LIMIT: 6,
+    Field.MAX_ITERATIONS: 6,
     Field.REPULSION: 5,
     Field.RANGE: 5,
     Field.ATTRACTION: 5,
@@ -197,8 +199,13 @@ TIPS = {
     "inner layers.",
     Field.TIME_LIMIT: "How long each spacing level may optimize. When it runs out "
     "at a coarse level, the run moves to the next level and the time starts "
-    "again; at the final level, optimizing stops and the best result so far is "
+    "again, as it does when a level settles or reaches Max iterations; at the "
+    "final level, optimizing stops and the best result so far is "
     "committed. Empty: no limit.",
+    Field.MAX_ITERATIONS: "How many iterations each spacing level may take. When "
+    "a coarse level reaches it, the run moves to the next level and the count "
+    "starts again; at the final level, optimizing stops and the best result so "
+    "far is committed. Raise it for large selections that stop at the cap.",
     Field.REPULSION: "Weight of keeping tracks and vias away from other nets' "
     "copper, relative to length. It rounds bends and centres tracks in free "
     "space. 0 turns it off: tracks pull tight against obstacles at exactly the "
@@ -219,7 +226,8 @@ TIPS = {
     "edges no longer than the spacing. It runs at each spacing in turn, coarsest "
     "first: with few points, long bowed tracks straighten quickly, and the finer "
     "levels add the detail around pads, vias and other copper. A level hands over "
-    "to the next when the tracks settle or the time limit runs out. The last "
+    "to the next when the tracks settle, the time limit runs out or it reaches "
+    "Max iterations. The last "
     "value, at most 0.1 mm, is the final spacing; one value runs at it alone. At "
     "most 8 values, each smaller than the one before.",
 }
@@ -713,12 +721,31 @@ class PanelWindow(QWidget):
         time = Row((Field.TIME_LIMIT,), None)
         settings.addWidget(time.message, 3, 1)
         self.rows.append(time)
-        settings.addWidget(self.weight_by_width, 4, 1)
-        settings.addWidget(self.free_vias, 5, 1)
+        # On two lines: on one, the label column would widen the window and
+        # wrap the captions beside it.
+        cap_label = QLabel("Max\n&iterations")
+        cap_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        cap_label.setBuddy(self.edits[Field.MAX_ITERATIONS])
+        settings.addWidget(
+            cap_label,
+            4,
+            0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        settings.addLayout(
+            fields_row(self.edits[Field.MAX_ITERATIONS], QLabel("per spacing level")),
+            4,
+            1,
+        )
+        cap = Row((Field.MAX_ITERATIONS,), None)
+        settings.addWidget(cap.message, 5, 1)
+        self.rows.append(cap)
+        settings.addWidget(self.weight_by_width, 6, 1)
+        settings.addWidget(self.free_vias, 7, 1)
         self.free_vias_caption.setWordWrap(True)
-        settings.addWidget(self.free_vias_caption, 6, 1)
-        settings.addWidget(self.via_in_pad, 7, 1)
-        settings.addWidget(self.via_in_pad_caption, 8, 1)
+        settings.addWidget(self.free_vias_caption, 8, 1)
+        settings.addWidget(self.via_in_pad, 9, 1)
+        settings.addWidget(self.via_in_pad_caption, 10, 1)
         smooth = self.smooth_card.body
         smooth.addLayout(settings)
         smooth.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
@@ -828,6 +855,7 @@ class PanelWindow(QWidget):
             self.nets,
             self.use_detected,
             self.edits[Field.TIME_LIMIT],
+            self.edits[Field.MAX_ITERATIONS],
             self.weight_by_width,
             self.free_vias,
             self.via_in_pad,

@@ -219,6 +219,7 @@ class Field(Enum):
 
     GROUND_NETS = "Ground nets"
     TIME_LIMIT = "Time limit"
+    MAX_ITERATIONS = "Max iterations"
     REPULSION = "Repulsion"
     RANGE = "Repulsion range"
     ATTRACTION = "Attraction"
@@ -235,6 +236,7 @@ class PanelFields:
     ground_nets: str = ""
     """Net names separated by commas or spaces."""
     time_limit: str = ""
+    max_iterations: str = f"{DEFAULT_SETTINGS.max_iterations}"
     weight_by_width: bool = DEFAULT_SETTINGS.weight_by_width
     repulsion: str = f"{DEFAULT_REPULSION:g}"
     falloff_range: str = f"{DEFAULT_RANGE:g}"
@@ -297,6 +299,19 @@ def _time_limit(text: str) -> float | None:
     return _checked(text, positive_problem) if text.strip() else None
 
 
+def _positive_int(text: str) -> int:
+    stripped = text.strip()
+    if not stripped:
+        raise _FieldError("needs a value")
+    try:
+        value = int(stripped)
+    except ValueError:
+        raise _FieldError("must be a whole number") from None
+    if value <= 0:
+        raise _FieldError("must be positive")
+    return value
+
+
 def _schedule(text: str) -> tuple[float, ...]:
     words = _words(text)
     if not words:
@@ -324,6 +339,11 @@ def read_panel(fields: PanelFields) -> SmoothValues | Invalid:
     values = SmoothValues(
         ground_nets=tuple(_words(fields.ground_nets)),
         time_limit=read(Field.TIME_LIMIT, lambda: _time_limit(fields.time_limit), None),
+        max_iterations=read(
+            Field.MAX_ITERATIONS,
+            lambda: _positive_int(fields.max_iterations),
+            DEFAULT_SETTINGS.max_iterations,
+        ),
         weight_by_width=fields.weight_by_width,
         repulsion=read(
             Field.REPULSION,

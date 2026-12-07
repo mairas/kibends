@@ -933,6 +933,7 @@ class TestValidation:
             replace(
                 c.fields,
                 time_limit="5",
+                max_iterations="350",
                 weight_by_width=False,
                 repulsion="0.7",
                 falloff_range="x",
@@ -949,6 +950,7 @@ class TestValidation:
         assert c.fields == PanelFields(
             ground_nets="AGND",
             time_limit="5",
+            max_iterations="350",
             weight_by_width=False,
             allow_via_in_pad=True,
             add_free_vias=False,
@@ -998,6 +1000,19 @@ class TestRun:
         assert options.scope is ScopeOption.SELECTION_ELSE_BOARD
         assert options.settings.time_limit == 5.0
         assert options.params.repulsion == 0.7
+
+    @pytest.mark.parametrize(("typed", "cap"), [(None, 200), ("350", 350)])
+    def test_runs_with_the_max_iterations_typed(
+        self, typed: str | None, cap: int
+    ) -> None:
+        run = Scripted()
+        c = opened(run=run).controller
+        if typed is not None:
+            c.edit(PanelFields(max_iterations=typed))
+
+        c.smooth()
+
+        assert run.options[0].settings.max_iterations == cap
 
     def test_says_it_is_setting_up_before_the_first_point(self) -> None:
         lines: list[Line] = []
@@ -2454,6 +2469,7 @@ class TestFormats:
 
     def test_the_module_names_the_fields_behind_advanced(self) -> None:
         assert Field.TIME_LIMIT not in panel_controller.ADVANCED
+        assert Field.MAX_ITERATIONS not in panel_controller.ADVANCED
         assert Field.SPACING in panel_controller.ADVANCED
 
 
