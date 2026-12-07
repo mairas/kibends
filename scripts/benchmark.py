@@ -69,8 +69,8 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   with a proto area; with a few vias of other nets touching their tracks
   and a 2 mm power track. Each moving via's field spans the whole board, so
   each holds every pad, and setup grows with the number of moving vias.
-  Each runs end to end through a fake KiCad for one outer iteration, so
-  that its row times setup.
+  Each runs end to end through a fake KiCad for one outer iteration at the
+  final spacing alone, so that its row times setup.
 - crossed: GND stitching grids in a GND zone that signal routes cross,
   each through the optimizer at default settings, stopped after TIME_LIMIT
   seconds at each spacing unless it converges first.
@@ -81,7 +81,8 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   in free space with the scenarios' energy parameters and a repulsion of
   0.5: ten Z-shaped tracks at 0.6 mm pitch, each as far from one neighbour
   as from the other; the same with each track up to 0.03 mm off its pitch;
-  262 chains of 5 mm for one outer iteration, to time setup and the
+  262 chains of 5 mm for one outer iteration at the final spacing alone,
+  to time setup and the
   work around a burst among many chains; the same, then simplified, the
   simplification timed in its note and counted in its wall time and its
   time outside L-BFGS; and the same chains all of one
@@ -698,14 +699,18 @@ PROTOS = {
 }
 
 
+def one_iteration(settings: OptimizerSettings) -> OptimizerSettings:
+    """`settings` for one outer iteration: at the final spacing alone, as
+    the iteration cap counts at each level."""
+    return replace(settings, max_iterations=1, coarse_spacings=())
+
+
 def proto_run(proto: Proto) -> Case:
     """`proto` through a fake KiCad for one outer iteration, so that its
     row times setup rather than optimizing."""
     board = proto.board()
     options = smooth_options()
-    options = replace(
-        options, dry_run=True, settings=replace(options.settings, max_iterations=1)
-    )
+    options = replace(options, dry_run=True, settings=one_iteration(options.settings))
 
     def go() -> tuple[int, str]:
         report = smooth_board(board, options)
@@ -1105,13 +1110,13 @@ def bus_cases() -> dict[str, Case]:
             z_bus(BUS_JITTER), settings
         ),
         "262 chains of 5 mm, 1 iteration": bus_run(
-            short_chains(), replace(settings, max_iterations=1)
+            short_chains(), one_iteration(settings)
         ),
         "262 chains of 5 mm, 1 iteration, simplified": bus_run(
-            short_chains(), replace(settings, max_iterations=1), simplified=True
+            short_chains(), one_iteration(settings), simplified=True
         ),
         "262 chains of one net and one far off, 1 iteration": bus_run(
-            one_net_chains(), replace(settings, max_iterations=1)
+            one_net_chains(), one_iteration(settings)
         ),
         "10 tracks between pad rows at 1 mm": pad_rows_run(),
     }
