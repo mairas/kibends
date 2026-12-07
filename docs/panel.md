@@ -91,7 +91,7 @@ Under Advanced:
 | range | 1 mm | How far beyond the clearance that push reaches. |
 | Attraction | 1.15 | How strongly ground vias and signal vias, and the through-hole pads among them, pull each other ([Return vias](return-vias.md)). 0 turns it off. |
 | range | 3 mm | Distance at which that pull fades out: centre to centre between two vias, from a pad's hole wall to a via's centre. |
-| Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. One value runs at it alone, which rarely helps. |
+| Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. A coarse level hands over to the next when the tracks settle, the time limit runs out or it reaches Max iterations. One value runs at it alone, which rarely helps. |
 
 Restore defaults resets the fields under Advanced, and leaves Ground
 nets, Time limit, Max iterations, Weight by width, Add free vias and Allow
@@ -158,8 +158,8 @@ it can no longer stop.
 
 Next level ends the coarse spacing level the run optimizes at and goes
 on at the next, finer one from the best result so far, as the time limit
-does when it runs out at a coarse level; the time limit then counts
-again. Use it when the graph has flattened at a coarse level: stopping
+or Max iterations does when it ends a coarse level; the time limit and
+the iteration count then start again. Use it when the graph has flattened at a coarse level: stopping
 there would commit a result laid out at the last spacing but never
 refined at it. It is enabled only while optimizing before the last
 level, and after a press it reads "Moving on…" and stays disabled until
@@ -199,7 +199,8 @@ The headline names the ending:
 
 - **Settled**: the run finished.
 - **Stopped**: you pressed Stop.
-- **Stopped at the time limit** or **at the iteration cap**: the run
+- **Stopped at the time limit** or **at the iteration cap**: the last
+  spacing level reached Time limit or Max iterations, and the run
   committed the best result it had.
 - **Stopped on abnormal bursts**: the optimizer could not improve the
   result further and committed the best it had, which may fall short of

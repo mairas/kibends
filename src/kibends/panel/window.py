@@ -199,7 +199,8 @@ TIPS = {
     "inner layers.",
     Field.TIME_LIMIT: "How long each spacing level may optimize. When it runs out "
     "at a coarse level, the run moves to the next level and the time starts "
-    "again; at the final level, optimizing stops and the best result so far is "
+    "again, as it does when a level settles or reaches Max iterations; at the "
+    "final level, optimizing stops and the best result so far is "
     "committed. Empty: no limit.",
     Field.MAX_ITERATIONS: "How many iterations each spacing level may take. When "
     "a coarse level reaches it, the run moves to the next level and the count "
@@ -225,7 +226,8 @@ TIPS = {
     "edges no longer than the spacing. It runs at each spacing in turn, coarsest "
     "first: with few points, long bowed tracks straighten quickly, and the finer "
     "levels add the detail around pads, vias and other copper. A level hands over "
-    "to the next when the tracks settle or the time limit runs out. The last "
+    "to the next when the tracks settle, the time limit runs out or it reaches "
+    "Max iterations. The last "
     "value, at most 0.1 mm, is the final spacing; one value runs at it alone. At "
     "most 8 values, each smaller than the one before.",
 }
