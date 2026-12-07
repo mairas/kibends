@@ -675,7 +675,9 @@ def _read(
         else []
     )
     # The chain ends a via would carry are known only now: the copper that
-    # pins, read above, decides where chains end (`chain._join_point`).
+    # pins, read above, decides where loops are cut and which ends join a
+    # track, though an end on a via's centre stays there in every extraction
+    # (`chain.split_chains`).
     movable = movable_vias(
         selection.vias,
         whole.via_copper.contacts(carried_copper(selection.vias, chains)),

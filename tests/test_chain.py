@@ -930,6 +930,33 @@ class TestCuts:
         assert (4.25, 4) in pinned_points(t)
         assert t.loose_inside == ()
 
+    @pytest.mark.parametrize("cut", [True, False], ids=["moving-via", "no-via"])
+    def test_an_end_a_moving_via_carries_does_not_join_a_track(self, cut: bool) -> None:
+        # The 1 mm track's end copper reaches the thin track 0.55 mm away,
+        # beyond the via's 0.3 mm ring: the via owns the end and carries it,
+        # so it stays on the centre; with no via there, it joins the track.
+        segments = [
+            seg("a", (4, 0), (4, 4), width=1_000_000),
+            seg("r", (1, 4.55), (7, 4.55), width=200_000),
+        ]
+
+        chains = extract_chains(
+            segments,
+            frame=BOARD_FRAME,
+            cuts=cut_at((4, 4)) if cut else lambda _layer, _net: NO_CUTS,
+            vias=[via_at(nm(4, 4))] if cut else [],
+        )
+
+        (a,) = [c for c in chains if c.segment_ids == ("a",)]
+        thin = [c for c in chains if c.segment_ids == ("r",)]
+        if cut:
+            assert_points(a, [(4, 0), (4, 4)])
+            (r,) = thin
+            assert_points(r, [(1, 4.55), (7, 4.55)])
+        else:
+            assert_points(a, [(4, 0), (4, 4.55)])
+            assert len(thin) == 2
+
     def test_a_held_end_inside_a_ring_stays_pinned(self) -> None:
         # A held track gets no stub, so its copper does not reach the
         # via's centre.
