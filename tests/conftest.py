@@ -4,6 +4,7 @@ FakeBoard and the kipy builders are adapted from kistitch's
 tests/test_snapshot.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
+import functools
 import itertools
 import math
 from collections import Counter
@@ -63,7 +64,7 @@ from kipy.proto.common.types import base_types_pb2, project_settings_pb2
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentSpecifier
 from kipy.util.proto import pack_any
 from kipy.wrapper import Wrapper
-from loguru import logger
+from loguru import _better_exceptions, logger
 
 import kibends.optimize as optimize_module
 from kibends import _core, run_log
@@ -197,6 +198,15 @@ def first_check(
 _LISTENERS: list[list[str]] = []
 """The lists each `FALLBACK_WARNING` is added to: one for each test and
 each fixture setup in progress."""
+
+# Each `logger.add` builds an exception formatter that looks up the library
+# directories through sysconfig, about 3 ms. They do not change within a run,
+# and smooth runs, the `log` fixture and the panel's workers add sinks
+# thousands of times across the suite.
+_formatter = _better_exceptions.ExceptionFormatter
+_formatter._get_lib_dirs = staticmethod(  # pyright: ignore[reportPrivateUsage]
+    functools.cache(_formatter._get_lib_dirs)  # pyright: ignore[reportPrivateUsage]
+)
 
 _SINK: list[int] = []
 """The session's one fallback sink. Loguru's `add` costs a few
