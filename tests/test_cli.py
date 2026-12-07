@@ -5671,8 +5671,8 @@ def plane_board() -> CommitBoard:
 
 
 PLANE_BURSTS = 25
-"""Outer iterations for `plane_board`, a cap that keeps its run short: once
-the via reaches its region's top it only creeps along it
+"""Outer iterations at each level for `plane_board`, a cap that keeps its
+run short: once the via reaches its region's top it only creeps along it
 (https://github.com/mairas/kibends/issues/21)."""
 
 
@@ -7169,8 +7169,8 @@ https://github.com/mairas/kibends/issues/50. The fold needs the settings it
 was found at, `FOLDING`, not the defaults."""
 
 FOLDING = OptimizerSettings(burst_maxiter=100, lbfgs_ftol=1e-15, max_iterations=1)
-"""The defaults when the fold was found, for one outer iteration, as the fold
-came in the first burst."""
+"""The defaults when the fold was found, for one outer iteration at each
+level, as the fold came in the first burst."""
 
 
 @pytest.mark.parametrize(("net", "x"), FOLDED)

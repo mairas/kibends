@@ -1327,10 +1327,12 @@ class InsideOf(enum.Enum):
 
 def advance(problem: ProblemState, iteration: builtins.int, cap: builtins.int, gave_up: builtins.bool, expired: typing.Optional[collections.abc.Callable[[], builtins.bool]], burst: collections.abc.Callable[[Objective, numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], Revert], bursts.Burst], report: collections.abc.Callable[[FallbackNotice | AbnormalNotice | BurstNotice | StageNotice | OwingNotice | ProgressNotice], object]) -> tuple[builtins.str, builtins.int]:
     r"""
-    Outer iterations of `problem` from `iteration` until `cap`, each giving
-    it one burst unless it has settled, until it has settled or `expired`
-    answers true, asked after each step and before its long parts
-    (`kibends_core::optimize::state::State::step`). Each burst runs through
+    Outer iterations of `problem`, counted on from the run's `iteration`,
+    each giving it one burst unless it has settled, until it has settled,
+    `expired` answers true, asked after each step and before its long parts
+    (`kibends_core::optimize::state::State::step`), or it has run `cap` at
+    the level it runs at, counted from the call and from each level it
+    settles into (`kibends_core::optimize::advance`). Each burst runs through
     `burst`, called with its objective, start, per-coordinate scale and
     check; `report` hears each notice as it comes. `gave_up` says the
     problem was given up on before. Returns how the run ended, as

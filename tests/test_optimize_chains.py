@@ -913,8 +913,8 @@ def test_far_apart_copies_of_a_problem_take_as_long_as_it() -> None:
     assert together.iterations <= alone.iterations + settings.stall_window
 
 
-def test_iteration_cap_ends_the_run() -> None:
-    result = run(scenarios.hooks(), replace(COARSE, max_iterations=1))
+def test_iteration_cap_ends_a_run_at_one_spacing() -> None:
+    result = run(scenarios.hooks(), replace(ONE_SPACING, max_iterations=1))
 
     assert result.termination is Termination.ITERATION_CAP
     assert result.iterations == 1
@@ -993,7 +993,7 @@ def test_a_rerun_through_the_levels_commits_no_more_energy_than_its_input() -> N
 
 BURST_BUDGET = 4
 """Bursts within which `bowed_among_many`'s long track goes taut at the
-default levels, as a run capped low still should."""
+default levels, as a run stopped early still should."""
 TAUT = 1e-3
 """mm longer than its solo length that the long track may end taut;
 measured below 1e-5."""
@@ -1008,24 +1008,45 @@ def excess(result: RunResult) -> float:
     return length(result.chains[0].polyline) - scenarios.BOWED_LENGTH
 
 
-def test_a_long_track_among_many_goes_taut_within_a_few_bursts() -> None:
+def stopped_after(
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: ChainsScenario,
+    settings: OptimizerSettings,
+    bursts: int,
+) -> RunResult:
+    """A run of `scenario` that `stop` ends once it has run `bursts`."""
+    clock = BurstClock(monkeypatch)
+    return optimize_chains(
+        scenario.chains,
+        scenario.params,
+        settings,
+        stop=lambda: clock.bursts >= bursts,
+        pair_gaps={},
+    )
+
+
+def test_a_long_track_among_many_goes_taut_within_a_few_bursts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # At the defaults: a run without --spacing goes through the levels.
     scenario = scenarios.bowed_among_many()
-    budget = OptimizerSettings(max_iterations=BURST_BUDGET)
 
-    result = run(scenario, budget)
+    result = stopped_after(monkeypatch, scenario, OptimizerSettings(), BURST_BUDGET)
 
+    assert result.termination is Termination.STOPPED
     assert excess(result) < TAUT
 
 
-def test_a_run_stopped_at_a_coarse_level_ends_at_the_final_spacing() -> None:
-    # Capped after two bursts at 1.6 mm, the second handing over to 0.4 mm.
+def test_a_run_stopped_at_a_coarse_level_ends_at_the_final_spacing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Stopped after two bursts at 1.6 mm, the second handing over to 0.4 mm.
     scenario = scenarios.bowed_among_many()
-    settings = OptimizerSettings(max_iterations=2, coarse_spacings=LEVELS)
+    settings = OptimizerSettings(coarse_spacings=LEVELS)
 
-    result = run(scenario, settings)
+    result = stopped_after(monkeypatch, scenario, settings, 2)
 
-    assert result.termination is Termination.ITERATION_CAP
+    assert result.termination is Termination.STOPPED
     assert result.before_final_spacing
     for chain in result.chains:
         edges = np.linalg.norm(np.diff(chain.polyline, axis=0), axis=1)

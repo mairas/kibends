@@ -87,8 +87,13 @@ class OptimizerSettings:
     cannot change the committed tracks by more than simplification already
     may."""
     max_iterations: int = 200
-    """Outer iterations after which the run stops unconverged and keeps each
-    problem's best state. This and the stall rule were measured in
+    """Outer iterations each level of the schedule may run, counted from
+    when the problem enters it. A coarse level that reaches it goes on at
+    the next, as at the time limit; at the final level the run stops
+    unconverged and keeps its best state (`optimize.optimize_chains`). So a
+    run may take this many outer iterations at each level of its schedule,
+    and more after a hold.
+    This and the stall rule were measured in
     https://github.com/mairas/kibends/issues/27 and
     https://github.com/mairas/kibends/issues/28."""
     stall_tolerance: float = 1e-3
@@ -123,10 +128,11 @@ class OptimizerSettings:
     problem owes a burst at a level a handover took it to, the run ends the
     running burst before its next line-search trial, at its last accepted
     point (`kibends_core::burst`); while one does, the running burst once
-    it has accepted an L-BFGS iteration. Every problem then at a
-    coarse level goes on at the next and the limit counts again; with none
-    there, the run keeps its best state, as at the iteration cap
-    (`optimize.optimize_chains`). None for no limit."""
+    it has accepted an L-BFGS iteration. A problem then at a coarse level
+    goes on at the next and the limit counts again, as it does when the
+    iteration cap ends a coarse level; at the final level the run keeps its
+    best state, as at the iteration cap (`optimize.optimize_chains`). None
+    for no limit."""
     weight_by_width: bool = True
     """Multiply each selected track's whole energy by its width over the
     narrowest selected track's, so that where a wide track and a thin one

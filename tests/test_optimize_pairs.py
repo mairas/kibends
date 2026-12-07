@@ -757,8 +757,9 @@ def test_a_committed_section_bends_no_tighter_than_its_limit(
 
 
 def without_stalls(settings: OptimizerSettings) -> OptimizerSettings:
-    """`settings` with a stall window as long as the run, so that only a
-    burst that changes nothing by the settled change settles a problem."""
+    """`settings` with a stall window as long as a level may run, so that
+    only a burst that changes nothing by the settled change settles a
+    problem."""
     return replace(settings, stall_window=settings.max_iterations)
 
 
@@ -916,18 +917,33 @@ def test_a_section_held_at_the_time_limit_keeps_the_others_progress(
 
 
 HELD_COARSELY = 8
-"""An iteration cap at which `pair_tent_under_roof` with coarse levels
-1.2 and 0.6 mm reaches it at 0.6 mm, so that its section is held there."""
+"""Bursts after which `pair_tent_under_roof` with coarse levels 1.2 and
+0.6 mm runs at 0.6 mm, so that a stop then holds its section there."""
 
 
-def test_a_hold_at_a_coarse_level_logs_no_stage_again(log: list[str]) -> None:
-    settings = replace(COARSE, coarse_spacings=(1.2, 0.6), max_iterations=HELD_COARSELY)
+def test_a_hold_at_a_coarse_level_logs_no_stage_again(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    scenario = scenarios.pair_tent_under_roof()
+    clock = BurstClock(monkeypatch)
 
-    result = hold_once(scenarios.pair_tent_under_roof(), settings)
+    result = optimize_chains(
+        scenario.chains,
+        scenario.params,
+        replace(COARSE, coarse_spacings=(1.2, 0.6)),
+        pairs=scenario.pairs,
+        clock=clock,
+        stop=lambda: clock.bursts >= HELD_COARSELY,
+        to_hold=hold_every,
+        pair_gaps={},
+    )
 
-    # The cap may also end the run after the hold: the roof, put back, takes
-    # more bursts than the cap leaves it.
-    assert result.termination in (Termination.CONVERGED, Termination.ITERATION_CAP)
+    # Only a stop ends a run at a coarse level; it ends at the final
+    # spacing with no burst after the hold, and logs entering it no more
+    # than entering a level again.
+    assert result.termination is Termination.STOPPED
+    assert result.before_final_spacing
+    assert clock.bursts == HELD_COARSELY
     stages = [
         line.strip()
         for line in log
@@ -937,7 +953,6 @@ def test_a_hold_at_a_coarse_level_logs_no_stage_again(log: list[str]) -> None:
         "INFO Optimizing the chains on F.Cu coarsely, at 1.2 mm spacing",
         "INFO Optimizing the chains on F.Cu coarsely, at 0.6 mm spacing",
         "INFO Holding 1 coupled section of the chains on F.Cu as drawn",
-        "INFO Refining the chains on F.Cu at 0.3 mm spacing",
     ]
 
 
@@ -998,15 +1013,14 @@ def test_a_hold_at_the_time_limit_holds_what_it_leaves_too_tight(
     assert_held_as_drawn(result, scenario)
 
 
-def test_a_hold_after_the_cap_ended_a_timed_run_goes_on_as_after_a_cap(
+def test_a_hold_after_the_cap_ended_the_run_counts_the_cap_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The limit runs out in the cap's one outer iteration, at the coarsest
-    # level: the cap ends the run, and each hold gives it another outer
-    # iteration.
+    # One outer iteration at each level: the cap hands each coarse level
+    # over, ends the run at the final one, and each hold gives it another.
     scenario = two_tents()
     clock = BurstClock(monkeypatch)
-    one_burst = 0.5
+    levels = len(COARSE.coarse_spacings) + 1
     asked_after: list[int] = []
 
     def holding(results: Sequence[PairResult]) -> list[int]:
@@ -1016,7 +1030,7 @@ def test_a_hold_after_the_cap_ended_a_timed_run_goes_on_as_after_a_cap(
     result = optimize_chains(
         scenario.chains,
         scenario.params,
-        replace(COARSE, time_limit=one_burst, max_iterations=1),
+        replace(COARSE, max_iterations=1),
         pairs=scenario.pairs,
         clock=clock,
         to_hold=holding,
@@ -1024,11 +1038,9 @@ def test_a_hold_after_the_cap_ended_a_timed_run_goes_on_as_after_a_cap(
     )
 
     assert result.termination is Termination.ITERATION_CAP
-    assert result.before_final_spacing
-    # No burst after a hold: the limit, run out with the cap, ends the
-    # run's next step before its burst, and the cap, one outer iteration
-    # from the hold, ends the run again.
-    assert asked_after == [1, 1, 1]
+    assert not result.before_final_spacing
+    # Two sections, held one at a time, then none left to hold.
+    assert asked_after == [levels, levels + 1, levels + 2]
     assert_held_as_drawn(result, scenario)
 
 

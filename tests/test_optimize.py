@@ -284,17 +284,35 @@ def test_a_wrap_too_taut_for_its_clearance_weight_still_keeps_clearance() -> Non
     assert all_edges_clear(result.polyline, scenario.field)
 
 
-# Resampling lays chords across the pocket's corners at caps 8 and 10; at 13
-# to 20 the lowest-energy burst so far has vertices up to 31 µm inside the
-# clearance and, at 17 and 20, an edge 52 µm inside. A sweep of caps 1 to 30
-# takes about 6 s, so these stand in for it.
-@pytest.mark.parametrize("cap", [8, 10, 13, 15, 17, 20])
-def test_result_stopped_at_the_cap_adds_no_crossing(cap: int) -> None:
+# Resampling lays chords across the pocket's corners after 8 and 10 bursts;
+# after 13 to 20 the lowest-energy burst so far has vertices up to 31 µm
+# inside the clearance and, after 17 and 20, an edge 52 µm inside. A sweep
+# of 1 to 30 bursts takes about 6 s, so these stand in for it. A stop ends
+# the run after a count of bursts over its levels, as the iteration cap once
+# did.
+@pytest.mark.parametrize("bursts", [8, 10, 13, 15, 17, 20])
+def test_result_stopped_after_some_bursts_adds_no_crossing(
+    monkeypatch: pytest.MonkeyPatch, bursts: int
+) -> None:
     scenario = scenarios.detour()
+    alone = ChainInput(
+        ChainCentreline("chain", "", 0.0, 0.0, scenario.polyline),
+        "",
+        scenario.fixed,
+        scenario.field,
+    )
+    clock = BurstClock(monkeypatch)
 
-    result = run(scenario, replace(COARSE, max_iterations=cap))
+    result = optimize_chains(
+        [alone],
+        scenario.params,
+        COARSE,
+        stop=lambda: clock.bursts >= bursts,
+        pair_gaps={},
+    )
 
-    assert all_edges_clear(result.polyline, scenario.field)
+    (chain,) = result.chains
+    assert all_edges_clear(chain.polyline, scenario.field)
 
 
 DISC_CLIP = 0.12
@@ -307,8 +325,8 @@ CLIP_HEIGHT = 1.2
 # A run stopped at its cap can trade the input's violation for one at another
 # obstacle (https://github.com/mairas/kibends/issues/14). The legs are pinned
 # where they cut into the discs, a start the refusal lets through since those
-# vertices cannot move. The run converges in 5 iterations at these settings,
-# so every cap here stops it unsettled.
+# vertices cannot move. Its final level settles in 5 iterations at these
+# settings, so every cap here stops it unsettled.
 @pytest.mark.usefixtures("unrefused")
 @pytest.mark.parametrize("cap", [1, 2, 3, 4])
 def test_a_clipped_detour_stopped_at_the_cap_adds_no_violation(cap: int) -> None:
@@ -340,8 +358,8 @@ def test_a_clipped_detour_stopped_at_the_cap_adds_no_violation(cap: int) -> None
     )
 
 
-# The run converges in 5 iterations at these settings, so every cap here
-# stops it unsettled.
+# Its final level settles in 5 iterations at these settings, so every cap
+# here stops it unsettled.
 @pytest.mark.parametrize("cap", [1, 2, 3, 4])
 def test_a_detour_stopped_at_the_cap_ends_with_nothing_inside_clearance(
     cap: int,
@@ -540,11 +558,13 @@ def test_iteration_cap_is_reported_with_a_valid_polyline() -> None:
     scenario = scenarios.wrap()
 
     # The first two bursts, at 1.6 mm, cut the corner into the box and have
-    # it moved back, longer than drawn; the third wraps the box.
-    result = run(scenario, replace(SETTINGS, max_iterations=3))
+    # it moved back, longer than drawn; the third wraps the box. Each finer
+    # level runs three too, too few to settle the final one.
+    cap = 3
+    result = run(scenario, replace(SETTINGS, max_iterations=cap))
 
     assert result.termination is Termination.ITERATION_CAP
-    assert result.iterations == 3
+    assert result.iterations == cap * (len(SETTINGS.coarse_spacings) + 1)
     assert all_edges_clear(result.polyline, scenario.field)
     assert result.after.length < result.before.length
 
@@ -555,7 +575,6 @@ BURST_LINE = re.compile(
     r'(\d+\.\d{3}) s in the rest of the step, ended with "([^"]+)"'
     r"(?:, at (\d+(?:\.\d+)?) mm spacing)?$"
 )
-LOGGED_BURSTS = 3
 
 
 class LoggedBurst(NamedTuple):
@@ -578,11 +597,13 @@ def logged_bursts(log: list[str]) -> list[LoggedBurst]:
 def test_every_burst_logs_what_it_cost_at_debug_and_nothing_at_info(
     log: list[str],
 ) -> None:
-    settings = replace(COARSE, max_iterations=LOGGED_BURSTS)
+    # One burst at each level.
+    settings = replace(COARSE, max_iterations=1)
 
     result = run(scenarios.wrap(), settings)
 
-    assert len(logged_bursts(log)) == result.iterations == LOGGED_BURSTS
+    levels = len(COARSE.coarse_spacings) + 1
+    assert len(logged_bursts(log)) == result.iterations == levels
     info = [line for line in log if line.startswith("INFO")]
     assert info and not any("Burst" in line for line in info)
 
@@ -645,21 +666,24 @@ def refined_all(log: list[str]) -> bool:
     return any("Refining the chains " in line for line in stage_lines(log))
 
 
-def test_a_capped_run_says_whether_it_stopped_before_the_final_spacing(
-    log: list[str],
-) -> None:
-    said: set[bool] = set()
-    for cap in range(1, COARSE.max_iterations):
-        log.clear()
-        settings = replace(COARSE, coarse_spacings=COARSE_LEVELS, max_iterations=cap)
+def test_a_cap_each_level_runs_within_ends_none_of_them(log: list[str]) -> None:
+    chain_on_front = on_two_layers(*BOWED)[:1]
+    settings = replace(COARSE, coarse_spacings=COARSE_LEVELS)
+    optimize_chains(chain_on_front, PARAMS, settings, pair_gaps={})
+    levels = levels_of(log, "F.Cu")
+    per_level = [levels.count(level) for level in [*COARSE_LEVELS, None]]
+    log.clear()
+    # The level that runs longest settles in the iteration that reaches the
+    # cap; a cap counted over the run would end it well before the final
+    # level settles.
+    capped = replace(settings, max_iterations=max(per_level))
 
-        result = optimize_chains(on_two_layers(*BOWED), PARAMS, settings, pair_gaps={})
+    result = optimize_chains(chain_on_front, PARAMS, capped, pair_gaps={})
 
-        if result.termination is not Termination.ITERATION_CAP:
-            break
-        assert result.before_final_spacing is not refined_all(log)
-        said.add(result.before_final_spacing)
-    assert said == {True, False}
+    assert result.termination is Termination.CONVERGED
+    assert levels_of(log, "F.Cu") == levels
+    assert result.iterations == sum(per_level)
+    assert cap_lines(log) == []
 
 
 def test_a_stopped_run_starts_no_further_burst_and_says_where_it_stopped(
@@ -978,7 +1002,7 @@ def test_a_level_settled_into_as_the_time_limit_runs_out_runs_before_the_next(
     assert levels[-1] is None
 
 
-def test_a_time_limit_in_the_iteration_that_reaches_the_cap_hands_nothing_over(
+def test_a_time_limit_in_the_iteration_that_reaches_the_cap_hands_over_once(
     monkeypatch: pytest.MonkeyPatch, log: list[str]
 ) -> None:
     settings = replace(
@@ -997,10 +1021,12 @@ def test_a_time_limit_in_the_iteration_that_reaches_the_cap_hands_nothing_over(
         pair_gaps={},
     )
 
-    assert result.termination is Termination.ITERATION_CAP
-    assert result.before_final_spacing
-    assert levels_of(log, "F.Cu") == [COARSE_LEVELS[0]]
-    assert limit_lines(log) == []
+    # The limit counts first, at the final level too.
+    assert result.termination is Termination.TIME_LIMIT
+    assert not result.before_final_spacing
+    assert levels_of(log, "F.Cu") == [*COARSE_LEVELS, None]
+    assert len(limit_lines(log)) == len(COARSE_LEVELS)
+    assert cap_lines(log) == []
 
 
 def test_a_stop_at_a_coarse_level_ends_the_run_there_within_the_time_limit(
@@ -1357,7 +1383,7 @@ def test_a_skip_as_the_time_limit_runs_out_hands_over_once(
     assert skip_lines(log) == []
 
 
-def test_a_skip_in_the_iteration_that_reaches_the_cap_hands_nothing_over(
+def test_a_skip_in_the_iteration_that_reaches_the_cap_hands_over_once(
     monkeypatch: pytest.MonkeyPatch, log: list[str]
 ) -> None:
     clock = BurstClock(monkeypatch)
@@ -1371,9 +1397,96 @@ def test_a_skip_in_the_iteration_that_reaches_the_cap_hands_nothing_over(
     )
 
     assert result.termination is Termination.ITERATION_CAP
-    assert result.before_final_spacing
-    assert levels_of(log, "F.Cu") == [COARSE_LEVELS[0]]
-    assert skip_lines(log) == []
+    assert not result.before_final_spacing
+    assert levels_of(log, "F.Cu") == [*COARSE_LEVELS, None]
+    assert skip_lines(log) == [
+        "INFO Next level asked for at 1.2 mm spacing; going on at 0.6 mm spacing "
+        "with the chains on F.Cu",
+    ]
+    assert cap_lines(log) == [
+        "INFO Iteration cap reached at 0.6 mm spacing; going on at 0.3 mm spacing "
+        "with the chains on F.Cu",
+    ]
+
+
+CAP_PER_LEVEL = 2
+"""A cap below LEVEL_WINDOW, so that it ends each of `UNFINISHED`'s levels."""
+CAPPED_LEVELS = [
+    level for level in (*COARSE_LEVELS, None) for _ in range(CAP_PER_LEVEL)
+]
+"""The level of each burst of `UNFINISHED` capped at CAP_PER_LEVEL, as
+`levels_of` gives them: a full cap at each."""
+
+
+def cap_lines(log: list[str]) -> list[str]:
+    """The lines that say the iteration cap ended a coarse level."""
+    return [line.strip() for line in log if line.startswith("INFO Iteration cap")]
+
+
+def test_the_cap_ends_each_coarse_level_and_the_run_only_at_the_final_one(
+    log: list[str],
+) -> None:
+    settings = replace(UNFINISHED, max_iterations=CAP_PER_LEVEL)
+
+    result = optimize_chains(on_two_layers(*BOWED)[:1], PARAMS, settings, pair_gaps={})
+
+    assert result.termination is Termination.ITERATION_CAP
+    assert not result.before_final_spacing
+    # The result counts the run's iterations.
+    assert levels_of(log, "F.Cu") == CAPPED_LEVELS
+    assert result.iterations == len(CAPPED_LEVELS)
+    assert cap_lines(log) == [
+        "INFO Iteration cap reached at 1.2 mm spacing; going on at 0.6 mm spacing "
+        "with the chains on F.Cu",
+        "INFO Iteration cap reached at 0.6 mm spacing; going on at 0.3 mm spacing "
+        "with the chains on F.Cu",
+    ]
+
+
+def test_the_cap_ending_a_coarse_level_counts_the_time_limit_again(
+    monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    # Within the limit at each level, past it over two levels.
+    settings = replace(
+        UNFINISHED, max_iterations=CAP_PER_LEVEL, time_limit=CAP_PER_LEVEL + ONE_BURST
+    )
+
+    result = optimize_chains(
+        on_two_layers(*BOWED)[:1],
+        PARAMS,
+        settings,
+        clock=BurstClock(monkeypatch),
+        pair_gaps={},
+    )
+
+    assert result.termination is Termination.ITERATION_CAP
+    assert levels_of(log, "F.Cu") == CAPPED_LEVELS
+    assert len(cap_lines(log)) == len(COARSE_LEVELS)
+    assert limit_lines(log) == []
+
+
+def test_a_cap_of_zero_with_coarse_levels_returns_the_inputs(log: list[str]) -> None:
+    chain_on_front = on_two_layers(*BOWED)[:1]
+    unstarted = optimize_chains(
+        chain_on_front,
+        PARAMS,
+        replace(UNFINISHED, coarse_spacings=(), max_iterations=0),
+        pair_gaps={},
+    )
+    log.clear()
+
+    result = optimize_chains(
+        chain_on_front, PARAMS, replace(UNFINISHED, max_iterations=0), pair_gaps={}
+    )
+
+    assert result.termination is Termination.ITERATION_CAP
+    assert result.iterations == 0
+    assert not result.before_final_spacing
+    assert logged_bursts(log) == []
+    assert len(cap_lines(log)) == len(COARSE_LEVELS)
+    np.testing.assert_array_equal(
+        result.chains[0].polyline, unstarted.chains[0].polyline
+    )
 
 
 def test_bursts_that_all_fail_without_progress_give_up() -> None:
