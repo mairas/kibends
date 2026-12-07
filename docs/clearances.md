@@ -12,8 +12,10 @@ KiCad's DRC, which you should run after every run.
   [Differential pairs](differential-pairs.md#clearance-between-the-two-tracks)).
 - The minimum copper to edge clearance, minimum hole clearance and minimum
   hole to hole from the project's Board Setup.
-- Rule areas that keep out tracks or vias. Moving vias stay out of them
-  too.
+- Rule areas that keep out tracks or vias. Tracks stay out of those that
+  keep out tracks, and moving vias out of those that keep out vias; a via
+  may stand in an area that keeps out tracks only, as in KiCad's DRC,
+  while the tracks it carries stay out.
 - For a moving via, the outlines and clearances of the zones it connects
   to (see [Vias in zones](selection.md#vias-in-zones)).
 

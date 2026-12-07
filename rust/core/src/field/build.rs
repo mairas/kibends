@@ -15,17 +15,18 @@
 //! keepouts, pads' holes, vias' holes, via keepouts, the board outline.
 //!
 //! A chain's static field is one per (layer, net, width), from other nets'
-//! copper, holes, keepouts and the board edge (`chain_obstacles`); no
+//! copper, holes, track keepouts and the board edge (`chain_obstacles`); no
 //! copper of the chain's net is an obstacle, and its holes are not either,
 //! except unplated ones. A coupled section of a differential pair keeps
 //! clear as one track as wide as the pair (`pair_obstacles`). A moving
 //! via's field spans every layer it spans, including rule areas keeping
-//! out vias (`via_obstacles`). What only limits a via without repelling it
-//! is held apart, as the board edge is: the fabrication rules within its
-//! net, hole-to-hole and pad overlap (`own_net_stops`). On a zone's layers
-//! the via also keeps the zone's clearance and margin from other-net copper
-//! where that exceeds the netclass rule (`rules::zone_inflation`). The
-//! vias standing still that a moving via pairs with leave its field and are
+//! out vias but not those keeping out tracks only, which the chain ends it
+//! carries keep out of by their own fields (`via_obstacles`). What only
+//! limits a via without repelling it is held apart, as the board edge is:
+//! the fabrication rules within its net, hole-to-hole and pad overlap
+//! (`own_net_stops`). On a zone's layers the via also keeps the zone's
+//! clearance and margin from other-net copper where that exceeds the
+//! netclass rule (`rules::zone_inflation`). The vias standing still that a moving via pairs with leave its field and are
 //! built apart, each as the field would count it.
 //!
 //! A moving via's field is one view over the sets of every layer it
@@ -386,9 +387,9 @@ impl<'b> Built<'b> {
         }
     }
 
-    /// Layer l's copper and track keepouts, with `vias` in place of the
-    /// layer's vias, holes left out; `via_keeper` gives the keeper of each
-    /// via's ring. `keep` says which of the layer's items are there.
+    /// Layer l's copper, with `vias` in place of the layer's vias, holes
+    /// and keepouts left out; `via_keeper` gives the keeper of each via's
+    /// ring. `keep` says which of the layer's items are there.
     fn copper(
         &mut self,
         l: usize,
@@ -454,9 +455,6 @@ impl<'b> Built<'b> {
                     layer.clearance(&graphic.net),
                 );
             }
-        }
-        for &item in &records.track_keepouts {
-            self.push(l, item, keeper.radius, None);
         }
     }
 
@@ -539,8 +537,9 @@ struct Keep {
     graphics: Option<Vec<bool>>,
 }
 
-/// Layer l's items, those `keep` keeps, as obstacles to `keeper`, and
-/// the board edge `edge_clearance` beyond its half width.
+/// Layer l's items, those `keep` keeps, and its track keepouts, as
+/// obstacles to `keeper`, and the board edge `edge_clearance` beyond its
+/// half width.
 fn layer_obstacles(
     board: &BoardItems,
     l: usize,
@@ -551,6 +550,9 @@ fn layer_obstacles(
 ) -> Obstacles {
     let mut built = Built::new(board);
     built.copper(l, keeper, vias, &|_| keeper.clone(), keep);
+    for &item in &board.records[l].track_keepouts {
+        built.push(l, item, keeper.radius, None);
+    }
     let pads = |k: usize, _: &Pad| keep.pads.as_ref().is_none_or(|p| p[k]);
     built.holes(l, &pads, vias, keeper);
     built.field(Some(l), edge_clearance + keeper.radius)
@@ -796,8 +798,9 @@ pub struct ViaRules {
 /// is anything of its own net: those only limit where the via may go and
 /// do not repel it (`own_net_stops`).
 ///
-/// Rule areas keeping out vias on those layers keep its ring out, as track
-/// keepouts keep out a track's copper.
+/// Rule areas keeping out vias on those layers keep its ring out; those
+/// keeping out tracks only do not, as in KiCad's DRC. The chain ends it
+/// carries keep out of them by their chains' fields.
 ///
 /// Its ring keeps the copper clearance, as a track of its diameter would,
 /// and its hole keeps the hole clearance, to other nets' copper on each of
@@ -863,9 +866,7 @@ fn via_field(
     let first = found.spanned[0];
     let mut built = Built::new(board);
     // The via spans every layer here, so another via's ring counts once, as
-    // do pads' holes, which are the same on every layer. The copper items
-    // include track keepouts, which hold the via back as well, since the
-    // chain ends it joins sit at its centre.
+    // do pads' holes, which are the same on every layer.
     let via_keeper = |other: &Via| found.via_keeper(board, zones, other);
     built.copper(first, &on(first), others, &via_keeper, &Keep::default());
     for &l in &found.spanned[1..] {
@@ -1342,6 +1343,37 @@ mod tests {
             let stops = own_net_stops(&board, &me, HOLES, allow).unwrap();
             answers_as_owned(&board, &stops.items.unwrap());
         }
+    }
+
+    fn keepouts(field: &Obstacles) -> Vec<(Source, usize)> {
+        sources(field)
+            .into_iter()
+            .filter(|&(s, _)| matches!(s, Source::TrackKeepout | Source::ViaKeepout))
+            .collect()
+    }
+
+    #[test]
+    fn a_via_keeps_out_of_via_keepouts_and_a_chain_out_of_track_keepouts() {
+        let (board, me) = stack();
+        let fields = via_obstacles(&board, &me, &HashSet::new(), RULES, &[]).unwrap();
+        // The via keepout of each of the three layers it spans.
+        assert_eq!(keepouts(&fields.field), vec![(Source::ViaKeepout, 0); 3]);
+        let chain = chain_obstacles(&board, 0, "SIG", 0.25, 0.3, HOLE_CLEARANCE);
+        assert_eq!(keepouts(&chain), vec![(Source::TrackKeepout, 0)]);
+    }
+
+    #[test]
+    fn a_via_inside_a_track_keepout_is_clear_of_it() {
+        let mut top = layer("F.Cu", 0);
+        top.track_keepouts = vec![square(0.0, 0.0, 2.0)];
+        top.vias = vec![via("me", "SIG", (0.0, 0.0))];
+        let me = top.vias[0].clone();
+        let board = board(vec![top], &["me"]);
+        let fields = via_obstacles(&board, &me, &HashSet::new(), RULES, &[]).unwrap();
+        let (d, _) = fields
+            .field
+            .signed_distance(&[V2::new(0.0, 0.0)], f64::INFINITY);
+        assert!(d[0].is_infinite());
     }
 
     #[test]
