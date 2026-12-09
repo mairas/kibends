@@ -10,7 +10,10 @@ the tracks are. Both take steps of 1, 2 or 5 times a power of ten
 (`nice_step`): at most 5 intervals across, 4 up. The y range only grows
 during a run, so the line never jumps back as it rescales. A dashed line
 marks where each finer spacing level starts, its spacing above it; the line
-runs on across it, so the jump a finer spacing makes shows as a step.
+runs on across it, so the jump a finer spacing makes shows as a step. A
+label that would run into the next one drawn is left out, its dashed line
+kept, so the last level's spacing always shows, inside the plot's width
+(`level_labels`).
 
 Colours come from the palette: the accent for the line, its fill and its
 start and end marks, `Base` for the plot area, `Mid` for its frame, and
@@ -21,6 +24,7 @@ to one per `REPAINT_MS`.
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
@@ -46,6 +50,10 @@ TICK = 3
 """How far tick marks reach below the plot, px."""
 LABEL_GAP = 6
 """Between the plot and the x labels, px."""
+LEVEL_OFFSET = 3
+"""From a level's dashed line to the start of its label, px."""
+LEVEL_GAP = 6
+"""The least space between two level labels, px."""
 MIN_ITERATIONS = 10
 """The x axis reaches at least this far."""
 X_INTERVALS = 5
@@ -142,6 +150,28 @@ def tick_label(value: float, step: float) -> str:
     return text.replace("-", MINUS)
 
 
+def level_labels(
+    lefts: Sequence[float], widths: Sequence[float], right: float, gap: float
+) -> list[tuple[int, float]]:
+    """The level labels to draw, as each one's index and left edge, given
+    where each would start and how wide it is.
+
+    The last label is always drawn, shifted left if it would end past
+    `right`. Each earlier one is left out where it would come within `gap`
+    of the next label drawn."""
+    if not lefts:
+        return []
+    last = len(lefts) - 1
+    left = min(lefts[last], right - widths[last])
+    shown = [(last, left)]
+    limit = left - gap
+    for index in range(last - 1, -1, -1):
+        if lefts[index] + widths[index] <= limit:
+            shown.append((index, lefts[index]))
+            limit = lefts[index] - gap
+    return shown[::-1]
+
+
 EMPTY = Graph(0.0, (), (), "")
 
 
@@ -204,6 +234,23 @@ class LengthGraph(QWidget):
             self.height() - LEVEL_BAND - bottom,
         )
 
+    def level_labels(self) -> list[tuple[str, float]]:
+        """The level labels drawn, each text and its left edge: those that
+        fit beside the next one (`level_labels`)."""
+        plot = self.plot_rect()
+        x = self.across
+        metrics = QFontMetricsF(small(self.font()))
+        texts = [f"{spacing:g} mm" for _, spacing in self.graph.levels]
+        lefts = [
+            plot.left()
+            + plot.width() * (iteration - x.low) / (x.high - x.low)
+            + LEVEL_OFFSET
+            for iteration, _ in self.graph.levels
+        ]
+        widths = [metrics.horizontalAdvance(text) for text in texts]
+        shown = level_labels(lefts, widths, plot.right(), LEVEL_GAP)
+        return [(texts[index], left) for index, left in shown]
+
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -261,16 +308,13 @@ class LengthGraph(QWidget):
                 f"{value:.0f}",
             )
         dashed = QPen(muted, 1, Qt.PenStyle.DashLine)
-        for iteration, spacing in self.graph.levels:
-            line = at(iteration, y.high)
+        painter.setPen(dashed)
+        for iteration, _ in self.graph.levels:
             if iteration > x.low:
-                painter.setPen(dashed)
-                painter.drawLine(line, at(iteration, y.low))
-            painter.setPen(muted)
-            painter.drawText(
-                QPointF(line.x() + 3, plot.top() - metrics.descent() - 2),
-                f"{spacing:g} mm",
-            )
+                painter.drawLine(at(iteration, y.high), at(iteration, y.low))
+        painter.setPen(muted)
+        for text, left in self.level_labels():
+            painter.drawText(QPointF(left, plot.top() - metrics.descent() - 2), text)
 
         accent = palette.color(QPalette.ColorRole.Accent)
         path = QPainterPath(at(*points[0]))

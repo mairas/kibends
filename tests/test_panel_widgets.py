@@ -13,7 +13,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from loguru import logger
 from PySide6.QtCore import QCoreApplication, QMimeData, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPalette
+from PySide6.QtGui import QColor, QFontMetricsF, QGuiApplication, QImage, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -45,7 +45,9 @@ from kibends.panel.curve import (
     HEIGHT,
     Axis,
     LengthGraph,
+    level_labels,
     nice_step,
+    small,
     tick_label,
     x_axis,
     y_axis,
@@ -1352,6 +1354,54 @@ class TestScales:
         assert graph.up == y_axis(-0.2, 0.0)
 
 
+ISSUE_LEVELS = ((0, 1.6), (38, 0.4), (45, 0.1))
+"""The default schedule where the 0.4 mm level lasts 7 of 52 iterations."""
+
+
+class TestLevelLabels:
+    """`level_labels`: each label's left and width in, the ones drawn out,
+    by index, with where each starts."""
+
+    def test_labels_far_apart_are_all_drawn(self) -> None:
+        assert level_labels([10, 200], [40, 40], right=300, gap=6) == [
+            (0, 10),
+            (1, 200),
+        ]
+
+    def test_a_label_running_into_the_next_is_left_out(self) -> None:
+        assert level_labels([10, 150, 180], [40, 40, 40], right=300, gap=6) == [
+            (0, 10),
+            (2, 180),
+        ]
+
+    def test_a_label_is_judged_against_the_next_one_drawn(self) -> None:
+        assert level_labels([10, 50, 90], [40, 40, 40], right=300, gap=6) == [
+            (0, 10),
+            (2, 90),
+        ]
+
+    def test_the_gap_counts_as_overlap(self) -> None:
+        assert level_labels([10, 52], [40, 40], right=300, gap=6) == [(1, 52)]
+
+    def test_only_the_last_of_crowded_labels_is_drawn(self) -> None:
+        assert level_labels([10, 30, 50], [40, 40, 40], right=300, gap=6) == [(2, 50)]
+
+    def test_the_last_label_shifts_left_to_end_at_the_right(self) -> None:
+        assert level_labels([10, 280], [40, 40], right=300, gap=6) == [
+            (0, 10),
+            (1, 260),
+        ]
+
+    def test_a_label_the_shifted_last_one_reaches_is_left_out(self) -> None:
+        assert level_labels([220, 280], [40, 40], right=300, gap=6) == [(1, 260)]
+
+    def test_one_level(self) -> None:
+        assert level_labels([10], [40], right=300, gap=6) == [(0, 10)]
+
+    def test_no_levels(self) -> None:
+        assert level_labels([], [], right=300, gap=6) == []
+
+
 class TestGraphPaint:
     def test_draws_the_line_in_the_accent_colour(self, app: QApplication) -> None:
         graph = LengthGraph()
@@ -1382,6 +1432,34 @@ class TestGraphPaint:
         assert len(found) == len(expected)
         for x, at in zip(found, expected, strict=True):
             assert abs(x - at) <= 1.5
+
+    def test_a_short_level_drops_its_label_but_keeps_its_line(
+        self, app: QApplication
+    ) -> None:
+        graph = LengthGraph()
+        graph.resize(WIDTH - 40, HEIGHT)
+        points = tuple((i, -0.04 * i) for i in range(53))
+        graph.set_graph(Graph(10.0, points, (), ""))
+        plain = graph.grab().toImage()
+
+        graph.set_graph(Graph(10.0, points, ISSUE_LEVELS, ""))
+
+        assert [text for text, _ in graph.level_labels()] == ["1.6 mm", "0.1 mm"]
+        assert len(changed_columns(plain, graph.grab().toImage(), graph)) == 2
+
+    def test_the_last_label_stays_inside_the_plot(self, app: QApplication) -> None:
+        graph = LengthGraph()
+        graph.resize(WIDTH - 40, HEIGHT)
+        points = tuple((i, -0.04 * i) for i in range(61))
+
+        graph.set_graph(Graph(10.0, points, ((0, 1.6), (60, 0.1)), ""))
+
+        labels = graph.level_labels()
+        metrics = QFontMetricsF(small(graph.font()))
+        text, left = labels[-1]
+        assert text == "0.1 mm"
+        right = graph.plot_rect().right()
+        assert left + metrics.horizontalAdvance(text) <= right
 
     def test_without_points_says_why_and_draws_no_ticks(
         self, app: QApplication
