@@ -499,19 +499,21 @@ class TestCopperOnLayer:
         assert line.arc_centre is None
 
     @pytest.mark.parametrize(
-        ("degrees", "end"),
+        ("size", "degrees", "end"),
         [
-            (0.0, (2.0, 3.55)),
+            ((0.6, 1.7), 0.0, (2.0, 3.55)),
             # KiCad turns a pad anticlockwise on screen, with y down.
-            (90.0, (2.55, 3.0)),
-            (45.0, (2.0 + 0.55 / math.sqrt(2), 3.0 + 0.55 / math.sqrt(2))),
+            ((0.6, 1.7), 90.0, (2.55, 3.0)),
+            ((0.6, 1.7), 45.0, (2.0 + 0.55 / math.sqrt(2), 3.0 + 0.55 / math.sqrt(2))),
+            ((1.7, 0.6), 0.0, (2.55, 3.0)),
+            ((1.7, 0.6), 90.0, (2.0, 3.55)),
         ],
     )
     def test_a_slot_reads_as_a_capsule_turned_with_its_pad(
-        self, degrees: float, end: Point2
+        self, size: tuple[float, float], degrees: float, end: Point2
     ) -> None:
-        # 0.6 x 1.7 mm, long along the pad's y: its round ends' centres
-        # are (1.7 - 0.6) / 2 from its centre.
+        # A 0.6 mm wide slot 1.7 mm long: its round ends' centres are
+        # (1.7 - 0.6) / 2 from its centre.
         slot = kipy_pad(
             "slot",
             "GND",
@@ -520,7 +522,7 @@ class TestCopperOnLayer:
             layers=(BL.BL_F_Cu, BL.BL_B_Cu),
             pad_type=PadType.PT_PTH,
         )
-        slot.padstack.drill.diameter = Vector2.from_xy(nm(0.6), nm(1.7))
+        slot.padstack.drill.diameter = Vector2.from_xy(nm(size[0]), nm(size[1]))
         slot.padstack.drill.shape = DrillShape.DS_OBLONG
         slot.padstack.angle = Angle.from_degrees(degrees)
 
