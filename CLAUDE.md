@@ -75,12 +75,12 @@ The optimizer's floating-point result differs between platforms (BLAS, CPU), so 
 
 ### Test speed
 
-A slow suite slows every edit-test cycle for the person running it. Treat test run time as a requirement, not a detail.
+A slow suite slows every edit-test cycle for the person running it, so keep test run time down when adding or changing tests.
 
-- `./run test` (the fast tier) finishes in under 10 s wall-clock.
-- No test in the fast tier takes more than 1 s on its own, setup included. Measure with `./run test -n0 --durations=10`, which rebuilds the Rust extension first; the parallel run hides slow tests.
+- `./run test` (the fast tier) aims to finish in under 10 s wall-clock, and each of its tests in under 1 s, setup included. These are targets, not merge gates: wall time varies with the machine's load.
+- To find slow tests, run `./run test -n0 --durations=10`, which rebuilds the Rust extension first; the parallel run hides slow tests.
 - Make a slow test faster before marking it `slow`: coarser optimizer settings, a smaller scenario, a fake instead of the real thing. Mark it `slow` only when it needs the real thing.
-- Every change that adds or modifies tests checks the durations above and reports the fast-tier time.
+- A change that adds or modifies tests reports the test time from a run it makes anyway, such as `./run check`; it never reruns the suite only to time it.
 
 ## Review
 
