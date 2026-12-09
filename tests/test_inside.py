@@ -2517,3 +2517,51 @@ def test_a_place_joined_to_a_pinned_end_by_arc_chords_is_refused() -> None:
     found = refused(lambda: start(along_the_arc(PROBE_INSIDE)))
 
     assert {v.obstacle for v in found} == {"via w"}
+
+
+def graphic_arc_via(inside: float) -> RunResult:
+    """A moving via `inside` its clearance of a copper graphic quarter arc of
+    BEND_RADIUS about the origin, at a chord's middle on its concave side."""
+    d = BEND_RADIUS / math.sqrt(2)
+    arc = kipy_board_arc(
+        (BEND_RADIUS, 0.0), (d, d), (0.0, BEND_RADIUS), width=GRAPHIC_WIDTH
+    )
+    snap = layer_snapshot(FakeBoard(shapes=[arc]), "F.Cu")
+    probe = build_via_obstacles([snap], scenarios.through_via("v", "V", (0.0, 0.0)))
+    assert isinstance(probe, Obstacles)
+    (item,) = probe.items
+    radius = BEND_RADIUS - item.inflation - GRAPHIC_WIDTH / 2 + inside
+    angle = TESSELLATED * 8.5
+    via = scenarios.through_via(
+        "v", "V", (radius * math.cos(angle), radius * math.sin(angle))
+    )
+    given = ViaInput(
+        via, (), build_via_obstacles([snap], via), PAIR_CLEARANCE, own_vias=()
+    )
+    return optimize_chains([], scenarios.PARAMS, START_ONLY, vias=[given], pair_gaps={})
+
+
+def test_a_via_at_clearance_inside_a_copper_graphic_arc_starts() -> None:
+    graphic_arc_via(0.0)
+
+
+def test_a_via_inside_a_copper_graphic_arc_beyond_its_allowance_is_refused() -> None:
+    found = refused(lambda: graphic_arc_via(BEND_INSIDE))
+
+    assert {v.obstacle for v in found} == {"copper shape arc"}
+
+
+def test_a_chain_inside_a_filled_copper_circle_is_refused() -> None:
+    # Where the stroke's concave side would be let off, the fill covers it.
+    circle = kipy_circle((0.0, 0.0), BEND_RADIUS, filled=True, width=GRAPHIC_WIDTH)
+    field = build_obstacles(
+        layer_snapshot(FakeBoard(shapes=[circle]), "F.Cu"), "SIG", PAIR_WIDTH
+    )
+    (item,) = field.items
+    tip = BEND_RADIUS - item.inflation - GRAPHIC_WIDTH / 2
+
+    chain = by_the_bend(field, CIRCLE_CHORD * 8.5, tip, out=False)
+
+    found = refused(lambda: start(chain))
+
+    assert {v.obstacle for v in found} == {"copper shape circle"}
