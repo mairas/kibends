@@ -30,6 +30,12 @@
 //! What the members and moving vias see of static copper is searched once
 //! per asker and kept between evaluations (`neighbours::StaticList`), as
 //! `neighbours::NeighbourList` keeps what the members see of each other.
+//! A burst's checks keep the (edge, piece) pairs they test the same way
+//! (`EdgeList`): searched with a skin to spare, the last two searches are
+//! reused while nothing has moved past the skin, so that a line search's
+//! trials and the probes near its start, which alternate, each find
+//! theirs. A listed pair that no longer comes near tests clear, so the
+//! answers are a search's bit for bit.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -42,7 +48,7 @@ use crate::field::pairs::{
 };
 use crate::field::smooth::{SMOOTH_REACH, smooth_reach};
 use crate::geometry::{V2, offset};
-use crate::neighbours::NeighbourList;
+use crate::neighbours::{NeighbourList, moved};
 use crate::numeric::maximum;
 use crate::parallel::{CHUNK, chunks};
 
@@ -192,6 +198,51 @@ fn gathered(queries: &[&[V2]], members: &[usize]) -> (Vec<V2>, Vec<usize>, Vec<(
         bounds.push((first, points.len()));
     }
     (points, owner, bounds)
+}
+
+/// Each polyline's edges' starts and ends.
+fn edge_ends<'a>(polylines: &[&'a [V2]]) -> (Vec<&'a [V2]>, Vec<&'a [V2]>) {
+    let starts = polylines
+        .iter()
+        .map(|p| &p[..p.len().saturating_sub(1)])
+        .collect();
+    let ends = polylines
+        .iter()
+        .map(|p| p.get(1..).unwrap_or(&[]))
+        .collect();
+    (starts, ends)
+}
+
+/// The searches an `EdgeList` keeps.
+const LISTS_KEPT: usize = 2;
+
+/// The (edge, piece) pairs `Seen::segments_clear_listed` tests, kept
+/// between its calls: searched at some shapes with `skin` to spare, they
+/// hold every pair that may enter while no vertex has moved farther than
+/// `skin` since, as a segment between two moved ends lies within the
+/// farther move of where it was.
+#[derive(Clone, Debug)]
+pub struct EdgeList {
+    skin: f64,
+    found: Vec<EdgesFound>,
+}
+
+#[derive(Clone, Debug)]
+struct EdgesFound {
+    points: Vec<V2>,
+    flat: Vec<V2>,
+    tolerance: f64,
+    pairs: Vec<Pairs>,
+}
+
+impl EdgeList {
+    /// An empty list that searches with `skin` mm to spare.
+    pub fn new(skin: f64) -> Self {
+        Self {
+            skin,
+            found: Vec::with_capacity(LISTS_KEPT),
+        }
+    }
 }
 
 /// The largest of `values`, NaN if any is, as numpy's `max` takes it;
@@ -593,21 +644,97 @@ impl Seen {
         flat: &[V2],
         tolerance: f64,
     ) -> Vec<EdgesClear> {
+        let pairs = self.all_edge_pairs(polylines, flat, tolerance, 0.0);
+        self.segments_clear_of(polylines, flat, tolerance, &pairs)
+    }
+
+    /// `segments_clear`, its pairs taken from `list` while no vertex of
+    /// `polylines` nor of `flat` has moved farther than the list's skin
+    /// since it searched, else searched again into it here. A listed pair
+    /// that no longer comes near is tested and found clear, so the answers
+    /// are those of `segments_clear` bit for bit.
+    pub fn segments_clear_listed(
+        &self,
+        list: &mut EdgeList,
+        polylines: &[&[V2]],
+        flat: &[V2],
+        tolerance: f64,
+    ) -> Vec<EdgesClear> {
+        let points: Vec<V2> = polylines.iter().flat_map(|p| p.iter().copied()).collect();
+        let finite = points
+            .iter()
+            .chain(flat)
+            .all(|p| p.x.is_finite() && p.y.is_finite());
+        if !finite {
+            return self.segments_clear(polylines, flat, tolerance);
+        }
+        let near = |found: &EdgesFound| {
+            found.tolerance == tolerance
+                && found.points.len() == points.len()
+                && found.flat.len() == flat.len()
+                && moved(&points, &found.points) <= list.skin
+                && moved(flat, &found.flat) <= list.skin
+        };
+        let at = match list.found.iter().position(near) {
+            Some(at) => at,
+            None => {
+                if list.found.len() == LISTS_KEPT {
+                    list.found.pop();
+                }
+                list.found.insert(
+                    0,
+                    EdgesFound {
+                        pairs: self.all_edge_pairs(polylines, flat, tolerance, list.skin),
+                        points,
+                        flat: flat.to_vec(),
+                        tolerance,
+                    },
+                );
+                0
+            }
+        };
+        // The last used first, so that the least recently used goes.
+        list.found[..=at].rotate_right(1);
+        let pairs = &list.found[0].pairs;
+        self.segments_clear_of(polylines, flat, tolerance, pairs)
+    }
+
+    /// Each layer's `edge_pairs` at `polylines` and `flat`, searched with
+    /// `spare` more on each side.
+    fn all_edge_pairs(
+        &self,
+        polylines: &[&[V2]],
+        flat: &[V2],
+        tolerance: f64,
+        spare: f64,
+    ) -> Vec<Pairs> {
+        let (starts_of, ends_of) = edge_ends(polylines);
+        self.layers
+            .iter()
+            .map(|layer| {
+                let (a, owner, _) = gathered(&starts_of, &layer.members);
+                let (b, _, _) = gathered(&ends_of, &layer.members);
+                self.edge_pairs(layer, &a, &b, &owner, flat, tolerance, spare)
+            })
+            .collect()
+    }
+
+    /// `segments_clear` over each layer's `pairs`, among them every pair
+    /// that enters.
+    fn segments_clear_of(
+        &self,
+        polylines: &[&[V2]],
+        flat: &[V2],
+        tolerance: f64,
+        pairs: &[Pairs],
+    ) -> Vec<EdgesClear> {
         let mut answers = vec![EdgesClear::default(); self.within.len()];
-        let starts_of: Vec<&[V2]> = polylines
-            .iter()
-            .map(|p| &p[..p.len().saturating_sub(1)])
-            .collect();
-        let ends_of: Vec<&[V2]> = polylines
-            .iter()
-            .map(|p| p.get(1..).unwrap_or(&[]))
-            .collect();
-        for layer in &self.layers {
-            let (a, owner, bounds) = gathered(&starts_of, &layer.members);
+        let (starts_of, ends_of) = edge_ends(polylines);
+        for (layer, pairs) in self.layers.iter().zip(pairs) {
+            let (a, _, bounds) = gathered(&starts_of, &layer.members);
             let (b, _, _) = gathered(&ends_of, &layer.members);
             let mut crossing = vec![false; a.len()];
             let mut found = EdgesClear::default();
-            let pairs = self.edge_pairs(layer, &a, &b, &owner, flat, tolerance);
             if !pairs.is_empty() {
                 let (starts, along) = self.shapes(flat, &pairs.piece);
                 let segment_a: Vec<V2> = pairs.point.iter().map(|&s| a[s]).collect();
@@ -660,12 +787,15 @@ impl Seen {
     /// from a[k] to b[k], of the member `owner` gives by its place on the
     /// layer, may come within the piece's inflation less `tolerance` of a
     /// piece the member sees, and each pair's inflation; by edge, then by
-    /// the piece's edge as the layer lists them.
+    /// the piece's edge as the layer lists them. With `spare`, among them
+    /// too every pair that may so come within it once the edge's ends and
+    /// the piece's have each moved by up to `spare`.
     ///
     /// Each member's largest inflation bounds every inflation it sees a
     /// piece with, so its edges are searched whole, by the boxes around
     /// both their ends, within that less `tolerance`; a member that keeps
     /// no more than `tolerance` enters nothing and searches nowhere.
+    #[allow(clippy::too_many_arguments)]
     fn edge_pairs(
         &self,
         layer: &SeenLayer,
@@ -674,12 +804,13 @@ impl Seen {
         owner: &[usize],
         flat: &[V2],
         tolerance: f64,
+        spare: f64,
     ) -> Pairs {
         let radius: Vec<f64> = layer
             .members
             .iter()
             .map(|&i| match self.within[i] - tolerance {
-                reach if reach > 0.0 => reach + ROUND_OFF,
+                reach if reach > 0.0 => reach + ROUND_OFF + 2.0 * spare,
                 _ => f64::NEG_INFINITY,
             })
             .collect();
@@ -1109,7 +1240,7 @@ mod tests {
         let a: Vec<V2> = flat.iter().copied().step_by(2).collect();
         let b: Vec<V2> = flat.iter().copied().skip(1).step_by(2).collect();
         let owner: Vec<usize> = (0..a.len()).collect();
-        let pairs = seen.edge_pairs(layer, &a, &b, &owner, flat, tolerance);
+        let pairs = seen.edge_pairs(layer, &a, &b, &owner, flat, tolerance, 0.0);
         pairs.point.into_iter().zip(pairs.piece).collect()
     }
 
@@ -1146,6 +1277,71 @@ mod tests {
         assert!(clear[0].edge.is_empty());
         assert_eq!(clear[1], entering(4, 2, -0.3));
         assert_eq!(clear[2], entering(2, 1, -0.3));
+    }
+
+    #[test]
+    fn a_listed_check_answers_as_a_search_within_its_skin_and_past_it() {
+        const TRACKS: usize = 30;
+        const VERTICES: usize = 5;
+        const SKIN: f64 = 0.05;
+        let mut random = Random(0x2545_f491_4f6c_dd1d);
+        let tracks: Vec<Track> = (0..TRACKS)
+            .map(|k| Track {
+                first: k * VERTICES,
+                vertices: VERTICES,
+                layer: "F".into(),
+                net: k,
+                kind: k % 2,
+            })
+            .collect();
+        let viewers: Vec<Viewer> = tracks
+            .iter()
+            .map(|t| Viewer {
+                layer: "F".into(),
+                net: t.net,
+                kind: t.kind,
+                exempt: vec![],
+            })
+            .collect();
+        let seen = Seen::new(
+            &tracks,
+            &viewers,
+            vec![vec![0.2, 0.3], vec![0.3, 0.45]],
+            &vec![Pieces::default(); TRACKS],
+        );
+        let mut flat = Vec::new();
+        for _ in 0..TRACKS {
+            let mut at = random.point(4.0);
+            for _ in 0..VERTICES {
+                flat.push(at);
+                at = at + V2::new(random.uniform(-0.6, 0.6), random.uniform(-0.6, 0.6));
+            }
+        }
+        let mut list = EdgeList::new(SKIN);
+        let (mut crossing, mut reused) = (0, 0);
+        // Steps within the skin of where the list searched, and some past
+        // it, away from the last search and back to an earlier one.
+        for step in 0..40 {
+            let size = if step % 5 == 4 {
+                4.0 * SKIN
+            } else {
+                SKIN / 3.0
+            };
+            let moved: Vec<V2> = flat
+                .iter()
+                .map(|&p| p + V2::new(random.uniform(-size, size), random.uniform(-size, size)))
+                .collect();
+            let queries: Vec<&[V2]> = moved.chunks(VERTICES).collect();
+            let answers = seen.segments_clear_listed(&mut list, &queries, &moved, 0.0);
+            assert_eq!(answers, seen.segments_clear(&queries, &moved, 0.0));
+            crossing += answers.iter().filter(|a| !a.edge.is_empty()).count();
+            reused += usize::from(list.found[0].flat != moved);
+            if step % 10 != 9 {
+                flat = moved;
+            }
+        }
+        assert!(crossing > 0);
+        assert!(reused > 20);
     }
 
     /// Four members on one layer: two of kind 1, which keep 2 mm from each
