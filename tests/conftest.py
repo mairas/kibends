@@ -4,6 +4,7 @@ FakeBoard and the kipy builders are adapted from kistitch's
 tests/test_snapshot.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
+import functools
 import itertools
 import math
 from collections import Counter
@@ -34,7 +35,16 @@ from kipy.geometry import ArcStartMidEnd, PolygonWithHoles, PolyLineNode, Vector
 from kipy.project_types import NetClass
 from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
-from kipy.proto.board.board_types_pb2 import PadType, ViaType, ZoneType
+from kipy.proto.board.board_types_pb2 import Pad as PadProto
+from kipy.proto.board.board_types_pb2 import (
+    PadStack,
+    PadStackLayer,
+    PadStackType,
+    PadType,
+    ViaType,
+    ZoneType,
+)
+from kipy.proto.board.board_types_pb2 import Via as ViaProto
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.commands.editor_commands_pb2 import (
     AddToSelection,
@@ -54,7 +64,7 @@ from kipy.proto.common.types import base_types_pb2, project_settings_pb2
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentSpecifier
 from kipy.util.proto import pack_any
 from kipy.wrapper import Wrapper
-from loguru import logger
+from loguru import _better_exceptions, logger
 
 import kibends.optimize as optimize_module
 from kibends import _core, run_log
@@ -188,6 +198,15 @@ def first_check(
 _LISTENERS: list[list[str]] = []
 """The lists each `FALLBACK_WARNING` is added to: one for each test and
 each fixture setup in progress."""
+
+# Each `logger.add` builds an exception formatter that looks up the library
+# directories through sysconfig, about 3 ms. They do not change within a run,
+# and smooth runs, the `log` fixture and the panel's workers add sinks
+# thousands of times across the suite.
+_formatter = _better_exceptions.ExceptionFormatter
+_formatter._get_lib_dirs = staticmethod(  # pyright: ignore[reportPrivateUsage]
+    functools.cache(_formatter._get_lib_dirs)  # pyright: ignore[reportPrivateUsage]
+)
 
 _SINK: list[int] = []
 """The session's one fallback sink. Loguru's `add` costs a few
@@ -669,6 +688,18 @@ def kipy_group(name: str, items: Sequence[kbt.BoardItem]) -> kbt.Group:
     return g
 
 
+def _normal_padstack(padstack: PadStack) -> PadStackLayer:
+    """Make `padstack` the normal one with its front copper layer, as kipy's
+    `Pad()` and `Via()` do, and return that layer. kipy's `PadStack.type`
+    setter lists every copper layer through protobuf's enum lookups, about a
+    millisecond a call, which adds up over the thousands of pads and vias the
+    tests build."""
+    padstack.type = PadStackType.PST_NORMAL
+    layer = padstack.copper_layers.add()
+    layer.layer = BL.BL_F_Cu
+    return layer
+
+
 def kipy_pad(
     pad_id: str,
     net: str,
@@ -681,7 +712,8 @@ def kipy_pad(
     drill: float = 0.0,
     number: str = "1",
 ) -> kbt.Pad:
-    p = kbt.Pad()
+    p = kbt.Pad(proto_ref=PadProto())
+    _normal_padstack(p.proto.pad_stack)
     p.proto.id.value = pad_id
     p.proto.net.name = net
     p.proto.type = pad_type
@@ -709,12 +741,11 @@ def kipy_via(
     via_type: ViaType.ValueType = ViaType.VT_THROUGH,
     span: tuple[BL.ValueType, BL.ValueType] = (BL.BL_F_Cu, BL.BL_B_Cu),
 ) -> kbt.Via:
-    v = kbt.Via()
+    v = kbt.Via(proto_ref=ViaProto())
+    _normal_padstack(v.proto.pad_stack).size.CopyFrom(vec(diameter, diameter).proto)
     v.proto.id.value = via_id
     v.net = kbt.Net(name=net)
     v.position = vec(x, y)
-    v.padstack.proto.copper_layers.add()
-    v.diameter = nm(diameter)
     v.drill_diameter = nm(drill)
     v.locked = locked
     v.type = via_type
