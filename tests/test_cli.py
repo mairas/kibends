@@ -67,7 +67,7 @@ from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.geometry import Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
-from kipy.proto.board.board_types_pb2 import PadType, ViaType
+from kipy.proto.board.board_types_pb2 import DrillShape, PadType, ViaType
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.util.board_layer import iter_copper_layers
 from loguru import logger
@@ -5405,6 +5405,22 @@ class TestViaClasses:
         ground, two = sorted(optimized.static_pads)
         assert (ground.net, ground.drill, ground.clearance) == ("GND", 0.3, CLEARANCE)
         assert two.net == "PWR"
+
+    def test_a_slotted_pad_is_static_with_its_slot(
+        self, connect: Connector, optimized: Optimized
+    ) -> None:
+        board = moving_via_board()
+        slot = pth("slot", "GND", (1, 8))
+        slot.padstack.drill.diameter = vec(0.6, 1.7)
+        slot.padstack.drill.shape = DrillShape.DS_OBLONG
+        board.pads.append(slot)
+        connect.to(board)
+
+        run("--dry-run")
+
+        (pad,) = optimized.static_pads
+        assert pad.drill == pytest.approx(0.6)
+        assert pad.slot == pytest.approx((0.0, 0.55))
 
     def test_without_attraction_no_pad_is_static_nor_read_for(
         self, connect: Connector, optimized: Optimized, pad_reads: list[bool]

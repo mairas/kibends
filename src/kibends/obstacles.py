@@ -51,7 +51,7 @@ import numpy as np
 import shapely
 from loguru import logger
 from numpy.typing import NDArray
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
@@ -146,7 +146,8 @@ class ObstacleKind(enum.Enum):
 
     COPPER = enum.auto()
     HOLE = enum.auto()
-    """A pad's or via's drill, its centre the geometry."""
+    """A pad's or via's drill: the geometry is its centre, or for a slot
+    the segment between the centres of its round ends."""
     KEEPOUT = enum.auto()
 
 
@@ -169,9 +170,6 @@ class Obstacle:
     """The net of the copper a plated hole is drilled through, its pad's or
     via's; None for an unplated hole, which keeps the hole clearance from
     copper of any net, and for any other obstacle."""
-    oval: bool = False
-    """Whether it is a hole that is not round, held as a circle of its long
-    axis: the start check leaves it to KiCad's DRC."""
     arc_centre: Point2 | None = None
     """For a track read from an arc, held as the arc's chords, or a copper
     arc or circle, held as a buffer of its chords, the arc's centre
@@ -562,6 +560,7 @@ def _read_layer(snapshot: LayerSnapshot) -> _core.BoardLayer:
         [p.net for p in pads],
         np.array([p.position for p in pads], dtype=float).reshape(-1, 2),
         np.array([p.drill for p in pads], dtype=float),
+        np.array([p.slot for p in pads], dtype=float).reshape(-1, 2),
         np.array([p.kind is not PadKind.NPTH for p in pads], dtype=np.bool_),
         np.array(
             [
@@ -773,13 +772,13 @@ def _items_of(
                 )
             case _Source.PAD_HOLE:
                 pad = s.pads[index]
+                start, end = pad.hole_ends
                 item = Obstacle(
                     f"hole of pad {pad.name}",
-                    Point(pad.position),
+                    Point(start) if start == end else LineString([start, end]),
                     inflation,
                     kind=ObstacleKind.HOLE,
                     owner=None if pad.kind is PadKind.NPTH else pad.net,
-                    oval=pad.oval_drill,
                 )
             case _Source.VIA_HOLE:
                 v = s.vias[index]

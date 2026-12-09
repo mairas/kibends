@@ -176,10 +176,10 @@ class BoardLayer:
         r"""
         Whether the layer has the board outline: Edge.Cuts is closed.
         """
-    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
+    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_slots: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
         r"""
         The layer `name` of `ordinal`: its pads, each with its net,
-        position, drill, whether plated, clearance override (NaN for none)
+        position, drill, slot (`build::Pad`), whether plated, clearance override (NaN for none)
         and the index of its copper among `pad_shapes`, -1 for none; its
         tracks' nets, widths and centrelines; its vias; its graphics' nets
         and shapes; its keepouts of tracks and of vias; the board outline,
@@ -1220,14 +1220,14 @@ class ViaPairs:
         r"""
         Per via, the problem's vias it pairs with.
         """
-    def __new__(cls, vias: typing.Sequence[Via], grounds: typing.Sequence[builtins.bool], spreads: typing.Sequence[builtins.bool], clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], apart: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], statics: typing.Sequence[Via], static_grounds: typing.Sequence[builtins.bool], static_clearances: typing.Sequence[builtins.float], pad_positions: typing.Sequence[tuple[builtins.float, builtins.float]], pad_drills: typing.Sequence[builtins.float], pad_nets: typing.Sequence[builtins.str], pad_grounds: typing.Sequence[builtins.bool], pad_clearances: typing.Sequence[builtins.float], params: energy.EnergyParams, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> ViaPairs:
+    def __new__(cls, vias: typing.Sequence[Via], grounds: typing.Sequence[builtins.bool], spreads: typing.Sequence[builtins.bool], clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], apart: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], statics: typing.Sequence[Via], static_grounds: typing.Sequence[builtins.bool], static_clearances: typing.Sequence[builtins.float], pad_positions: typing.Sequence[tuple[builtins.float, builtins.float]], pad_drills: typing.Sequence[builtins.float], pad_slots: typing.Sequence[tuple[builtins.float, builtins.float]], pad_nets: typing.Sequence[builtins.str], pad_grounds: typing.Sequence[builtins.bool], pad_clearances: typing.Sequence[builtins.float], params: energy.EnergyParams, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> ViaPairs:
         r"""
         The moving `vias`, each a ground via or not and spreading or not,
         with its netclass clearance and zones, keeping the distances `apart` gives from each
         other; the `statics`, each a ground via or not with its netclass
         clearance; and the plated through-hole pads standing still, by
-        their centres, drill diameters, nets, whether each is on a ground
-        net and their netclass clearances.
+        their centres, drill diameters, slots (`pairs::PairPad::slot`),
+        nets, whether each is on a ground net and their netclass clearances.
         """
     def kept(self, k: builtins.int, other: Via, clearance: builtins.float) -> typing.Optional[builtins.float]:
         r"""

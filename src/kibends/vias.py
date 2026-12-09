@@ -228,12 +228,15 @@ class StaticPad(NamedTuple):
     position: Point2
     """Its centre, mm."""
     drill: float
-    """Its drill's diameter, mm."""
+    """The diameter of its hole's round ends, mm (`snapshot.Pad.drill`)."""
     net: str
     ground: bool
     """Whether it is on a ground net."""
     clearance: float
     """Its net's netclass clearance, mm."""
+    slot: Point2 = (0.0, 0.0)
+    """Half its slot's segment, mm (`snapshot.Pad.slot`); none for a round
+    drill."""
 
 
 class PairKind(enum.IntEnum):

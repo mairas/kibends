@@ -1315,7 +1315,9 @@ def _static_pads(
     if not ground:
         return ()
     pads = {
-        p.id: StaticPad(p.position, p.drill, p.net, p.net in ground, s.clearance(p.net))
+        p.id: StaticPad(
+            p.position, p.drill, p.net, p.net in ground, s.clearance(p.net), p.slot
+        )
         for s in snapshots.values()
         for p in s.pads
         if p.kind is PadKind.PTH and p.net

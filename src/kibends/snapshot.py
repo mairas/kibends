@@ -38,6 +38,11 @@ Each net's clearance is its netclass's. Between the two nets of a diff
 pair whose netclass sets a diff-pair gap narrower than its clearance, the
 clearance is that gap instead (`pair_gaps`), as KiCad's DRC applies it.
 
+A pad's drill is a capsule, as KiCad builds a hole: the segment between
+the centres of its round ends, inflated by half its width (`Pad.drill`,
+`Pad.slot`). A round drill is one of no length; a slot is turned with
+its pad (`_drill`).
+
 Copper of no net reads with the empty net name and counts as one net, as
 KiCad's DRC counts it, but copper text matches no net (`TEXT_NET`) and a
 zone with no net connects nothing (`_zone_net`).
@@ -78,6 +83,7 @@ from kipy.project_types import NetClass
 from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_types_pb2 import (
     BoardLayer,
+    DrillShape,
     PadType,
     RuleAreaSettings,
     ZoneType,
@@ -159,11 +165,21 @@ class Pad:
     kind: PadKind
     position: Point2
     drill: float
+    """The diameter of its hole's round ends, mm: a slot's short axis;
+    0 for no hole."""
     shape: BaseGeometry | None
     clearance_override: float | None = None
-    oval_drill: bool = False
-    """Whether its drill is not round, which `drill` reads as a circle of
-    its long axis."""
+    slot: Point2 = (0.0, 0.0)
+    """Half the segment between the centres of its hole's round ends, from
+    `position`, mm in the board frame; none for a round drill."""
+
+    @property
+    def hole_ends(self) -> tuple[Point2, Point2]:
+        """The ends of the segment its hole is `drill` wide around: the
+        centres of a slot's round ends, `position` twice for a round
+        drill."""
+        (x, y), (dx, dy) = self.position, self.slot
+        return (x - dx, y - dy), (x + dx, y + dy)
 
 
 @dataclass(frozen=True, eq=False)
@@ -1060,7 +1076,7 @@ def _read_pads(
     }
     out: list[Pad] = []
     for p in pads:
-        drill = p.padstack.drill.diameter
+        drill, slot = _drill(p.padstack)
         parent = p.parent.value if p.parent is not None else None
         override = _clearance_override(p.proto, "copper_clearance_override")
         if override is None and parent is not None:
@@ -1073,14 +1089,31 @@ def _read_pads(
                 net=p.net.name,
                 kind=_pad_kind(p.pad_type),
                 position=_mm(p.position),
-                # Oval drills: the larger axis is the conservative clearance.
-                drill=max(drill.x, drill.y) / NM_PER_MM,
+                drill=drill,
                 shape=None,
                 clearance_override=override,
-                oval_drill=drill.x != drill.y,
+                slot=slot,
             )
         )
     return tuple(out)
+
+
+def _drill(padstack: kbt.PadStack) -> tuple[float, Point2]:
+    """A pad's drill as a capsule (`Pad.drill`, `Pad.slot`), as KiCad's
+    `PAD::BuildEffectiveShapes` builds its hole: a round drill's diameter is
+    its x size, and a slot's segment runs along its long axis, turned with
+    the pad as `RotatePoint` turns it, anticlockwise on screen with y down."""
+    size = padstack.drill.diameter
+    x = size.x
+    y = x if padstack.drill.shape == DrillShape.DS_CIRCLE else size.y
+    width = min(x, y)
+    half_x, half_y = (x - width) / 2, (y - width) / 2
+    angle = math.radians(padstack.angle.degrees)
+    cos, sin = math.cos(angle), math.sin(angle)
+    return width / NM_PER_MM, (
+        (half_x * cos + half_y * sin) / NM_PER_MM,
+        (half_y * cos - half_x * sin) / NM_PER_MM,
+    )
 
 
 def circle_centre(a: Point2, b: Point2, c: Point2) -> Point2 | None:

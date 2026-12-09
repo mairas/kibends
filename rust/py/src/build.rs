@@ -100,7 +100,7 @@ fn shapes_of(shapes: &Shapes, count: usize) -> PyResult<Vec<Shape>> {
 #[pymethods]
 impl BoardLayer {
     /// The layer `name` of `ordinal`: its pads, each with its net,
-    /// position, drill, whether plated, clearance override (NaN for none)
+    /// position, drill, slot (`build::Pad`), whether plated, clearance override (NaN for none)
     /// and the index of its copper among `pad_shapes`, -1 for none; its
     /// tracks' nets, widths and centrelines; its vias; its graphics' nets
     /// and shapes; its keepouts of tracks and of vias; the board outline,
@@ -109,7 +109,7 @@ impl BoardLayer {
     /// the other net of its diff pair (`rules::PairGap`).
     #[new]
     #[pyo3(signature = (
-        name, ordinal, pad_nets, pad_positions, pad_drills, pad_plated,
+        name, ordinal, pad_nets, pad_positions, pad_drills, pad_slots, pad_plated,
         pad_overrides, pad_shape_of, pad_shapes, track_nets, track_widths,
         track_shapes, vias, graphic_nets, graphic_shapes, track_keepouts,
         via_keepouts, outline, clearances, default_clearance, pair_gaps,
@@ -121,6 +121,7 @@ impl BoardLayer {
         pad_nets: Vec<String>,
         pad_positions: PyReadonlyArray2<'_, f64>,
         pad_drills: PyReadonlyArray1<'_, f64>,
+        pad_slots: PyReadonlyArray2<'_, f64>,
         pad_plated: BoolArg<'_>,
         pad_overrides: PyReadonlyArray1<'_, f64>,
         pad_shape_of: IntpArg<'_>,
@@ -140,6 +141,7 @@ impl BoardLayer {
     ) -> PyResult<Self> {
         let positions = points_of(&pad_positions)?;
         let drills = floats_of(&pad_drills);
+        let slots = points_of(&pad_slots)?;
         let plated = flags_of(&pad_plated);
         let overrides = floats_of(&pad_overrides);
         let shape_of = pad_shape_of.0.as_array().to_vec();
@@ -147,6 +149,7 @@ impl BoardLayer {
             pad_nets.len(),
             positions.len(),
             drills.len(),
+            slots.len(),
             plated.len(),
             overrides.len(),
             shape_of.len(),
@@ -170,6 +173,7 @@ impl BoardLayer {
                     net,
                     position: positions[k],
                     drill: drills[k],
+                    slot: slots[k],
                     plated: plated[k],
                     shape: shape(shape_of[k])?,
                     clearance_override: (!overrides[k].is_nan()).then_some(overrides[k]),

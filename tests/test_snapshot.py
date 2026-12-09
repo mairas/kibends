@@ -41,10 +41,10 @@ from conftest import (
 )
 from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
-from kipy.geometry import Vector2
+from kipy.geometry import Angle, Vector2
 from kipy.project_types import NetClass
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
-from kipy.proto.board.board_types_pb2 import PadType, ViaType, ZoneType
+from kipy.proto.board.board_types_pb2 import DrillShape, PadType, ViaType, ZoneType
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.types import KIID
 from kipy.util.board_layer import iter_copper_layers
@@ -52,7 +52,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 from kibends import snapshot as snapshot_module
-from kibends.chain import NM_PER_MM, AnchoredCopper, SameNetTrack, Segment
+from kibends.chain import NM_PER_MM, AnchoredCopper, Point2, SameNetTrack, Segment
 from kibends.coords import UserFrame
 from kibends.pairs import complementary_net
 from kibends.snapshot import (
@@ -498,7 +498,22 @@ class TestCopperOnLayer:
         assert len(arc.centreline.coords) > 2
         assert line.arc_centre is None
 
-    def test_a_slot_reads_as_its_long_axis_and_not_round(self) -> None:
+    @pytest.mark.parametrize(
+        ("size", "degrees", "end"),
+        [
+            ((0.6, 1.7), 0.0, (2.0, 3.55)),
+            # KiCad turns a pad anticlockwise on screen, with y down.
+            ((0.6, 1.7), 90.0, (2.55, 3.0)),
+            ((0.6, 1.7), 45.0, (2.0 + 0.55 / math.sqrt(2), 3.0 + 0.55 / math.sqrt(2))),
+            ((1.7, 0.6), 0.0, (2.55, 3.0)),
+            ((1.7, 0.6), 90.0, (2.0, 3.55)),
+        ],
+    )
+    def test_a_slot_reads_as_a_capsule_turned_with_its_pad(
+        self, size: tuple[float, float], degrees: float, end: Point2
+    ) -> None:
+        # A 0.6 mm wide slot 1.7 mm long: its round ends' centres are
+        # (1.7 - 0.6) / 2 from its centre.
         slot = kipy_pad(
             "slot",
             "GND",
@@ -506,9 +521,20 @@ class TestCopperOnLayer:
             3,
             layers=(BL.BL_F_Cu, BL.BL_B_Cu),
             pad_type=PadType.PT_PTH,
-            drill=0.6,
         )
-        slot.padstack.drill.diameter = Vector2.from_xy(nm(0.6), nm(1.7))
+        slot.padstack.drill.diameter = Vector2.from_xy(nm(size[0]), nm(size[1]))
+        slot.padstack.drill.shape = DrillShape.DS_OBLONG
+        slot.padstack.angle = Angle.from_degrees(degrees)
+
+        (read,) = snapshot(FakeBoard(pads=[slot])).pads
+
+        assert read.drill == pytest.approx(0.6)
+        ends = sorted(read.hole_ends)
+        mirrored = (2 * 2.0 - end[0], 2 * 3.0 - end[1])
+        assert ends[0] == pytest.approx(min(end, mirrored))
+        assert ends[1] == pytest.approx(max(end, mirrored))
+
+    def test_a_round_drill_reads_as_a_capsule_of_no_length(self) -> None:
         round_hole = kipy_pad(
             "round",
             "GND",
@@ -518,12 +544,13 @@ class TestCopperOnLayer:
             pad_type=PadType.PT_PTH,
             drill=0.8,
         )
+        round_hole.padstack.drill.shape = DrillShape.DS_CIRCLE
+        round_hole.padstack.angle = Angle.from_degrees(30.0)
 
-        read_slot, read_round = snapshot(FakeBoard(pads=[slot, round_hole])).pads
+        (read,) = snapshot(FakeBoard(pads=[round_hole])).pads
 
-        assert read_slot.drill == pytest.approx(1.7)
-        assert read_slot.oval_drill
-        assert not read_round.oval_drill
+        assert read.drill == pytest.approx(0.8)
+        assert read.hole_ends == (read.position, read.position)
 
     def test_pad_shapes_are_read_for_the_snapshot_layer(self) -> None:
         pads = [

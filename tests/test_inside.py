@@ -35,6 +35,7 @@ from kipy.proto.board.board_types_pb2 import PadType
 from scenarios import PAIR_CLEARANCE, PAIR_WIDTH, selected
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry.base import BaseGeometry
 
 import kibends.optimize as optimize_module
 from kibends.bursts import DEFAULT_SETTINGS, INSIDE_TOLERANCE
@@ -1373,25 +1374,29 @@ def test_a_via_overlapping_a_pad_of_its_net_starts() -> None:
     via_over_its_pad(drilled=False)()
 
 
+SLOT_WIDTH = 0.6
 SLOT_LENGTH = 1.7
-"""mm, the long axis of a 0.6 mm wide plated slot, which the snapshot reads
-as a circle of it."""
+"""mm, the axes of a plated slot, long along y."""
 SLOT_PAD = affinity.scale(Point(0.0, 0.0).buffer(1.0), 0.5, 1.05)
 """The slot's pad: copper 1.0 x 2.1 mm round it, long axis along y."""
+SLOT_INSIDE = 0.05
+"""mm a refused via or chain is inside the hole rule of the slot's side."""
 
 
-def slotted(net: str) -> tuple[LayerSnapshot, ...]:
-    """The layers of a through via, each holding a plated slot of `net` at
-    the origin."""
+def slotted(
+    net: str, kind: PadKind = PadKind.PTH, shape: BaseGeometry | None = SLOT_PAD
+) -> tuple[LayerSnapshot, ...]:
+    """The layers of a through via, each holding a slot of `net` at the
+    origin."""
     pad = Pad(
         "p",
         "J1:S1",
         net,
-        PadKind.PTH,
+        kind,
         (0.0, 0.0),
-        SLOT_LENGTH,
-        SLOT_PAD,
-        oval_drill=True,
+        SLOT_WIDTH,
+        shape,
+        slot=(0.0, (SLOT_LENGTH - SLOT_WIDTH) / 2),
     )
     return tuple(
         replace(layer_snapshot(FakeBoard(), name), pads=(pad,))
@@ -1399,16 +1404,16 @@ def slotted(net: str) -> tuple[LayerSnapshot, ...]:
     )
 
 
-SLOT_SIDE = 1.0
-"""mm from the slot's centre to a via's beside its narrow side: its hole
-0.55 mm from the slot's edge, inside hole-to-hole of the circle the slot
-reads as."""
+SLOT_SIDE = SLOT_WIDTH / 2 + 0.55 + scenarios.VIA_DRILL / 2
+"""mm from the slot's centre to a via's beside its narrow side: 0.55 mm
+between the holes, clear of hole-to-hole, but inside it of a circle of the
+slot's long axis."""
 
 
-def test_a_via_beside_a_slot_of_its_net_starts() -> None:
-    # The start check leaves a hole that is not round to KiCad's DRC.
+def via_beside_its_slot(x: float) -> Callable[[], RunResult]:
+    """A moving via of G at (x, 0), beside a plated slot of G."""
     layers = slotted("G")
-    via = scenarios.through_via("v", "G", (SLOT_SIDE, 0.0))
+    via = scenarios.through_via("v", "G", (x, 0.0))
     given = ViaInput(
         via,
         (),
@@ -1417,25 +1422,51 @@ def test_a_via_beside_a_slot_of_its_net_starts() -> None:
         own_net=own_net_stops(layers, via),
         own_vias=own_net_vias(layers, via),
     )
+    return lambda: optimize_chains(
+        [], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={}
+    )
 
-    optimize_chains([], scenarios.PARAMS, SETTINGS, vias=[given], pair_gaps={})
+
+def test_a_via_beside_a_slot_of_its_net_starts() -> None:
+    via_beside_its_slot(SLOT_SIDE)()
 
 
-def test_a_chain_beside_a_slot_of_another_net_starts() -> None:
-    # Clear of the slot's copper, inside the hole clearance of the circle
-    # it reads as.
-    (snap, _) = slotted("GND")
+def test_a_via_inside_hole_to_hole_of_its_net_s_slot_side_is_refused() -> None:
+    keep = SLOT_WIDTH / 2 + HOLE_TO_HOLE + scenarios.VIA_DRILL / 2
+
+    (violation,) = refused(via_beside_its_slot(keep - SLOT_INSIDE))
+
+    assert violation.obstacle == "hole of pad J1:S1"
+    assert violation.depth == pytest.approx(SLOT_INSIDE)
+
+
+def chain_beside_a_hole(x: float) -> Callable[[], RunResult]:
+    """A chain of SIG along x beside an unplated slot of no net."""
+    (snap, _) = slotted("", PadKind.NPTH, None)
     field = build_obstacles(snap, "SIG", PAIR_WIDTH)
-    x = 0.5 + PAIR_CLEARANCE + PAIR_WIDTH / 2 + 0.1
     chain = selected("chain", "SIG", field, (x, -5.0), (x, 5.0))
+    return lambda: optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
 
-    optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+
+SLOT_KEEP = SLOT_WIDTH / 2 + HOLE_CLEARANCE + PAIR_WIDTH / 2
+"""mm a chain's centreline keeps from the slot's segment."""
+
+
+def test_a_chain_beside_a_slot_s_side_starts() -> None:
+    # Inside the hole clearance of a circle of the slot's long axis.
+    chain_beside_a_hole(SLOT_KEEP + 0.01)()
+
+
+def test_a_chain_inside_the_hole_clearance_of_a_slot_s_side_is_refused() -> None:
+    (violation,) = refused(chain_beside_a_hole(SLOT_KEEP - SLOT_INSIDE))
+
+    assert violation.obstacle == "hole of pad J1:S1"
+    assert violation.depth == pytest.approx(SLOT_INSIDE)
 
 
 SLOT_CLEAR = 0.05
 """mm a via beside another net's slot stands beyond SLOT_SIDE: its ring
-clear of the slot's copper, inside the hole clearance of the circle the
-slot reads as."""
+clear of the slot's copper."""
 
 
 def test_a_via_beside_a_slot_of_another_net_starts() -> None:
@@ -2565,3 +2596,22 @@ def test_a_chain_inside_a_filled_copper_circle_is_refused() -> None:
     found = refused(lambda: start(chain))
 
     assert {v.obstacle for v in found} == {"copper shape circle"}
+
+
+def test_a_run_beside_a_slot_keeps_clearance_to_its_side() -> None:
+    # Pinned clear of the slot's ends and pulled toward the line between
+    # them, which passes inside the hole clearance of its side, the chain
+    # settles against the capsule, nearer than a circle of its long axis.
+    (snap, _) = slotted("", PadKind.NPTH, None)
+    field = build_obstacles(snap, "SIG", PAIR_WIDTH)
+    pulled = SLOT_KEEP - 0.2
+    chain = selected("chain", "SIG", field, (pulled, -1.5), (1.5, 0), (pulled, 1.5))
+
+    result = optimize_chains([chain], scenarios.PARAMS, SETTINGS, pair_gaps={})
+
+    (found,) = result.chains
+    line = LineString(found.polyline)
+    reach = (SLOT_LENGTH - SLOT_WIDTH) / 2
+    segment = LineString([(0.0, -reach), (0.0, reach)])
+    assert line.distance(segment) >= SLOT_KEEP - INSIDE_TOLERANCE
+    assert line.distance(Point(0.0, 0.0)) < SLOT_LENGTH / 2 + SLOT_KEEP - SLOT_WIDTH / 2

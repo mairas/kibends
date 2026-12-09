@@ -90,8 +90,8 @@ impl ViaPairs {
     /// with its netclass clearance and zones, keeping the distances `apart` gives from each
     /// other; the `statics`, each a ground via or not with its netclass
     /// clearance; and the plated through-hole pads standing still, by
-    /// their centres, drill diameters, nets, whether each is on a ground
-    /// net and their netclass clearances.
+    /// their centres, drill diameters, slots (`pairs::PairPad::slot`),
+    /// nets, whether each is on a ground net and their netclass clearances.
     #[new]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -106,6 +106,7 @@ impl ViaPairs {
         static_clearances: Vec<f64>,
         pad_positions: Vec<(f64, f64)>,
         pad_drills: Vec<f64>,
+        pad_slots: Vec<(f64, f64)>,
         pad_nets: Vec<String>,
         pad_grounds: Vec<bool>,
         pad_clearances: Vec<f64>,
@@ -128,6 +129,7 @@ impl ViaPairs {
         same_lengths(&[
             pad_positions.len(),
             pad_drills.len(),
+            pad_slots.len(),
             pad_nets.len(),
             pad_grounds.len(),
             pad_clearances.len(),
@@ -135,13 +137,15 @@ impl ViaPairs {
         let pads = pad_positions
             .into_iter()
             .zip(pad_drills)
+            .zip(pad_slots)
             .zip(pad_nets)
             .zip(pad_grounds)
             .zip(pad_clearances)
             .map(
-                |(((((x, y), drill), net), ground), clearance)| pairs::PairPad {
+                |((((((x, y), drill), (dx, dy)), net), ground), clearance)| pairs::PairPad {
                     position: V2::new(x, y),
                     drill,
+                    slot: V2::new(dx, dy),
                     net,
                     ground,
                     clearance,

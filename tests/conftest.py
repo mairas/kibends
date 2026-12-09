@@ -31,12 +31,18 @@ from google.protobuf import any_pb2
 from google.protobuf.message import Message
 from kipy.common_types import Commit, Text, TextBox
 from kipy.errors import ApiError
-from kipy.geometry import ArcStartMidEnd, PolygonWithHoles, PolyLineNode, Vector2
+from kipy.geometry import (
+    Angle,
+    ArcStartMidEnd,
+    PolygonWithHoles,
+    PolyLineNode,
+    Vector2,
+)
 from kipy.project_types import NetClass
 from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
-from kipy.proto.board.board_types_pb2 import Pad as PadProto
 from kipy.proto.board.board_types_pb2 import (
+    DrillShape,
     PadStack,
     PadStackLayer,
     PadStackType,
@@ -44,6 +50,7 @@ from kipy.proto.board.board_types_pb2 import (
     ViaType,
     ZoneType,
 )
+from kipy.proto.board.board_types_pb2 import Pad as PadProto
 from kipy.proto.board.board_types_pb2 import Via as ViaProto
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.commands.editor_commands_pb2 import (
@@ -711,7 +718,11 @@ def kipy_pad(
     pad_type: int = PadType.PT_SMD,
     drill: float = 0.0,
     number: str = "1",
+    slot: tuple[float, float] | None = None,
+    angle: float = 0.0,
 ) -> kbt.Pad:
+    """A pad of a round `drill`, or with `slot`, an oblong drill of those x
+    and y sizes, turned `angle` degrees with the pad."""
     p = kbt.Pad(proto_ref=PadProto())
     _normal_padstack(p.proto.pad_stack)
     p.proto.id.value = pad_id
@@ -722,6 +733,10 @@ def kipy_pad(
     p.proto.pad_stack.layers.extend(layers)
     if drill:
         p.padstack.drill.diameter = vec(drill, drill)
+    if slot is not None:
+        p.padstack.drill.diameter = vec(*slot)
+        p.padstack.drill.shape = DrillShape.DS_OBLONG
+    p.padstack.angle = Angle.from_degrees(angle)
     if override is not None:
         p.proto.copper_clearance_override.value_nm = nm(override)
     if parent is not None:

@@ -16,11 +16,13 @@ field (`obstacles.split_via_obstacles`); clearance judging is unchanged:
 the pairs keep the distances `obstacles.via_via_inflation` gives.
 
 A pad's barrel connects the planes as a via does (`vias.StaticPad`). A moving
-via and a pad interact at the barrel distance, the centre distance less the
-pad's drill radius: a ground side and a regular one attract alone, with no
-obstacle term, and a via whose net spreads spreads from a pad of its net by
-the repulsion alone; anything else gives nothing. The pad stays in the moving
-via's static field, which keeps clearance from its copper.
+via and a pad interact at the barrel distance, the distance to the pad's
+hole, the segment between the centres of a slot's round ends or the
+centre of a round drill, less half the drill: a ground side and a regular
+one attract alone, with no obstacle term, and a via whose net spreads
+spreads from a pad of its net by the repulsion alone; anything else gives
+nothing. The pad stays in the moving via's static field, which keeps
+clearance from its copper.
 """
 
 from collections.abc import Mapping, Sequence
@@ -65,6 +67,7 @@ class ViaPairs:
             [s.clearance for s in static],
             [p.position for p in pads],
             [p.drill for p in pads],
+            [p.slot for p in pads],
             [p.net for p in pads],
             [p.ground for p in pads],
             [p.clearance for p in pads],
