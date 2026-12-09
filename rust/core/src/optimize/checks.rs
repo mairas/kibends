@@ -26,6 +26,11 @@
 //! along that track; the track's edges it newly enters do. The violation
 //! guard on the best state counts the rest (`state`).
 //!
+//! The edge checks against the other members test the pairs a list kept
+//! for the burst gives (`seen::EdgeList`, GUARD_SKIN), which answers as a
+//! search would: the line search checks every trial and the probe after
+//! each rejection, and searching each afresh cost more than the energy.
+//!
 //! A section moves as its centreline and is seen as its two tracks, which
 //! the others' edge checks see where the burst leaves them; its own edges
 //! are checked as the pair's outer extent. A burst also moves back what
@@ -59,7 +64,7 @@
 //! already, as some that start inside something can be, moves the whole
 //! burst back.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::problem::Layout;
 use super::state::Shared;
@@ -67,7 +72,7 @@ use super::{DEEPER_ROUND_OFF, INSIDE_TOLERANCE, Settings};
 use crate::geometry::V2;
 use crate::numeric::minimum;
 use crate::polylines::SelfCheck;
-use crate::seen::{EdgesClear, Seen};
+use crate::seen::{EdgeList, EdgesClear, Seen};
 use crate::vias::free::{FreeDistances, newly_inside};
 
 /// What one check of a burst found: per member, its edges that newly
@@ -149,6 +154,10 @@ impl Crossed {
     }
 }
 
+/// How far, mm, the checks' edges and what they see may move from where
+/// their pairs were last searched before they are searched again.
+const GUARD_SKIN: f64 = 0.05;
+
 fn refs(polylines: &[Vec<V2>]) -> Vec<&[V2]> {
     polylines.iter().map(Vec::as_slice).collect()
 }
@@ -179,6 +188,8 @@ pub struct Check {
     vias_from: usize,
     /// The burst's start, flat.
     start: Vec<f64>,
+    /// The pairs the edge checks against the others test.
+    listed: Mutex<EdgeList>,
     /// The first round a check found, which the burst counts.
     pub found: Option<Round>,
 }
@@ -202,7 +213,9 @@ impl Check {
             .zip(starts)
             .map(|(m, s)| m.field.segments_clear(&s[..s.len() - 1], &s[1..], 0.0))
             .collect();
-        let others_before = seen.segments_clear(&refs(starts), &flat_start, 0.0);
+        let mut listed = EdgeList::new(GUARD_SKIN);
+        let others_before =
+            seen.segments_clear_listed(&mut listed, &refs(starts), &flat_start, 0.0);
         let stride = seen.obstacle().iter().max().map_or(0, |&o| o + 1);
         let crossed_before = others_before
             .iter()
@@ -235,6 +248,7 @@ impl Check {
             stopped_before,
             vias_from,
             start,
+            listed: Mutex::new(listed),
             found: None,
         }
     }
@@ -263,7 +277,12 @@ impl Check {
         let mut back = vec![false; layout.count];
         let mut counts = Vec::with_capacity(polylines.len());
         let mut via_counts = vec![0; centres.len()];
-        let others = self.seen.segments_clear(&refs(&polylines), &flat, 0.0);
+        let others = self.seen.segments_clear_listed(
+            &mut self.listed.lock().unwrap_or_else(PoisonError::into_inner),
+            &refs(&polylines),
+            &flat,
+            0.0,
+        );
         let move_edge = |back: &mut [bool], member: usize, vertex: usize| {
             for i in index[member].iter().skip(vertex).take(2).flatten() {
                 back[*i] = true;

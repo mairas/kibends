@@ -26,7 +26,7 @@ pub const SKIN_MOST: f64 = 0.15;
 pub const STATIC_SKIN: f64 = SKIN_LEAST;
 
 /// The largest distance from start[i] to points[i], mm, NaN if any is.
-fn moved(points: &[V2], start: &[V2]) -> f64 {
+pub(crate) fn moved(points: &[V2], start: &[V2]) -> f64 {
     // numpy's `einsum` contracts two columns without fusing the products.
     let squared = points.iter().zip(start).map(|(&p, &s)| {
         let delta = p - s;
