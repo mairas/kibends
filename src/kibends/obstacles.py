@@ -65,8 +65,11 @@ from kibends.energy import (
     ObstacleField,
 )
 from kibends.snapshot import (
+    NO_EDGE_ARCS,
+    EdgeArcs,
     LayerSnapshot,
     PadKind,
+    Track,
     Via,
     ViaZone,
     edge_paths_closed,
@@ -170,10 +173,15 @@ class Obstacle:
     """Whether it is a hole that is not round, held as a circle of its long
     axis: the start check leaves it to KiCad's DRC."""
     arc_centre: Point2 | None = None
-    """For a track read from an arc, held as the arc's chords, the arc's
-    centre (`snapshot.Track.arc_centre`): the start check allows copper on
-    its concave side the arc's offset from the chord nearest it, as for a
-    selected arc. None for any other obstacle."""
+    """For a track read from an arc, held as the arc's chords, or a copper
+    arc or circle, held as a buffer of its chords, the arc's centre
+    (`snapshot.Track.arc_centre`, `snapshot.Graphic.arc_centre`): the start
+    check allows copper on its concave side the arc's offset from the chord
+    nearest it, as for a selected arc. None for any other obstacle."""
+    arc_radius: float = 0.0
+    """With `arc_centre`, the radius of the arc its chords on that side
+    stand for: a track's arc's, a copper arc's or circle's inside of its
+    stroke (`snapshot.Graphic.arc_radius`)."""
 
 
 _NAMING = threading.Lock()
@@ -184,7 +192,9 @@ first at once get one tuple."""
 class Obstacles:
     """Signed distance to the nearest inflated obstacle, and edge checks:
     `items`, and the outside of `board_outline` inflated by
-    `edge_inflation`, as a Rust field (`_core.Obstacles`).
+    `edge_inflation`, as a Rust field (`_core.Obstacles`). `edge_arcs`
+    gives the arc of each edge of the outline that is a chord of an
+    Edge.Cuts arc or circle, for the start check.
 
     Positive in free space, zero exactly at the required clearance, negative
     inside an inflated obstacle or outside the board. Where obstacles overlap,
@@ -198,10 +208,12 @@ class Obstacles:
         items: Sequence[Obstacle],
         board_outline: BaseGeometry | None = None,
         edge_inflation: float = 0.0,
+        edge_arcs: EdgeArcs = NO_EDGE_ARCS,
     ) -> None:
         self._items: tuple[Obstacle, ...] | None = tuple(items)
         self._name: Callable[[], tuple[Obstacle, ...]] = partial(tuple, self._items)
         self.outline = board_outline
+        self.edge_arcs = edge_arcs
         self.core = _core.Obstacles(
             plain_shapes(o.geometry for o in self._items),
             np.array([o.inflation for o in self._items], dtype=float),
@@ -218,13 +230,15 @@ class Obstacles:
         core: _core.Obstacles,
         name: Callable[[], tuple[Obstacle, ...]],
         outline: BaseGeometry | None = None,
+        edge_arcs: EdgeArcs = NO_EDGE_ARCS,
     ) -> Obstacles:
         """The field `core` answers for, its items as `name` gives them when
-        first read, its board edge the outside of `outline`."""
+        first read, its board edge the outside of `outline`, of `edge_arcs`."""
         field = cls.__new__(cls)
         field._items = None
         field._name = name
         field.outline = outline
+        field.edge_arcs = edge_arcs
         field.core = core
         return field
 
@@ -678,9 +692,12 @@ def _named(core: _core.Obstacles, board: Board, outline_layer: int) -> Obstacles
     layers when first read, its board edge the outline of the board's layer
     `outline_layer`."""
     outline = None
+    snapshot = board.snapshots[outline_layer]
     if core.edge_inflation is not None:
-        outline = _outline_of(board.snapshots[outline_layer])
-    return Obstacles.of(core, partial(_items_of, core, board.snapshots), outline)
+        outline = _outline_of(snapshot)
+    return Obstacles.of(
+        core, partial(_items_of, core, board.snapshots), outline, snapshot.edge_arcs
+    )
 
 
 def _items_of(
@@ -716,6 +733,7 @@ def _items_of(
                     t.width / 2,
                     on,
                     arc_centre=t.arc_centre,
+                    arc_radius=_arc_radius(t),
                 )
             case _Source.VIA_RING:
                 v = s.vias[index]
@@ -729,7 +747,16 @@ def _items_of(
                 )
             case _Source.GRAPHIC:
                 g = s.graphics[index]
-                item = Obstacle(g.description, g.geometry, inflation, g.net, 0.0, on)
+                item = Obstacle(
+                    g.description,
+                    g.geometry,
+                    inflation,
+                    g.net,
+                    0.0,
+                    on,
+                    arc_centre=g.arc_centre,
+                    arc_radius=g.arc_radius,
+                )
             case _Source.TRACK_KEEPOUT:
                 item = Obstacle(
                     "track keepout",
@@ -769,6 +796,15 @@ def _items_of(
                 item = Obstacle(f"pad {pad.name}", pad.shape, inflation)
         items.append(item)
     return tuple(items)
+
+
+def _arc_radius(track: Track) -> float:
+    """The radius of a track read from an arc, 0 for a straight one."""
+    centre = track.arc_centre
+    if centre is None:
+        return 0.0
+    x, y = track.centreline.coords[0]
+    return math.dist((x, y), centre)
 
 
 def _warn_unclosed(layer: _core.BoardLayer) -> None:

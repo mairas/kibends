@@ -39,10 +39,16 @@ middle it allows a little more than the arc is from the copper: under
 the chord is farther than the arc and is judged as it is: an arc inside a
 clearance only between chords that are clear starts, since the run
 replaces it with straight tracks, and KiCad's DRC sees the drawn arc
-where the chain is left unchanged. An unselected arc, which the fields
-hold as its chords (`Obstacle.arc_centre`), is judged by the same rule:
-copper on its concave side is allowed the arc's offset from the chord
-nearest it (`_static_allowance`), on its convex side none. A hole that is
+where the chain is left unchanged. What else the fields hold as chords of
+an arc is judged by the same rule: an unselected arc track, a copper arc
+or circle, whose stroke they hold as a buffer of its chords
+(`Obstacle.arc_centre`), and an Edge.Cuts arc or circle, whose chords the
+board outline holds (`Obstacles.edge_arcs`). Copper inside the circle, on
+the concave side, is the circle's radius less its own distance from the
+centre from the arc, so the chords are allowed that less their own
+distance from it (`_arc_allowance`); on the convex side nothing. The
+board edge's chord is allowed no more than the rest of the outline is
+farther. A hole that is
 not round, such as a plated slot, which the fields hold as a circle of its
 long axis (`Obstacle.oval`), is skipped: nothing beside it is judged
 against it, nor a via of its net, and KiCad's DRC judges it. Nor is a
@@ -60,13 +66,14 @@ places name as added by the option that added them
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from itertools import pairwise
 from types import MappingProxyType
 
 import numpy as np
 import shapely
 import shapely.ops
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
@@ -598,14 +605,18 @@ def _via_and_static(via: ViaInput) -> Violation | None:
         return None
     statics = _statics(field)
     found = _nearest(statics, centre)
+    edge = _edge_depth_at(field, via.via.position, allowed=False)
     if (
         found is not None
         and (_skipped(found[0]) or found[0].arc_centre is not None)
         and -found[1] >= depth - START_TOLERANCE
+    ) or (
+        edge >= depth - START_TOLERANCE
+        and _edge_depth_at(field, via.via.position) < edge
     ):
-        # What the start check skips, or an unselected arc's chords, which
-        # it allows the arc's offset, explains the depth: judge them so, and
-        # what else there is.
+        # What the start check skips, or an unselected arc's chords or an
+        # Edge.Cuts arc's, which it allows the arc's offset, explains the
+        # depth: judge them so, and what else there is.
         plain = [
             _Static(
                 tuple(i for i in s.items if not _skipped(i) and i.arc_centre is None),
@@ -656,33 +667,85 @@ def _skipped(item: Obstacle) -> bool:
 
 
 def _static_allowance(item: Obstacle, at: Point2, toward: Point2) -> float:
-    """How much nearer than its arc an unselected arc's chord is to `toward`
-    at `at`, the item's point nearest it (`Chord.allowance`): the chord of
-    the item's edge nearest `at`, about the arc's centre. Nothing for any
-    other item."""
+    """How much nearer than its arc an unselected arc's chords are to
+    `toward` at `at`, the item's point nearest it (`_arc_allowance`).
+    Nothing for any other item."""
     centre = item.arc_centre
     if centre is None:
         return 0.0
-    coords = _vertices(np.asarray(shapely.get_coordinates(item.geometry), dtype=float))  # pyright: ignore[reportUnknownMemberType]
-    edges = list(pairwise(coords))
+    return _arc_allowance(centre, item.arc_radius, at, toward)
+
+
+def _arc_allowance(centre: Point2, radius: float, at: Point2, toward: Point2) -> float:
+    """How much nearer than an arc of `radius` about `centre` the chords it
+    is held as are to `toward` at `at`, their point nearest it. Where
+    `toward` lies inside the circle, on the arc's concave side, no point of
+    the circle is nearer it than `radius - |toward - centre|`, so the
+    chords are that less their own distance nearer; on the convex side
+    nothing. It never lets off more than the arc is farther, since the arc
+    lies on the circle."""
+    gap = radius - math.dist(toward, centre)
+    return max(0.0, gap - math.dist(at, toward))
+
+
+def _edges_of(geometry: BaseGeometry) -> list[tuple[Point2, Point2]]:
+    """The edges of `geometry`'s lines, or of its polygons' rings."""
+    edges: list[tuple[Point2, Point2]] = []
+    for part in shapely.get_parts(geometry):  # pyright: ignore[reportUnknownMemberType]
+        lines = shapely.get_rings(part) if isinstance(part, Polygon) else [part]  # pyright: ignore[reportUnknownMemberType]
+        for line in lines:
+            coords = np.asarray(shapely.get_coordinates(line), dtype=float)  # pyright: ignore[reportUnknownMemberType]
+            edges.extend(pairwise(_vertices(coords)))
+    return edges
+
+
+def _board_edge_allowance(field: Obstacles, at: Point2, toward: Point2) -> float:
+    """How much nearer than its arc the board edge is to `toward` at `at`,
+    its point nearest it, where the edge of the outline there is a chord of
+    an Edge.Cuts arc or circle (`_arc_allowance`), but no more than the
+    rest of the outline is farther; else nothing."""
+    outline = field.outline
+    if outline is None or not field.edge_arcs:
+        return 0.0
+    edges = _edges_of(outline)
     if not edges:
         return 0.0
     a, b = min(edges, key=lambda e: LineString(e).distance(Point(at)))
-    chord = Chord(sagitta(math.dist(a, centre), math.dist(a, b)), centre)
-    return chord.allowance(a, b, at, toward)
+    arc = field.edge_arcs.get((a, b))
+    if arc is None:
+        return 0.0
+    centre, radius = arc
+    allowance = _arc_allowance(centre, radius, at, toward)
+    rest = [e for e in edges if field.edge_arcs.get(e) != arc]
+    if allowance > 0.0 and rest:
+        beyond = float(MultiLineString(rest).distance(Point(toward)))
+        allowance = min(allowance, beyond - math.dist(at, toward))
+    return max(0.0, allowance)
 
 
-def _edge_depth_at(field: ObstacleField | None, at: Point2) -> float:
+def _edge_depth_at(
+    field: ObstacleField | None, at: Point2, *, allowed: bool = True
+) -> float:
     """How deep `at` is inside the clearance of the board edges of
-    `field`'s parts; -inf where it has none."""
+    `field`'s parts, less, where `allowed`, what an Edge.Cuts arc's chords
+    are let off (`_board_edge_allowance`); -inf where it has none."""
     if isinstance(field, CompositeField):
-        return max((_edge_depth_at(f, at) for f in field.fields), default=-math.inf)
+        return max(
+            (_edge_depth_at(f, at, allowed=allowed) for f in field.fields),
+            default=-math.inf,
+        )
     if not isinstance(field, Obstacles) or field.edge is None:
         return -math.inf
     outline, inflation = field.edge
-    distance = float(outline.boundary.distance(Point(at)))
-    inside = bool(outline.contains(Point(at)))
-    return inflation - distance if inside else inflation + distance
+    boundary = outline.boundary
+    distance = float(boundary.distance(Point(at)))
+    if not bool(outline.contains(Point(at))):
+        return inflation + distance
+    allowance = 0.0
+    if allowed:
+        there = _point(shapely.ops.nearest_points(boundary, Point(at))[0])
+        allowance = _board_edge_allowance(field, there, at)
+    return inflation - distance - allowance
 
 
 def _two_members(
@@ -816,16 +879,17 @@ def _measured(
     within: BoolArray,
     track: ChainCentreline,
     chords: ArcChords,
-    item: Obstacle | None = None,
+    allowance: Callable[[Point2, Point2], float] = lambda _at, _toward: 0.0,
 ) -> list[Sample]:
     """How deep each of `samples` is inside the clearance `keep` of
     `target`, the boundary of an obstacle, with its nearest point on it.
     Inside the obstacle's area (`within`) the depth runs on into it. A
     sample on an arc chord of `track` is measured against the target's
     part on each side of the chord on its own, so that the allowance
-    (`Chord.allowance`) of the concave side does not cover the convex. An
-    unselected arc `item`'s chords are allowed their own toward the sample
-    (`_static_allowance`)."""
+    (`Chord.allowance`) of the concave side does not cover the convex. The
+    target's own chords of an arc are let off `allowance` at the nearest
+    point toward the sample (`_static_allowance`,
+    `_board_edge_allowance`)."""
     distances = np.asarray(
         shapely.distance(shapely.points(samples), target),  # pyright: ignore[reportUnknownMemberType]
         dtype=float,
@@ -848,8 +912,7 @@ def _measured(
             parts = split[(a, b)]
         for part in parts:
             there = _point(shapely.ops.nearest_points(Point(at), part)[1])
-            allowance = 0.0 if item is None else _static_allowance(item, there, at)
-            depth = keep - float(part.distance(Point(at))) - allowance
+            depth = keep - float(part.distance(Point(at))) - allowance(there, at)
             found.append((depth, at, there))
     return [s for s in found if s[0] > START_TOLERANCE]
 
@@ -874,7 +937,9 @@ def _item_samples(
         else np.zeros(len(samples), dtype=bool)
     )
     target = item.geometry.boundary if area else item.geometry
-    found = _measured(target, keep, samples, within, track, chords, item)
+    found = _measured(
+        target, keep, samples, within, track, chords, partial(_static_allowance, item)
+    )
     if nearest[0] > START_TOLERANCE and not within.any():
         found.append(nearest)
     return found
@@ -933,7 +998,13 @@ def _insides(
             dtype=bool,
         )
         inside = _measured(
-            outline.boundary, inflation - offset, samples, outside, track, chords
+            outline.boundary,
+            inflation - offset,
+            samples,
+            outside,
+            track,
+            chords,
+            partial(_board_edge_allowance, field),
         )
         if inside:
             found.append(_Inside(BOARD_EDGE, tuple(inside), None))

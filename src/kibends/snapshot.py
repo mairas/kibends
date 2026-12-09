@@ -63,6 +63,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from itertools import pairwise
+from types import MappingProxyType
 from typing import NamedTuple, cast
 
 import kipy.board
@@ -124,6 +125,12 @@ EDGE_DECIMALS = 3
 ARC_SEGMENT_ANGLE = math.radians(5)
 MIN_ARC_SEGMENTS = 4
 COLLINEAR_EPSILON = 1e-12
+
+EdgeArcs = Mapping[tuple[Point2, Point2], tuple[Point2, float]]
+"""By the ends of each chord of an Edge.Cuts arc or circle, as the board
+outline holds them (`outline_from_edge_paths`), each way round: the arc's
+centre and radius (`read_edge_arcs`)."""
+NO_EDGE_ARCS: EdgeArcs = MappingProxyType({})
 
 
 OUTER_COPPER = frozenset({"F.Cu", "B.Cu"})
@@ -412,6 +419,12 @@ class Graphic:
     description: str
     net: str
     geometry: BaseGeometry
+    arc_centre: Point2 | None = None
+    """For a drawn arc or circle, whose `geometry` buffers its chords, the
+    centre they bend about; None for any other copper."""
+    arc_radius: float = 0.0
+    """With `arc_centre`, the radius of the inside of its stroke, which
+    the buffer's chords on that side stand for (`_arc_of`)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -439,6 +452,7 @@ class LayerSnapshot:
     pair_gaps: Mapping[str, float]
     """By net, the clearance it keeps from the other net of its diff pair
     instead of the netclass clearance, mm (`_pair_gaps`)."""
+    edge_arcs: EdgeArcs = NO_EDGE_ARCS
 
     def clearance(self, net: str) -> float:
         """The net's netclass clearance; the Default one for no net."""
@@ -550,6 +564,7 @@ class BoardSnapshot:
     """By id of each track the read was given as moving to another layer
     (`moved_tracks`), whether a zone region of its net on its own layer
     meets its copper (`_moved_zones`)."""
+    edge_arcs: EdgeArcs = NO_EDGE_ARCS
 
     @classmethod
     def read(
@@ -637,6 +652,7 @@ class BoardSnapshot:
                 for layer in wanted
             },
             edge_paths=tuple(tuple(path) for path in read_edge_paths(shapes)),
+            edge_arcs=read_edge_arcs(shapes),
             clearances=clearances,
             default_clearance=default_clearance,
             pair_gaps=_pair_gaps(classes, clearances),
@@ -700,6 +716,7 @@ class BoardSnapshot:
             track_keepouts=self.track_keepouts[layer],
             via_keepouts=self.via_keepouts[layer],
             edge_paths=self.edge_paths,
+            edge_arcs=self.edge_arcs,
             clearances=self.clearances,
             default_clearance=self.default_clearance,
             pair_gaps=self.pair_gaps,
@@ -1182,8 +1199,29 @@ def _read_copper_shapes(shapes: Iterable[kbt.BoardShape], layer: str) -> list[Gr
                 "only KiCad's DRC covers it"
             )
             continue
-        graphics.append(Graphic(f"copper shape {s.id.value}", s.net.name, geometry))
+        description = f"copper shape {s.id.value}"
+        arc = _arc_of(s)
+        if arc is None:
+            graphics.append(Graphic(description, s.net.name, geometry))
+            continue
+        centre, radius = arc
+        inner = radius - s.attributes.stroke.width / NM_PER_MM / 2
+        graphics.append(Graphic(description, s.net.name, geometry, centre, inner))
     return graphics
+
+
+def _arc_of(shape: kbt.BoardShape) -> tuple[Point2, float] | None:
+    """The centre and radius of a drawn arc or circle, None for any other
+    shape."""
+    match shape:
+        case kbt.BoardArc():
+            start = _mm(shape.start)
+            centre = circle_centre(start, _mm(shape.mid), _mm(shape.end))
+            return None if centre is None else (centre, math.dist(start, centre))
+        case kbt.BoardCircle():
+            return _mm(shape.center), shape.radius() / NM_PER_MM
+        case _:
+            return None
 
 
 def _texts(
@@ -1705,6 +1743,20 @@ def read_edge_paths(shapes: Iterable[kbt.BoardShape]) -> list[list[Point2]]:
         if canonical_name(s.layer) == EDGE_CUTS
         for path in _edge_paths(s)
     ]
+
+
+def read_edge_arcs(shapes: Iterable[kbt.BoardShape]) -> EdgeArcs:
+    """The chords of the Edge.Cuts arcs and circles among `shapes`, each
+    with its arc's centre and radius."""
+    arcs: dict[tuple[Point2, Point2], tuple[Point2, float]] = {}
+    for s in shapes:
+        arc = _arc_of(s) if canonical_name(s.layer) == EDGE_CUTS else None
+        if arc is None:
+            continue
+        for path in _edge_paths(s):
+            for a, b in pairwise(_snap(p) for p in path):
+                arcs[(a, b)] = arcs[(b, a)] = arc
+    return MappingProxyType(arcs)
 
 
 def _edge_paths(shape: kbt.BoardShape) -> list[list[Point2]]:

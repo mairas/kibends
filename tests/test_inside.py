@@ -17,6 +17,8 @@ from conftest import (
     FakeBoard,
     build_via_obstacles,
     kipy_arc,
+    kipy_board_arc,
+    kipy_circle,
     kipy_pad,
     kipy_rectangle,
     kipy_text,
@@ -2276,3 +2278,290 @@ def test_a_chain_s_field_holds_a_moving_via_of_its_other_net_at_the_gap() -> Non
     assert field is not None
     distance, _ = field.signed_distance(np.array([[5.0, 0.0]]))
     assert float(distance[0]) == pytest.approx(BETWEEN - DIFF_GAP, abs=NM_ROUNDING)
+
+
+BEND_RADIUS = 10.0
+"""mm, of a board-edge circle or a copper graphic arc about the origin."""
+BEND_INSIDE = 0.02
+"""mm copper stands inside the clearance of a board-edge circle or a copper
+graphic arc: beyond the 9.5 µm a 5 degree chord sits inside an arc of
+BEND_RADIUS."""
+TESSELLATED = math.radians(5)
+"""The angle each chord of a tessellated arc or circle spans
+(`snapshot.ARC_SEGMENT_ANGLE`)."""
+
+
+def by_the_bend(
+    field: Obstacles, angle: float, radius: float, *, out: bool
+) -> ChainInput:
+    """A chain whose free tip is at `radius` about the origin at `angle`,
+    its pinned legs running in toward the origin, or `out` away from it."""
+    ux, uy = math.cos(angle), math.sin(angle)
+    tx, ty = radius * ux, radius * uy
+    side = -2.0 if out else 2.0
+    return selected(
+        "chain",
+        "SIG",
+        field,
+        (tx - side * (ux - uy), ty - side * (uy + ux)),
+        (tx, ty),
+        (tx - side * (ux + uy), ty - side * (uy - ux)),
+    )
+
+
+def start(chain: ChainInput) -> RunResult:
+    return optimize_chains([chain], scenarios.PARAMS, START_ONLY, pair_gaps={})
+
+
+def inside_edge_circle(inside: float, *, at_vertex: bool = False) -> RunResult:
+    """A chain's free tip `inside` the clearance of a round board's edge, at
+    the middle of a chord of its outline or at one of its vertices."""
+    board = FakeBoard(
+        shapes=[kipy_circle((0.0, 0.0), BEND_RADIUS, layer=BL.BL_Edge_Cuts)]
+    )
+    field = build_obstacles(layer_snapshot(board, "F.Cu"), "SIG", PAIR_WIDTH)
+    edge = field.edge
+    assert edge is not None
+    angle = TESSELLATED * (9 if at_vertex else 9.5)
+    return start(by_the_bend(field, angle, BEND_RADIUS - edge[1] + inside, out=False))
+
+
+def test_a_chain_at_clearance_inside_a_round_board_edge_starts() -> None:
+    # The outline's chords sit nearer the tip than the circle.
+    inside_edge_circle(0.0)
+
+
+def test_a_chain_inside_a_round_board_edge_beyond_its_allowance_is_refused() -> None:
+    found = refused(lambda: inside_edge_circle(BEND_INSIDE))
+
+    assert {v.obstacle for v in found} == {"the board edge"}
+
+
+def test_a_chain_inside_a_round_board_edge_at_a_chord_end_is_refused() -> None:
+    found = refused(lambda: inside_edge_circle(4 * START_TOLERANCE, at_vertex=True))
+
+    assert {v.obstacle for v in found} == {"the board edge"}
+
+
+CUTOUT_RADIUS = 0.05
+"""mm, of a small round cutout beside a via by a round board's edge."""
+CUTOUT_INSIDE = 0.005
+"""mm the via stands inside the cutout's clearance: less than the round
+edge's chord there sits nearer it than the edge."""
+
+
+def round_board_via(inside: float, *, cutout: bool = False) -> RunResult:
+    """A moving via `inside` its clearance of a round board's edge, at the
+    middle of a chord of its outline, and with `cutout` CUTOUT_INSIDE inside
+    that of a small round cutout beside it along the edge."""
+    edge_circle = kipy_circle((0.0, 0.0), BEND_RADIUS, layer=BL.BL_Edge_Cuts)
+    angle = TESSELLATED * 9.5
+    ux, uy = math.cos(angle), math.sin(angle)
+    plain = layer_snapshot(FakeBoard(shapes=[edge_circle]), "F.Cu")
+    probe = build_via_obstacles([plain], scenarios.through_via("v", "V", (0.0, 0.0)))
+    assert isinstance(probe, Obstacles)
+    edge = probe.edge
+    assert edge is not None
+    radius = BEND_RADIUS - edge[1] + inside
+    at = (radius * ux, radius * uy)
+    snap = plain
+    if cutout:
+        reach = edge[1] - CUTOUT_INSIDE + CUTOUT_RADIUS
+        hole = kipy_circle(
+            (at[0] - reach * uy, at[1] + reach * ux),
+            CUTOUT_RADIUS,
+            layer=BL.BL_Edge_Cuts,
+        )
+        snap = layer_snapshot(FakeBoard(shapes=[edge_circle, hole]), "F.Cu")
+    via = scenarios.through_via("v", "V", at)
+    given = ViaInput(
+        via, (), build_via_obstacles([snap], via), PAIR_CLEARANCE, own_vias=()
+    )
+    return optimize_chains([], scenarios.PARAMS, START_ONLY, vias=[given], pair_gaps={})
+
+
+def test_a_via_at_clearance_inside_a_round_board_edge_starts() -> None:
+    round_board_via(0.0)
+
+
+def test_a_via_inside_a_round_board_edge_beyond_its_allowance_is_refused() -> None:
+    found = refused(lambda: round_board_via(BEND_INSIDE))
+
+    assert {v.obstacle for v in found} == {"the board edge"}
+
+
+def test_a_via_beside_a_cutout_nearer_than_a_round_edge_is_refused() -> None:
+    # The round edge's chord is nearest the via: it is let off no more than
+    # the cutout is farther.
+    found = refused(lambda: round_board_via(0.0, cutout=True))
+
+    assert {v.obstacle for v in found} == {"the board edge"}
+
+
+def test_a_chain_inside_a_round_cutout_s_clearance_on_its_convex_side_is_refused() -> (
+    None
+):
+    # Outside the circle each chord is farther than the arc: no allowance.
+    board = FakeBoard(
+        shapes=[
+            kipy_rectangle((-20.0, -20.0), (20.0, 20.0), layer=BL.BL_Edge_Cuts),
+            kipy_circle((0.0, 0.0), BEND_RADIUS, layer=BL.BL_Edge_Cuts),
+        ]
+    )
+    field = build_obstacles(layer_snapshot(board, "F.Cu"), "SIG", PAIR_WIDTH)
+    edge = field.edge
+    assert edge is not None
+    tip = BEND_RADIUS + edge[1] - BEND_INSIDE
+    chain = by_the_bend(field, TESSELLATED * 9.5, tip, out=True)
+
+    found = refused(lambda: start(chain))
+
+    assert {v.obstacle for v in found} == {"the board edge"}
+
+
+GRAPHIC_WIDTH = 0.25
+"""mm, the stroke of a copper graphic arc."""
+
+
+def inside_graphic_arc(inside: float, *, convex: bool = False) -> RunResult:
+    """A chain's free tip `inside` the clearance of a copper graphic quarter
+    arc of BEND_RADIUS about the origin, at a chord's middle, on its
+    concave side or its `convex` one."""
+    d = BEND_RADIUS / math.sqrt(2)
+    arc = kipy_board_arc(
+        (BEND_RADIUS, 0.0), (d, d), (0.0, BEND_RADIUS), width=GRAPHIC_WIDTH
+    )
+    field = build_obstacles(
+        layer_snapshot(FakeBoard(shapes=[arc]), "F.Cu"), "SIG", PAIR_WIDTH
+    )
+    (item,) = field.items
+    keep = item.inflation + GRAPHIC_WIDTH / 2
+    tip = BEND_RADIUS + keep - inside if convex else BEND_RADIUS - keep + inside
+    return start(by_the_bend(field, TESSELLATED * 8.5, tip, out=convex))
+
+
+def test_a_chain_at_clearance_inside_a_copper_graphic_arc_starts() -> None:
+    # The arc's copper is held as a buffer of its chords, which sit nearer
+    # the tip than the arc.
+    inside_graphic_arc(0.0)
+
+
+CIRCLE_CHORD = 2 * math.pi / 64
+"""The angle each chord of a drawn circle spans, as shapely buffers its
+centre."""
+
+
+def test_a_chain_at_clearance_inside_a_copper_graphic_circle_starts() -> None:
+    circle = kipy_circle((0.0, 0.0), BEND_RADIUS, width=GRAPHIC_WIDTH)
+    field = build_obstacles(
+        layer_snapshot(FakeBoard(shapes=[circle]), "F.Cu"), "SIG", PAIR_WIDTH
+    )
+    (item,) = field.items
+    tip = BEND_RADIUS - item.inflation - GRAPHIC_WIDTH / 2
+
+    start(by_the_bend(field, CIRCLE_CHORD * 8.5, tip, out=False))
+
+
+def test_a_chain_inside_a_copper_graphic_arc_beyond_its_allowance_is_refused() -> None:
+    found = refused(lambda: inside_graphic_arc(BEND_INSIDE))
+
+    assert {v.obstacle for v in found} == {"copper shape arc"}
+
+
+def test_a_chain_outside_a_copper_graphic_arc_inside_its_clearance_is_refused() -> None:
+    found = refused(lambda: inside_graphic_arc(BEND_INSIDE, convex=True))
+
+    assert {v.obstacle for v in found} == {"copper shape arc"}
+
+
+PROBE_STEP = math.radians(0.5)
+"""The angle between a chain's vertices along an unselected arc's concave
+side at its clearance: each measures inside the arc's chords."""
+PROBE_INSIDE = 0.02
+"""mm a chain stands inside the clearance of a via beside it."""
+
+
+def along_the_arc(inside: float) -> ChainInput:
+    """A chain pinned at both ends following the unselected arc's concave
+    side at its clearance, inside its chords all along, and `inside` the
+    clearance of a via of T on its concave side near its end: its vertices
+    inside a clearance are one run from either pinned end to the via."""
+    keep = scenarios.PAIR_INFLATION + (STATIC_WIDTH - PAIR_WIDTH) / 2
+    along = STATIC_RADIUS - keep
+    angles = np.arange(math.radians(40.0), math.radians(56.0), PROBE_STEP)
+    points = [(along * math.cos(a), along * math.sin(a)) for a in angles]
+    beside = math.radians(50.0)
+    via_keep = PAIR_CLEARANCE + PAIR_WIDTH / 2 + scenarios.VIA_DIAMETER / 2
+    at = along - via_keep + inside
+    d = STATIC_RADIUS / math.sqrt(2)
+    arc = kipy_arc(
+        "o", "OTHER", (STATIC_RADIUS, 0.0), (d, d), (0.0, STATIC_RADIUS), STATIC_WIDTH
+    )
+    still = kipy_via(
+        "w",
+        "T",
+        at * math.cos(beside),
+        at * math.sin(beside),
+        diameter=scenarios.VIA_DIAMETER,
+    )
+    snap = layer_snapshot(FakeBoard(tracks=[arc], vias=[still]), "F.Cu")
+    field = build_obstacles(snap, "SIG", PAIR_WIDTH)
+    return selected("chain", "SIG", field, *points)
+
+
+def test_a_chain_along_an_arc_s_concave_side_at_clearance_starts() -> None:
+    start(along_the_arc(-PROBE_INSIDE))
+
+
+def test_a_place_joined_to_a_pinned_end_by_arc_chords_is_refused() -> None:
+    found = refused(lambda: start(along_the_arc(PROBE_INSIDE)))
+
+    assert {v.obstacle for v in found} == {"via w"}
+
+
+def graphic_arc_via(inside: float) -> RunResult:
+    """A moving via `inside` its clearance of a copper graphic quarter arc of
+    BEND_RADIUS about the origin, at a chord's middle on its concave side."""
+    d = BEND_RADIUS / math.sqrt(2)
+    arc = kipy_board_arc(
+        (BEND_RADIUS, 0.0), (d, d), (0.0, BEND_RADIUS), width=GRAPHIC_WIDTH
+    )
+    snap = layer_snapshot(FakeBoard(shapes=[arc]), "F.Cu")
+    probe = build_via_obstacles([snap], scenarios.through_via("v", "V", (0.0, 0.0)))
+    assert isinstance(probe, Obstacles)
+    (item,) = probe.items
+    radius = BEND_RADIUS - item.inflation - GRAPHIC_WIDTH / 2 + inside
+    angle = TESSELLATED * 8.5
+    via = scenarios.through_via(
+        "v", "V", (radius * math.cos(angle), radius * math.sin(angle))
+    )
+    given = ViaInput(
+        via, (), build_via_obstacles([snap], via), PAIR_CLEARANCE, own_vias=()
+    )
+    return optimize_chains([], scenarios.PARAMS, START_ONLY, vias=[given], pair_gaps={})
+
+
+def test_a_via_at_clearance_inside_a_copper_graphic_arc_starts() -> None:
+    graphic_arc_via(0.0)
+
+
+def test_a_via_inside_a_copper_graphic_arc_beyond_its_allowance_is_refused() -> None:
+    found = refused(lambda: graphic_arc_via(BEND_INSIDE))
+
+    assert {v.obstacle for v in found} == {"copper shape arc"}
+
+
+def test_a_chain_inside_a_filled_copper_circle_is_refused() -> None:
+    # Where the stroke's concave side would be let off, the fill covers it.
+    circle = kipy_circle((0.0, 0.0), BEND_RADIUS, filled=True, width=GRAPHIC_WIDTH)
+    field = build_obstacles(
+        layer_snapshot(FakeBoard(shapes=[circle]), "F.Cu"), "SIG", PAIR_WIDTH
+    )
+    (item,) = field.items
+    tip = BEND_RADIUS - item.inflation - GRAPHIC_WIDTH / 2
+
+    chain = by_the_bend(field, CIRCLE_CHORD * 8.5, tip, out=False)
+
+    found = refused(lambda: start(chain))
+
+    assert {v.obstacle for v in found} == {"copper shape circle"}
