@@ -66,11 +66,17 @@
 //! out renumbers the edges, so the guard compares counts, not edges.
 //!
 //! The run refuses inputs inside a clearance by the rules a user can see
-//! (`Shared::insides`, judged again by Python's `kibends.inside`), but for
-//! a run inside that holds an anchor, which `count_violations` does not
-//! count, an arc's chords on its concave side within the arc's offset
-//! from them, and what is inside only the optimizer's own keep-outs: a
-//! section's widened stand-in, a via's zone clearance and margin. What
+//! (`Shared::insides`, judged again by Python's `kibends.inside`), a run
+//! inside that holds an anchor included, though `count_violations` does
+//! not count one, but for the chords of an arc, a track's, a copper
+//! shape's or the board edge's, on its concave side within the arc's
+//! offset from them, and what is inside only the optimizer's own
+//! keep-outs: a section's widened stand-in, a via's zone clearance and
+//! margin. A run of vertices inside such chords and a run inside other
+//! copper beside it are one run to `count_violations`, so the guard does
+//! not tell a burst that joins them, nor does the edge check, since the
+//! run's edges start across static copper: there only the energy's
+//! clearance hinge keeps the copper out. What
 //! starts inside so moves like any other: the clearance hinge pushes it
 //! out. No burst takes another member or a via newly or deeper inside
 //! than it starts, and no burst takes an edge newly across static copper;
