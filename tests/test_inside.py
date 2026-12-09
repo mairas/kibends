@@ -2476,3 +2476,48 @@ def test_a_chain_outside_a_copper_graphic_arc_inside_its_clearance_is_refused() 
     found = refused(lambda: inside_graphic_arc(BEND_INSIDE, convex=True))
 
     assert {v.obstacle for v in found} == {"copper shape arc"}
+
+
+PROBE_STEP = math.radians(0.5)
+"""The angle between a chain's vertices along an unselected arc's concave
+side at its clearance: each measures inside the arc's chords."""
+PROBE_INSIDE = 0.02
+"""mm a chain stands inside the clearance of a via beside it."""
+
+
+def along_the_arc(inside: float) -> ChainInput:
+    """A chain pinned at both ends following the unselected arc's concave
+    side at its clearance, inside its chords all along, and `inside` the
+    clearance of a via of T on its concave side near its end: its vertices
+    inside a clearance are one run from either pinned end to the via."""
+    keep = scenarios.PAIR_INFLATION + (STATIC_WIDTH - PAIR_WIDTH) / 2
+    along = STATIC_RADIUS - keep
+    angles = np.arange(math.radians(40.0), math.radians(56.0), PROBE_STEP)
+    points = [(along * math.cos(a), along * math.sin(a)) for a in angles]
+    beside = math.radians(50.0)
+    via_keep = PAIR_CLEARANCE + PAIR_WIDTH / 2 + scenarios.VIA_DIAMETER / 2
+    at = along - via_keep + inside
+    d = STATIC_RADIUS / math.sqrt(2)
+    arc = kipy_arc(
+        "o", "OTHER", (STATIC_RADIUS, 0.0), (d, d), (0.0, STATIC_RADIUS), STATIC_WIDTH
+    )
+    still = kipy_via(
+        "w",
+        "T",
+        at * math.cos(beside),
+        at * math.sin(beside),
+        diameter=scenarios.VIA_DIAMETER,
+    )
+    snap = layer_snapshot(FakeBoard(tracks=[arc], vias=[still]), "F.Cu")
+    field = build_obstacles(snap, "SIG", PAIR_WIDTH)
+    return selected("chain", "SIG", field, *points)
+
+
+def test_a_chain_along_an_arc_s_concave_side_at_clearance_starts() -> None:
+    start(along_the_arc(-PROBE_INSIDE))
+
+
+def test_a_place_joined_to_a_pinned_end_by_arc_chords_is_refused() -> None:
+    found = refused(lambda: start(along_the_arc(PROBE_INSIDE)))
+
+    assert {v.obstacle for v in found} == {"via w"}
