@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use super::sight::{ObstacleDistances, ViaSight};
+use super::sight::{ObstacleDistances, SightList, ViaSight};
 use crate::field::Field;
 use crate::field::edges::StaticEdges;
 use crate::field::search::static_distances;
@@ -86,13 +86,15 @@ fn static_free(fields: &StaticParts, at: V2, below: f64) -> ViaStatic {
 /// each of its `statics` (`StaticFree`), and to each of the chains or
 /// members at `polylines` and the vias at `positions` that `sight` finds.
 /// Without a finite `below`, of each part of its statics at least the
-/// nearest obstacle.
+/// nearest obstacle. With `list`, the sight's pairs come from it
+/// (`ViaSight::obstacle_distances_listed`).
 pub fn free_distances(
     statics: &[StaticParts],
     sight: &ViaSight,
     polylines: &[&[V2]],
     positions: &[V2],
     below: f64,
+    list: Option<&mut SightList>,
 ) -> FreeDistances {
     let found: Vec<ViaStatic> = statics
         .iter()
@@ -108,10 +110,11 @@ pub fn free_distances(
             fixed.distance.push(d);
         }
     }
-    FreeDistances {
-        fixed,
-        by_obstacle: sight.obstacle_distances(polylines, positions, below),
-    }
+    let by_obstacle = match list {
+        Some(list) => sight.obstacle_distances_listed(list, polylines, positions, below),
+        None => sight.obstacle_distances(polylines, positions, below),
+    };
+    FreeDistances { fixed, by_obstacle }
 }
 
 /// Which pairs, by their keys `now_key` at distances `now`, are newly
@@ -206,6 +209,7 @@ mod tests {
             &[],
             &[V2::new(0.5, 0.0)],
             0.0,
+            None,
         );
         assert_eq!(free.fixed.key, vec![0]);
         assert_eq!(free.fixed.distance, vec![-0.5]);

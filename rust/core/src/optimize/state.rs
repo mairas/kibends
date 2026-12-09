@@ -165,7 +165,7 @@ use crate::polylines::{self, LayoutLimits, count_violations, shape_change, subdi
 use crate::seen::Seen;
 use crate::simplify::{Merging, Optimised, simplified_vertices};
 use crate::vias::free::{FreeDistances, free_distances, newly_inside};
-use crate::vias::sight::ViaSight;
+use crate::vias::sight::{SightList, ViaSight};
 
 /// Whose copper is inside a clearance (`Shared::insides`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +351,18 @@ impl Shared {
         positions: &[V2],
         below: f64,
     ) -> FreeDistances {
+        self.via_distances_listed(polylines, positions, below, None)
+    }
+
+    /// `via_distances`, what the vias see searched through `list`, if
+    /// given (`free_distances`).
+    pub fn via_distances_listed(
+        &self,
+        polylines: &[Vec<V2>],
+        positions: &[V2],
+        below: f64,
+        list: Option<&mut SightList>,
+    ) -> FreeDistances {
         let statics: Vec<Vec<Option<Arc<dyn Field>>>> = self
             .setup
             .vias
@@ -363,6 +375,7 @@ impl Shared {
             &refs(polylines),
             positions,
             below,
+            list,
         )
     }
 
@@ -374,6 +387,18 @@ impl Shared {
         polylines: &[Vec<V2>],
         positions: &[V2],
         below: f64,
+    ) -> FreeDistances {
+        self.stop_distances_listed(polylines, positions, below, None)
+    }
+
+    /// `stop_distances`, what the vias see searched through `list`, if
+    /// given (`free_distances`).
+    pub fn stop_distances_listed(
+        &self,
+        polylines: &[Vec<V2>],
+        positions: &[V2],
+        below: f64,
+        list: Option<&mut SightList>,
     ) -> FreeDistances {
         let statics: Vec<Vec<Option<Arc<dyn Field>>>> = self
             .setup
@@ -387,6 +412,7 @@ impl Shared {
             &refs(polylines),
             positions,
             below,
+            list,
         )
     }
 

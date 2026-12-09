@@ -839,7 +839,14 @@ fn free_distances(
         .map(|parts| parts.into_iter().map(|f| f.map(|f| f.0)).collect())
         .collect();
     Ok(FreeDistances {
-        inner: free::free_distances(&statics, &sight.inner, &refs(&polylines), &positions, below),
+        inner: free::free_distances(
+            &statics,
+            &sight.inner,
+            &refs(&polylines),
+            &positions,
+            below,
+            None,
+        ),
     })
 }
 
