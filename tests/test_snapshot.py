@@ -945,6 +945,21 @@ class TestKeepoutsAndEdge:
         assert edge_paths_closed(snap.edge_paths)
         assert outline_from_edge_paths(snap.edge_paths).area == pytest.approx(100)
 
+    def test_edge_arcs_give_each_outline_chord_its_arc(self) -> None:
+        arc = kipy_board_arc((10, 0), (0, 10), (-10, 0), layer=BL.BL_Edge_Cuts)
+        fake = FakeBoard(
+            shapes=[arc, kipy_segment((-10, 0), (10, 0), layer=BL.BL_Edge_Cuts)]
+        )
+
+        snap = snapshot(fake)
+
+        outline = outline_from_edge_paths(snap.edge_paths)
+        assert isinstance(outline, Polygon)
+        ring = [(float(x), float(y)) for x, y in outline.exterior.coords]
+        arcs = [snap.edge_arcs.get(edge) for edge in pairwise(ring)]
+        assert sum(a is None for a in arcs) == 1
+        assert {a for a in arcs if a is not None} == {((0.0, 0.0), 10.0)}
+
     def test_edge_rectangle_is_a_closed_outline(self) -> None:
         fake = FakeBoard(
             shapes=[kipy_rectangle((0, 0), (10, 6), layer=BL.BL_Edge_Cuts)]
