@@ -689,6 +689,7 @@ mod tests {
         let pads = vec![PairPad {
             position: V2::new(3.5, -1.5),
             drill: 0.8,
+            slot: V2::default(),
             net: "GND".into(),
             ground: true,
             clearance: 0.2,

@@ -28,8 +28,10 @@
 //!   without becoming a wall that freezes or blocks them.
 //!
 //! A pad's barrel connects the planes as a via does, so a moving via and a
-//! pad interact as `pad_kind` says, at the barrel distance: the centre
-//! distance less the pad's drill radius.
+//! pad interact as `pad_kind` says, at the barrel distance: the distance
+//! from the via's centre to the pad's hole, a capsule, the segment between
+//! the centres of a slot's round ends (a point for a round drill) less
+//! half the drill.
 //!
 //! - A ground side and a regular one: the attraction alone, continued
 //!   linearly below the closest barrel distance the hole rules allow
@@ -59,7 +61,8 @@
 //! moving via at every evaluation, so the energy is one function of the
 //! positions however far the vias move; the distance a moving via keeps
 //! from a static via is worked out where they meet. A pad's reach grows by
-//! the widest pad drill's radius, as its terms run from the barrel.
+//! the widest pad hole's reach from its centre, as its terms run from
+//! the barrel.
 //!
 //! The term's value is the correctly rounded sum of its pairs' weighted
 //! terms (`numeric::exact_sum`); each via's gradient adds its pairs' pushes
@@ -74,7 +77,7 @@ use rstar::primitives::GeomWithData;
 
 use crate::energy::EnergyParams;
 use crate::energy::integrands::{Attraction, Integrand};
-use crate::geometry::V2;
+use crate::geometry::{V2, closest_point};
 use crate::numeric::exact_sum;
 use crate::rules::{HoleRules, Via, Zone, via_via_inflation};
 
@@ -130,12 +133,16 @@ pub struct PairVia {
 }
 
 /// A plated through-hole pad standing still, as the pairwise term takes
-/// it: its centre, its drill's diameter, its net, whether that is a ground
-/// net, and the net's netclass clearance. Its barrel spans every layer.
+/// it: its centre, its hole, its net, whether that is a ground net, and
+/// the net's netclass clearance. Its barrel spans every layer.
 #[derive(Clone, Debug)]
 pub struct PairPad {
     pub position: V2,
+    /// The diameter of its hole's round ends: a slot's short axis.
     pub drill: f64,
+    /// Half the segment between the centres of a slot's round ends, from
+    /// `position`; zero for a round drill.
+    pub slot: V2,
     pub net: String,
     pub ground: bool,
     pub clearance: f64,
@@ -375,7 +382,10 @@ impl ViaPairs {
                 .map(|(s, p)| StaticPoint::new(p.position.array(), s))
                 .collect(),
         );
-        let widest_hole = pads.iter().map(|p| p.drill / 2.0).fold(0.0, py_max);
+        let widest_hole = pads
+            .iter()
+            .map(|p| p.drill / 2.0 + p.slot.norm())
+            .fold(0.0, py_max);
         let widest_clearance = pads.iter().map(|p| p.clearance).fold(0.0, py_max);
         let pad_reach = vias
             .iter()
@@ -510,13 +520,14 @@ impl ViaPairs {
     }
 
     /// Moving via k's term with `pad` at `at`, as its `kind` says, weighted
-    /// by its diameter times `weight`, and its gradient there. Both act at the barrel distance, the
-    /// centre distance less the pad's drill radius: the attraction alone,
+    /// by its diameter times `weight`, and its gradient there. Both act at
+    /// the barrel distance, the distance to the segment of the pad's hole
+    /// (`PairPad::slot`) less half its drill: the attraction alone,
     /// or the repulsion alone beyond the via's ring and the larger
     /// netclass clearance, as `spread` gives two vias.
     fn pad_term(&self, k: usize, at: V2, pad: &PairPad, kind: PadKind, weight: f64) -> (f64, V2) {
         let given = &self.vias[k];
-        let delta = at - pad.position;
+        let delta = at - closest_point(at, pad.position - pad.slot, pad.position + pad.slot);
         let r = delta.norm();
         let barrel = r - pad.drill / 2.0;
         let (value, slope) = match kind {
@@ -796,6 +807,7 @@ mod tests {
         PairPad {
             position: V2::new(x, 0.0),
             drill,
+            slot: V2::default(),
             net: net.into(),
             ground,
             clearance: 0.2,
@@ -948,6 +960,89 @@ mod tests {
         let (wide, wide_slope) = pulled(1.2);
         assert!(wide < narrow);
         assert!(wide_slope.x < narrow_slope.x);
+    }
+
+    const SLOT_WIDTH: f64 = 0.6;
+    const SLOT_LENGTH: f64 = 1.7;
+
+    /// A ground pad at `at` with a 0.6 x 1.7 mm slot along y.
+    fn slotted(at: V2) -> PairPad {
+        PairPad {
+            position: at,
+            slot: V2::new(0.0, (SLOT_LENGTH - SLOT_WIDTH) / 2.0),
+            ..pad("GND", true, 0.0, SLOT_WIDTH)
+        }
+    }
+
+    /// The term of a signal via at `at` alone with `pads`.
+    fn signal_at(at: V2, pads: Vec<PairPad>) -> (f64, V2) {
+        let pairs = ViaPairs::new(
+            vec![via("s", "SIG", false, 0.0)],
+            &[HashMap::new()],
+            Vec::new(),
+            pads,
+            &attracting(),
+            HOLES,
+        );
+        let (value, gradient) = pairs.energy(&[at]);
+        (value, gradient[0])
+    }
+
+    /// A round ground pad as wide as the slot whose barrel is `barrel`
+    /// from a via at the origin, along +x.
+    fn round_at(barrel: f64) -> (f64, V2) {
+        signal_at(
+            V2::default(),
+            vec![pad("GND", true, barrel + SLOT_WIDTH / 2.0, SLOT_WIDTH)],
+        )
+    }
+
+    #[test]
+    fn a_slot_is_measured_from_its_barrel_beside_its_side() {
+        // 1.4 mm from the slot's centre across its narrow side: 1.1 mm
+        // from its barrel, not 0.55 from a circle of its long axis.
+        let found = signal_at(V2::default(), vec![slotted(V2::new(1.4, 0.0))]);
+        let want = round_at(1.4 - SLOT_WIDTH / 2.0);
+        assert!((found.0 - want.0).abs() < 1e-12, "{found:?} {want:?}");
+        assert!((found.1 - want.1).norm() < 1e-12, "{found:?} {want:?}");
+    }
+
+    #[test]
+    fn a_slot_is_measured_from_its_barrel_off_its_end() {
+        let barrel = 1.1;
+        let end = barrel + SLOT_LENGTH / 2.0;
+        let found = signal_at(V2::default(), vec![slotted(V2::new(0.0, end))]);
+        let want = round_at(barrel);
+        assert!((found.0 - want.0).abs() < 1e-12, "{found:?} {want:?}");
+        // Toward the slot, along +y as the round pad's is along +x.
+        assert!((found.1.y - want.1.x).abs() < 1e-12, "{found:?} {want:?}");
+        assert!(found.1.x.abs() < 1e-12, "{found:?}");
+    }
+
+    #[test]
+    fn a_slot_s_end_within_range_pulls_however_far_its_centre() {
+        let end = DEFAULT_ATTRACTION_RANGE - 0.01 + SLOT_LENGTH / 2.0;
+        let (value, _) = signal_at(V2::default(), vec![slotted(V2::new(0.0, end))]);
+        assert!(value < 0.0, "{value}");
+    }
+
+    #[test]
+    fn a_slot_s_gradient_matches_its_differences() {
+        let pads = vec![slotted(V2::new(1.4, 0.0))];
+        let step = 1e-7;
+        for at in [V2::new(0.7, 0.4), V2::new(0.9, 1.2), V2::new(0.5, -0.9)] {
+            let (value, gradient) = signal_at(at, pads.clone());
+            for (axis, want) in [
+                (V2::new(step, 0.0), gradient.x),
+                (V2::new(0.0, step), gradient.y),
+            ] {
+                let difference = (signal_at(at + axis, pads.clone()).0 - value) / step;
+                assert!(
+                    (difference - want).abs() < 1e-4 * want.abs().max(1.0),
+                    "{at:?} {difference} {want}"
+                );
+            }
+        }
     }
 
     #[test]

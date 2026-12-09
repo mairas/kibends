@@ -1196,6 +1196,9 @@ class TestStaticViasSplit:
 
 
 PAD_DRILL = 1.0
+SLOT_WIDTH = 0.6
+SLOT_LENGTH = 1.7
+"""mm, the axes of a plated slot, as a USB-C shield tab's."""
 
 
 def static_pad(net: str, x: float, drill: float = PAD_DRILL) -> StaticPad:
@@ -1278,6 +1281,23 @@ class TestStaticPads:
 
         assert wide[0] < narrow[0]
         assert wide[1][0] < narrow[1][0]
+
+    def test_a_slot_is_measured_from_its_barrel(self) -> None:
+        # A 0.6 x 1.7 mm ground slot 1.4 mm across from the via: 1.1 mm from
+        # its barrel beside its narrow side, as a round 0.6 mm hole there,
+        # and as far off its end.
+        half = (SLOT_LENGTH - SLOT_WIDTH) / 2
+        round_hole = static_pad("GND", 1.4, drill=SLOT_WIDTH)
+        beside = round_hole._replace(slot=(0.0, half))
+        off_end = static_pad("GND", 1.4 + half, drill=SLOT_WIDTH)._replace(
+            slot=(half, 0.0)
+        )
+
+        want = at_origin(pad_pairs("SIG", [round_hole]))
+        for slot in (beside, off_end):
+            value, gradient = at_origin(pad_pairs("SIG", [slot]))
+            assert value == pytest.approx(want[0], abs=1e-12)
+            np.testing.assert_allclose(gradient, want[1], atol=1e-12)
 
     def test_a_pad_out_of_reach_leaves_the_bits(self) -> None:
         _, moving = split_inputs("SIG")
