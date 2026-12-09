@@ -176,10 +176,10 @@ class BoardLayer:
         r"""
         Whether the layer has the board outline: Edge.Cuts is closed.
         """
-    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
+    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_slots: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
         r"""
         The layer `name` of `ordinal`: its pads, each with its net,
-        position, drill, whether plated, clearance override (NaN for none)
+        position, drill, slot (`build::Pad`), whether plated, clearance override (NaN for none)
         and the index of its copper among `pad_shapes`, -1 for none; its
         tracks' nets, widths and centrelines; its vias; its graphics' nets
         and shapes; its keepouts of tracks and of vias; the board outline,

@@ -48,13 +48,10 @@ the concave side, is the circle's radius less its own distance from the
 centre from the arc, so the chords are allowed that less their own
 distance from it (`_arc_allowance`); on the convex side nothing. The
 board edge's chord is allowed no more than the rest of the outline is
-farther. A hole that is
-not round, such as a plated slot, which the fields hold as a circle of its
-long axis (`Obstacle.oval`), is skipped: nothing beside it is judged
-against it, nor a via of its net, and KiCad's DRC judges it. Nor is a
-place
-refused that is inside by no more than KiCad's grid rounds copper at
-exactly a clearance (`START_TOLERANCE`).
+farther. A slot is judged as the capsule the fields hold
+(`snapshot.Pad.slot`). Nor is a place refused that is inside by no more
+than KiCad's grid rounds copper at exactly a clearance
+(`START_TOLERANCE`).
 
 `optimize.optimize_chains` raises `InsideClearanceError` naming each place
 (`Violation`); `run.run_smooth` gives it the run's frame, in which its
@@ -569,7 +566,7 @@ def _via_and_stops(
     worst: tuple[float, str] | None = None
     for static in _statics(via.own_net):
         for item in static.items:
-            if item.kind is not ObstacleKind.HOLE or item.oval:
+            if item.kind is not ObstacleKind.HOLE:
                 continue
             depth = item.inflation - float(item.geometry.distance(centre))
             if worst is None or depth > worst[0]:
@@ -608,24 +605,20 @@ def _via_and_static(via: ViaInput) -> Violation | None:
     edge = _edge_depth_at(field, via.via.position, allowed=False)
     if (
         found is not None
-        and (_skipped(found[0]) or found[0].arc_centre is not None)
+        and found[0].arc_centre is not None
         and -found[1] >= depth - START_TOLERANCE
     ) or (
         edge >= depth - START_TOLERANCE
         and _edge_depth_at(field, via.via.position) < edge
     ):
-        # What the start check skips, or an unselected arc's chords or an
-        # Edge.Cuts arc's, which it allows the arc's offset, explains the
-        # depth: judge them so, and what else there is.
+        # An unselected arc's chords or an Edge.Cuts arc's, which the start
+        # check allows the arc's offset, explain the depth: judge them so,
+        # and what else there is.
         plain = [
             _Static(
-                tuple(i for i in s.items if not _skipped(i) and i.arc_centre is None),
+                tuple(i for i in s.items if i.arc_centre is None),
                 np.array(
-                    [
-                        i.geometry
-                        for i in s.items
-                        if not _skipped(i) and i.arc_centre is None
-                    ],
+                    [i.geometry for i in s.items if i.arc_centre is None],
                     dtype=object,
                 ),
             )
@@ -658,12 +651,6 @@ def _via_and_static(via: ViaInput) -> Violation | None:
         if item.net is not None:
             required = item.inflation - via.via.diameter / 2 - item.extent
     return Violation(_via_name(via.via.id), obstacle, via.via.position, depth, required)
-
-
-def _skipped(item: Obstacle) -> bool:
-    """Whether the start check leaves `item` to KiCad's DRC: a hole that is
-    not round, which the fields hold as a circle of its long axis."""
-    return item.oval
 
 
 def _static_allowance(item: Obstacle, at: Point2, toward: Point2) -> float:
@@ -979,7 +966,7 @@ def _insides(
         depths = keeps - _distances(static, copper)
         for k in np.flatnonzero(depths > START_TOLERANCE):
             item = static.items[int(k)]
-            if _skipped(item) or (own_net_skipped and _same_net(item, track)):
+            if own_net_skipped and _same_net(item, track):
                 continue
             required = (
                 None

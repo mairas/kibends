@@ -68,6 +68,9 @@ NET = "SIG"
 WIDTH = 0.25
 HALF = WIDTH / 2
 DEFAULT_CLEARANCE = 0.2
+SLOT_WIDTH = 0.6
+SLOT_LENGTH = 1.7
+"""mm, a plated slot's axes, as a USB-C shield tab's."""
 MEDIAL_AXIS_SHARE = 0.05
 """The share of random points that may lie so near a medial axis, where the
 nearest feature switches and the distance has no gradient, that a central
@@ -207,6 +210,38 @@ class TestObstacleSet:
         }
         (hole,) = obstacles.items
         assert hole.geometry.equals(Point(5, 5))
+
+    def test_a_slot_is_a_capsule_turned_with_its_pad(self) -> None:
+        # 0.6 x 1.7 mm, long along the pad's y, turned 90 degrees: along x.
+        fake = FakeBoard(
+            pads=[
+                kipy_pad(
+                    "slot",
+                    "",
+                    5,
+                    5,
+                    layers=(),
+                    pad_type=PadType.PT_NPTH,
+                    slot=(SLOT_WIDTH, SLOT_LENGTH),
+                    angle=90,
+                )
+            ]
+        )
+        keep = SLOT_WIDTH / 2 + HOLE_CLEARANCE + HALF
+        beyond = 0.1
+
+        obstacles = obstacles_of(fake)
+
+        (hole,) = obstacles.items
+        assert hole.inflation == pytest.approx(keep)
+        reach = (SLOT_LENGTH - SLOT_WIDTH) / 2
+        assert hole.geometry.equals_exact(
+            LineString([(5 - reach, 5), (5 + reach, 5)]), NM_TOLERANCE
+        )
+        beside = (5.0, 5 + keep + beyond)
+        off_end = (5 + reach + keep + beyond, 5.0)
+        distances, _ = obstacles.signed_distance(np.array([beside, off_end]))
+        assert distances == pytest.approx([beyond, beyond])
 
     def test_an_unplated_hole_of_its_own_net_is_an_obstacle(self) -> None:
         fake = FakeBoard(

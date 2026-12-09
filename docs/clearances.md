@@ -11,7 +11,8 @@ KiCad's DRC, which you should run after every run.
   gap where it is narrower than the clearance, as KiCad's DRC does (see
   [Differential pairs](differential-pairs.md#clearance-between-the-two-tracks)).
 - The minimum copper to edge clearance, minimum hole clearance and minimum
-  hole to hole from the project's Board Setup.
+  hole to hole from the project's Board Setup, measured from a slotted
+  hole's real outline.
 - Rule areas that keep out tracks or vias. Tracks stay out of those that
   keep out tracks, and moving vias out of those that keep out vias; a via
   may stand in an area that keeps out tracks only, as in KiCad's DRC,
@@ -64,8 +65,8 @@ The check allows:
 - a selected arc that bulges into a clearance, as long as the straight
   pieces kibends replaces it with are clear.
 
-A hole that is not round, such as a slot, is not checked; KiCad's DRC
-judges it. Arcs on the board edge and in copper graphics are judged by
+A slotted hole is judged by its real outline, a slot with round ends,
+as KiCad draws it. Arcs on the board edge and in copper graphics are judged by
 short straight pieces along them, so copper inside their bend at exactly
 the clearance may be refused.
 

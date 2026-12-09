@@ -13,6 +13,9 @@
 //! (`edges::StaticEdges`). A layer's set orders its items as a chain's
 //! field takes them: pads' copper, tracks, vias' rings, graphics, track
 //! keepouts, pads' holes, vias' holes, via keepouts, the board outline.
+//! A hole is the line its clearance inflates: a via's or a round drill's
+//! centre, or the segment between the centres of a slot's round ends, so
+//! that a slot is held as the capsule it is (`Pad::slot`).
 //!
 //! A chain's static field is one per (layer, net, width), from other nets'
 //! copper, holes, track keepouts and the board edge (`chain_obstacles`); no
@@ -52,12 +55,18 @@ use crate::rules::{HoleRules, Keeper, PairGap, Via, Zone, via_inflation, zones_o
 /// shapely's type id of a Point.
 const POINT: i32 = 0;
 
-/// A pad: its copper on the layer, if it has any there, and its hole.
+/// A pad: its copper on the layer, if it has any there, and its hole, a
+/// capsule: the segment `position` ± `slot` inflated by half of `drill`.
 #[derive(Clone, Debug)]
 pub struct Pad {
     pub net: String,
     pub position: V2,
+    /// The diameter of its hole's round ends: a slot's short axis; 0 for
+    /// no hole.
     pub drill: f64,
+    /// Half the segment between the centres of a slot's round ends, from
+    /// `position`; zero for a round drill.
+    pub slot: V2,
     /// Whether its hole is plated; an NPTH pad's is not.
     pub plated: bool,
     pub shape: Option<Shape>,
@@ -126,6 +135,16 @@ fn point(p: V2) -> Shape {
     Shape {
         parts: vec![Part::Line(vec![p])],
         type_id: POINT,
+    }
+}
+
+/// `pad`'s hole as a field measures from it: the segment between the
+/// centres of its round ends, a point for a round drill.
+fn hole_shape(pad: &Pad) -> Shape {
+    if pad.slot == V2::default() {
+        point(pad.position)
+    } else {
+        Shape::line(vec![pad.position - pad.slot, pad.position + pad.slot])
     }
 }
 
@@ -298,7 +317,7 @@ fn gather(
     }
     for (k, pad) in from.pads.iter().enumerate() {
         let item = (pad.drill > 0.0)
-            .then(|| set.add(point(pad.position), Kind::Line, None, Source::PadHole, k));
+            .then(|| set.add(hole_shape(pad), Kind::Line, None, Source::PadHole, k));
         found.pad_holes.push(item);
     }
     for (k, via) in from.vias.iter().enumerate() {
@@ -1039,6 +1058,7 @@ mod tests {
             net: net.into(),
             position: V2::new(at.0, at.1),
             drill: 0.8,
+            slot: V2::default(),
             plated,
             shape: Some(square(at.0, at.1, 1.0)),
             clearance_override: None,

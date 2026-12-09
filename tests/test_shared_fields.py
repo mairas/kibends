@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from shapely.geometry import LineString, Polygon, box
 
 from kibends import run
+from kibends.chain import Point2
 from kibends.energy import FloatArray, ObstacleField
 from kibends.obstacles import (
     EDGE_CLEARANCE,
@@ -69,10 +70,8 @@ def square(x: float, y: float, half: float = PAD_HALF) -> Polygon:
     return box(x - half, y - half, x + half, y + half)
 
 
-def tht(pad_id: str, net: str, x: float, y: float, *, oval: bool = False) -> Pad:
-    return Pad(
-        pad_id, pad_id, net, PadKind.PTH, (x, y), 0.8, square(x, y), oval_drill=oval
-    )
+def tht(pad_id: str, net: str, x: float, y: float, *, slot: Point2 = (0.0, 0.0)) -> Pad:
+    return Pad(pad_id, pad_id, net, PadKind.PTH, (x, y), 0.8, square(x, y), slot=slot)
 
 
 def staircase() -> Polygon:
@@ -108,7 +107,7 @@ def layer(name: str) -> LayerSnapshot:
     pads = [
         tht("J1-1", "GND", 2, 2),
         tht("J1-2", "SIG", 4, 2),
-        tht("J2-1", "GND", 8, 8, oval=True),
+        tht("J2-1", "GND", 8, 8, slot=(0.2, 0.3)),
         Pad("MH", "MH", "", PadKind.NPTH, (8.5, 1.5), 1.0, None),
         Pad(
             "U1-1",
@@ -282,7 +281,6 @@ def described(field: Obstacles) -> list[tuple[object, ...]]:
             o.layer,
             o.kind.name,
             o.owner,
-            o.oval,
         )
         for o in field.items
     ]
