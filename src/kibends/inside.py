@@ -676,9 +676,7 @@ def _static_allowance(item: Obstacle, at: Point2, toward: Point2) -> float:
     return _arc_allowance(centre, item.arc_radius, at, toward)
 
 
-def _arc_allowance(
-    centre: Point2, radius: float, at: Point2, toward: Point2
-) -> float:
+def _arc_allowance(centre: Point2, radius: float, at: Point2, toward: Point2) -> float:
     """How much nearer than an arc of `radius` about `centre` the chords it
     is held as are to `toward` at `at`, their point nearest it. Where
     `toward` lies inside the circle, on the arc's concave side, no point of

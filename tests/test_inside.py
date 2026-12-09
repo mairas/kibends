@@ -2462,17 +2462,13 @@ def test_a_chain_at_clearance_inside_a_copper_graphic_circle_starts() -> None:
     start(by_the_bend(field, CIRCLE_CHORD * 8.5, tip, out=False))
 
 
-def test_a_chain_inside_a_copper_graphic_arc_beyond_its_allowance_is_refused() -> (
-    None
-):
+def test_a_chain_inside_a_copper_graphic_arc_beyond_its_allowance_is_refused() -> None:
     found = refused(lambda: inside_graphic_arc(BEND_INSIDE))
 
     assert {v.obstacle for v in found} == {"copper shape arc"}
 
 
-def test_a_chain_outside_a_copper_graphic_arc_inside_its_clearance_is_refused() -> (
-    None
-):
+def test_a_chain_outside_a_copper_graphic_arc_inside_its_clearance_is_refused() -> None:
     found = refused(lambda: inside_graphic_arc(BEND_INSIDE, convex=True))
 
     assert {v.obstacle for v in found} == {"copper shape arc"}
