@@ -232,7 +232,8 @@ change layers ([Return vias](return-vias.md)).
 
 Unselected stitching vias near the selection can be added to it: Add free
 vias in the panel, on by default, or `--add-free-vias` on the command
-line, off by default. A run then also moves each free via, one no track
+line, off unless the board's settings file turns it on
+([The board's settings file](cli.md#the-boards-settings-file)). A run then also moves each free via, one no track
 touches and no copper but a zone of its net reaches, that lies within the
 attraction range of a selected via, centre to centre, or of a selected
 track's copper edge. Only what you selected counts: an added via does not
