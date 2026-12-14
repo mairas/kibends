@@ -98,6 +98,13 @@ again and run again. After a run on a selection, the new tracks and moved
 vias are selected, so a second run needs no new selection. Free vias the
 run added (Add free vias) are left out of the selection.
 
+After each smooth that commits, the panel saves its settings to the
+board's settings file, `<board>.kibends.toml` beside the project's
+`.kicad_pro`, and it fills its fields from that file when it opens the
+board. Commit the file with the project, so that the next run starts
+from the values that drew the board's tracks
+([Settings file](https://github.com/mairas/kibends/blob/main/docs/panel.md#settings-file)).
+
 The panel's Unhop card removes layer-change detours, a track that hops to the other outer layer and straight back; smooth the changed nets afterwards ([Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md)).
 
 [The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md) describes its cards, fields and reports, and
@@ -167,6 +174,12 @@ kibends smooth --all       # the whole board, whatever is selected
 
 Ctrl-C stops a run and commits the best result so far.
 [Command line](https://github.com/mairas/kibends/blob/main/docs/cli.md) lists every option.
+
+`kibends smooth` takes the board's settings file, which the panel
+writes, as its defaults, its via switches included, and never writes it;
+a flag overrides the file, and `--ignore-settings` runs with the built-in
+defaults
+([The board's settings file](https://github.com/mairas/kibends/blob/main/docs/cli.md#the-boards-settings-file)).
 
 `kibends unhop` removes layer-change detours: a track that drops to the
 other outer layer through a via and comes straight back through another

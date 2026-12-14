@@ -1,6 +1,6 @@
 [project]
 name = "kibends"
-version = "0.3.1"
+version = "0.4.0"
 authors = [{ name = "Matti Airas", email = "matti.airas@hatlabs.fi" }]
 description = "Smooth KiCad tracks into short, clearance-keeping paths"
 readme = "README.md"
@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=2.4.6",
     "platformdirs>=4.14.9",
     "shapely>=2.2.0",
+    "tomlkit>=0.15.3",
 ]
 
 [project.scripts]

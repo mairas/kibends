@@ -10,7 +10,9 @@ kibends smooth --dry-run --plot chain.png   # look first
 kibends smooth                              # then commit
 ```
 
-`kibends smooth --help` lists the options with their defaults.
+`kibends smooth --help` lists the options with their defaults. The
+options the panel has fields for take their defaults from the board's
+settings file where it sets them ([below](#the-boards-settings-file)).
 
 ## Output
 
@@ -24,14 +26,69 @@ Optimizer: converged after 82 iterations in 299.0 s, 3 rejected edge moves
 
 The ending is one of `converged`, `nothing to do`, `iteration cap
 reached`, `time limit reached`, `stopped` or `stopped on abnormal bursts`
-([the panel's report](panel.md#report) explains each). An edge move is a
-step of a track segment the run refused because it would have entered a
-clearance. Any warnings follow, then a line saying what was committed
+([the panel's report](panel.md#smooths-report) explains each). An edge
+move is a step of a track segment the run refused because it would have
+entered a clearance. Any warnings follow, then a line saying what was committed
 (`Committed 'smooth': replaced 1578 tracks with 3445 and moved 318
 vias`), or `Dry run: nothing committed`, or `Nothing to do`.
 
 Every position it prints is in millimetres from the board's grid origin,
 as described under [Clearances](clearances.md#the-start-check).
+
+## The board's settings file
+
+`kibends smooth` reads the board's settings file, which the panel writes
+after each smooth that commits: `<board>.kibends.toml` in the directory
+of the project's `.kicad_pro` ([Settings file](panel.md#settings-file)
+lists its keys). It gives the options under [Shape](#shape) and
+`--max-iterations` their values: a flag given wins, else the file's value,
+else the built-in default. A key the file lacks takes the command line's
+default. The command never writes the file.
+
+Before the run, the command reads the board's name and project from KiCad
+through a connection of its own, and reads the file. One line at info
+names the file and where each value came from: `as given`, `from the
+file` or `by default`. A board with no project, or without a file, runs
+with the flags and the built-in defaults.
+
+The command follows the file's `add_free_vias` and `allow_via_in_pad`.
+The panel's Add free vias is on by default and the panel writes every
+value, so nearly every file the panel wrote turns free vias on for the
+command line too. When the file turns either switch on and no flag was
+given, the command says so at info:
+
+```
+halmet.kibends.toml turns on add free vias; --no-add-free-vias turns it off
+```
+
+The switches come in pairs, `--add-free-vias` and `--no-add-free-vias`,
+`--allow-via-in-pad` and `--no-allow-via-in-pad`, `--equal-weight` and
+`--no-equal-weight`, so that a flag overrides the file either way. No
+flag asks for no time limit, or for detected ground nets, over a file
+that sets them; `--ignore-settings` reads no file and opens no extra
+connection, so that every option the file would set takes its built-in
+default.
+
+A file that does not parse, or holds a value the option's checks refuse,
+stops the command before the run with one line naming the file and the
+line or the key:
+
+```
+halmet.kibends.toml: spacing must fall strictly, coarsest first, got 0.1, 0.4
+```
+
+An unknown key, or one of the wrong type, is warned about and ignored.
+
+After a run that commits, the command reads the file again and warns when
+a value it sets differs from the one the run used, a file without
+`time_limit` counting as no limit. It does so under `--ignore-settings`
+too:
+
+```
+halmet.kibends.toml no longer matches the board: this run used repulsion 3 where the file has 2
+```
+
+A dry run, or a board without a file, gives no such warning.
 
 ## Stopping
 
@@ -73,24 +130,26 @@ gives one warning, and the run goes on without it.
 | `--dry-run`, `-n` | Optimize and report without changing the board. |
 | `--plot FILE` | Draw each original and smoothed chain over the area it must avoid, one subplot per chain titled with its length before and after; the format follows the extension. Needs the `plot` extra: `uv tool install --python 3.14 'kibends[gui,plot]'`. |
 | `--verbose`, `-v` | Show progress after every iteration and the debug lines, such as why a selected via stays where it is. Overrides the `LOGURU_LEVEL` environment variable. |
+| `--ignore-settings` | Do not read the board's settings file: the options it would set take their built-in defaults ([The board's settings file](#the-boards-settings-file)). |
 
 ### Shape
 
 These set the panel's fields; [The panel](panel.md#fields) describes
-each.
+each. Without the flag, each takes the value the board's settings file
+gives under its key, else the default below.
 
-| Option | Default | Panel field |
-|---|---|---|
-| `--ground-nets NET ...` | detected | Ground nets |
-| `--repulsion WEIGHT` | 0.5 | Repulsion |
-| `--range MM` | 1 | Repulsion's range |
-| `--attraction WEIGHT` | 1.15 | Attraction |
-| `--attraction-range MM` | 3 | Attraction's range |
-| `--spacing MM ...` | 1.6 0.4 0.1 | Spacing |
-| `--time-limit SECONDS` | none | Time limit |
-| `--equal-weight` | off: tracks weigh by width | Weight by width, unchecked |
-| `--allow-via-in-pad` | off | Allow via in pad |
-| `--add-free-vias` | off (on in the panel) | Add free vias |
+| Option | Default | Panel field | Key |
+|---|---|---|---|
+| `--ground-nets NET ...` | detected | Ground nets | `ground_nets` |
+| `--repulsion WEIGHT` | 0.5 | Repulsion | `repulsion` |
+| `--range MM` | 1 | Repulsion's range | `range` |
+| `--attraction WEIGHT` | 1.15 | Attraction | `attraction` |
+| `--attraction-range MM` | 3 | Attraction's range | `attraction_range` |
+| `--spacing MM ...` | 1.6 0.4 0.1 | Spacing | `spacing` |
+| `--time-limit SECONDS` | none | Time limit | `time_limit` |
+| `--equal-weight`, `--no-equal-weight` | off: tracks weigh by width | Weight by width, unchecked | `weight_by_width = false` |
+| `--allow-via-in-pad`, `--no-allow-via-in-pad` | off | Allow via in pad | `allow_via_in_pad` |
+| `--add-free-vias`, `--no-add-free-vias` | off (on in the panel) | Add free vias | `add_free_vias` |
 
 ### Clearances
 
@@ -111,7 +170,7 @@ close the result gets to the optimum.
 | Option | Default | Effect, and when to touch it |
 |---|---|---|
 | `--chord-tolerance MM` | 0.01 | How far the committed straight tracks may depart from the smooth curve. Raise it for fewer, longer track segments. |
-| `--max-iterations N` | 200 | The most iterations each spacing level takes. A coarse level that reaches it hands over to the next, whose count starts again; at the final spacing the run commits its best result. Raise it if runs end at the iteration cap. |
+| `--max-iterations N` | 200 | The most iterations each spacing level takes. A coarse level that reaches it hands over to the next, whose count starts again; at the final spacing the run commits its best result. Raise it if runs end at the iteration cap. Without the flag, the board's settings file's `max_iterations` applies. |
 | `--settled-change MM` | half `--chord-tolerance` | The tracks count as settled when an iteration moves none by this much. Rarely worth changing. |
 | `--stall-tolerance MM` | 0.001 | The tracks also count as settled when they shorten by less than this over `--stall-window` iterations, each track's length times its weight ([Track width](panel.md#track-width)). Raising it saves little time. |
 | `--stall-window N` | 3 | The iterations the stall check looks back over. |

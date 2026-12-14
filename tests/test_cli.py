@@ -76,7 +76,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import linemerge, unary_union
 
 import kibends.optimize as optimize_module
-from kibends import _core, cli, commit, plot, run_log
+from kibends import _core, cli, commit, plot, present, run_log
 from kibends import run as pipeline
 from kibends import unhop as unhop_module
 from kibends.bursts import (
@@ -1398,6 +1398,490 @@ class TestStop:
         assert any(line.startswith("INFO Next level asked for") for line in log)
 
 
+class TestSettingsPath:
+    def test_a_run_reports_the_settings_file_of_the_board_it_read(
+        self, tmp_path: Path, connect: Connector
+    ) -> None:
+        board = l_board()
+        board.project_path = str(tmp_path)
+        connect.to(board)
+        options = cli.smooth_options(cli.parse_args(["smooth"]))
+
+        report = pipeline.run_smooth(options, stop=lambda: True)
+
+        assert report.settings_path == tmp_path / "board.kibends.toml"
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    @pytest.mark.parametrize("project", [True, False], ids=["project", "none"])
+    def test_a_committed_run_reports_it_and_a_board_without_a_project_none(
+        self, project: bool, tmp_path: Path, connect: Connector
+    ) -> None:
+        board = l_board()
+        if project:
+            board.project_path = str(tmp_path / "board.kicad_pro")
+        connect.to(board)
+        options = cli.smooth_options(cli.parse_args(["smooth"]))
+
+        report = pipeline.run_smooth(options)
+
+        assert report.committed
+        assert report.settings_path == (
+            tmp_path / "board.kibends.toml" if project else None
+        )
+
+
+class Started:
+    """Records the options of each run the command starts, which stops
+    after reading and reports `committed`, and `switched_to` as its settings
+    file where given."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.options: list[pipeline.SmoothOptions] = []
+        self.committed = False
+        self.switched_to: Path | None = None
+        real = cli.run_smooth
+
+        def spy(
+            options: pipeline.SmoothOptions,
+            on_optimized: Callable[[pipeline.OptimizerReport], None],
+            *,
+            stop: Callable[[], bool] | None = None,
+            on_stage: Callable[[pipeline.Stage], None] = lambda _stage: None,
+        ) -> pipeline.RunReport:
+            self.options.append(options)
+            report = real(options, on_optimized, stop=lambda: True, on_stage=on_stage)
+            report = replace(report, committed=self.committed)
+            if self.switched_to is not None:
+                report = replace(report, settings_path=self.switched_to)
+            return report
+
+        monkeypatch.setattr(cli, "run_smooth", spy)
+
+    @property
+    def only(self) -> pipeline.SmoothOptions:
+        (options,) = self.options
+        return options
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> Started:
+    return Started(monkeypatch)
+
+
+SETTINGS_FILE = "board.kibends.toml"
+"""The settings file of `l_board`'s board file."""
+
+
+def settings_board(
+    connect: Connector, directory: Path, text: str | None = None
+) -> Path:
+    """`l_board` in a project at `directory`, with a settings file holding
+    `text` where given; the file's path."""
+    board = l_board()
+    board.project_path = str(directory)
+    connect.to(board)
+    path = directory / SETTINGS_FILE
+    if text is not None:
+        path.write_text(text)
+    return path
+
+
+VIA_SWITCHES: Mapping[str, Callable[[pipeline.SmoothOptions], bool]] = {
+    "add_free_vias": lambda options: options.add_free_vias,
+    "allow_via_in_pad": lambda options: options.allow_via_in_pad,
+}
+"""The via switches the settings file may turn on, by key, and what each
+sets."""
+
+
+def above_debug(log: list[str], text: str) -> list[str]:
+    """The lines of `log` above DEBUG that hold `text`."""
+    return [line for line in log if not line.startswith("DEBUG") and text in line]
+
+
+class TestSettingsFile:
+    """The board's settings file as the defaults under the flags
+    (`settings`)."""
+
+    def test_a_value_it_sets_is_the_default(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(connect, tmp_path, "repulsion = 2\n")
+
+        run()
+
+        assert started.only.params.repulsion == 2
+        (line,) = above_debug(log, SETTINGS_FILE)
+        assert line.startswith(f"INFO Read the settings file {SETTINGS_FILE}: ")
+        assert "repulsion 2 from the file" in line
+        assert f"range {present.DEFAULT_RANGE:g} by default" in line
+
+    def test_a_flag_wins_over_it(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(connect, tmp_path, "repulsion = 2\n")
+
+        run("--repulsion", "3")
+
+        assert started.only.params.repulsion == 3
+        assert "repulsion 3 as given" in "".join(above_debug(log, SETTINGS_FILE))
+
+    def test_gives_every_setting_it_holds(
+        self, connect: Connector, tmp_path: Path, started: Started
+    ) -> None:
+        settings_board(
+            connect,
+            tmp_path,
+            'ground_nets = ["GND", "AGND"]\n'
+            "time_limit = 12\n"
+            "max_iterations = 40\n"
+            "weight_by_width = false\n"
+            "add_free_vias = true\n"
+            "allow_via_in_pad = true\n"
+            "repulsion = 0.7\n"
+            "range = 1.5\n"
+            "attraction = 0.5\n"
+            "attraction_range = 2.5\n"
+            "spacing = [0.4, 0.05]\n"
+            'kibends_version = "0.0.1"\n',
+        )
+
+        run()
+
+        options = started.only
+        assert options.ground_nets == ("GND", "AGND")
+        assert options.settings.time_limit == 12
+        assert options.settings.max_iterations == 40
+        assert not options.settings.weight_by_width
+        assert options.add_free_vias and options.allow_via_in_pad
+        assert (options.params.repulsion, options.params.falloff_range) == (0.7, 1.5)
+        assert (options.params.attraction, options.params.attraction_range) == (
+            0.5,
+            2.5,
+        )
+        assert options.settings.coarse_spacings == (0.4,)
+        assert options.settings.spacing == 0.05
+
+    @pytest.mark.parametrize("key", VIA_SWITCHES)
+    def test_a_via_switch_it_turns_on_is_on_and_logged_unless_a_flag_turns_it_off(
+        self,
+        key: str,
+        connect: Connector,
+        tmp_path: Path,
+        started: Started,
+        log: list[str],
+    ) -> None:
+        switched = VIA_SWITCHES[key]
+        label = key.replace("_", " ")
+        flag = f"--no-{key.replace('_', '-')}"
+        settings_board(connect, tmp_path, f"{key} = true\n")
+
+        run()
+        run(flag)
+
+        on, off = started.options
+        assert switched(on) and not switched(off)
+        (line,) = [m for m in log if f"turns on {label}" in m]
+        assert line == f"INFO {SETTINGS_FILE} turns on {label}; {flag} turns it off\n"
+
+    @pytest.mark.parametrize("key", VIA_SWITCHES)
+    def test_a_via_switch_is_off_without_a_file_or_a_flag_and_on_with_its_flag(
+        self, key: str, connect: Connector, tmp_path: Path, started: Started
+    ) -> None:
+        switched = VIA_SWITCHES[key]
+        settings_board(connect, tmp_path, f"{key} = false\n")
+
+        run(f"--{key.replace('_', '-')}")
+        (tmp_path / SETTINGS_FILE).unlink()
+        run()
+
+        given, plain = started.options
+        assert switched(given) and not switched(plain)
+
+    def test_its_weight_by_width_is_the_negation_of_equal_weight(
+        self, connect: Connector, tmp_path: Path, started: Started
+    ) -> None:
+        settings_board(connect, tmp_path, "weight_by_width = false\n")
+
+        run()
+        run("--no-equal-weight")
+
+        equal, weighed = started.options
+        assert not equal.settings.weight_by_width
+        assert weighed.settings.weight_by_width
+
+    def test_ignore_settings_runs_with_the_defaults_and_no_extra_connection(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(
+            connect, tmp_path, "repulsion = 2\nadd_free_vias = true\nspacing = [0.05]\n"
+        )
+
+        run("--ignore-settings")
+
+        assert started.only == cli.smooth_options(cli.parse_args(["smooth"]))
+        assert len(connect.connections) == 1
+        assert above_debug(log, SETTINGS_FILE) == []
+
+    @pytest.mark.parametrize("project", [False, True], ids=["no project", "no file"])
+    def test_without_a_file_are_the_defaults_logged_only_at_debug(
+        self,
+        project: bool,
+        connect: Connector,
+        tmp_path: Path,
+        started: Started,
+        log: list[str],
+    ) -> None:
+        if project:
+            settings_board(connect, tmp_path)
+        else:
+            connect.to(l_board())
+
+        run()
+
+        assert started.only == cli.smooth_options(cli.parse_args(["smooth"]))
+        assert [m for m in log if "setting" in m.lower() and "DEBUG" not in m] == []
+        assert len(connect.connections) == 2
+
+    def test_a_key_it_ignores_warns_and_takes_the_default(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(connect, tmp_path, 'repulsion = "high"\ncolour = "red"\n')
+
+        run()
+
+        assert started.only.params.repulsion == present.DEFAULT_REPULSION
+        warnings = [m for m in log if m.startswith("WARNING")]
+        assert len(warnings) == 2
+        assert "repulsion" in warnings[0] and "colour" in warnings[1]
+        assert all(m.rstrip().endswith("it is ignored") for m in warnings)
+
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            (
+                "spacing = [0.1, 0.4]\n",
+                "spacing must fall strictly, coarsest first, got 0.1, 0.4",
+            ),
+            ("spacing = []\n", "spacing needs a value"),
+            ("spacing = [0.4, -0.1]\n", "spacing must be positive"),
+            ("spacing = [0.4, 0.2]\n", "spacing the final spacing"),
+            ("repulsion = -1\n", "repulsion must not be negative"),
+            ("attraction = nan\n", "attraction must be a finite number"),
+            ("range = 0\n", "range must be positive"),
+            ("attraction_range = 0\n", "attraction_range must be positive"),
+            ("time_limit = 0\n", "time_limit must be positive"),
+            ("max_iterations = 0\n", "max_iterations must be positive"),
+            ("repulsion = = 2\n", "Cannot read board.kibends.toml, line 1: "),
+        ],
+        ids=[
+            "rising",
+            "empty",
+            "negative spacing",
+            "coarse final",
+            "repulsion",
+            "nan",
+            "range",
+            "attraction range",
+            "time limit",
+            "iterations",
+            "unparseable",
+        ],
+    )
+    def test_a_file_the_run_cannot_use_fails_before_the_run_naming_it(
+        self,
+        text: str,
+        message: str,
+        connect: Connector,
+        tmp_path: Path,
+        started: Started,
+        log: list[str],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        settings_board(connect, tmp_path, text)
+
+        error = exit_message(log)
+
+        assert started.options == []
+        assert SETTINGS_FILE in error
+        assert message in error
+        assert "Traceback" not in capsys.readouterr().err
+
+    def test_an_ipc_failure_reading_the_board_is_worded_like_any_other(
+        self, connect: Connector, started: Started, log: list[str]
+    ) -> None:
+        connect.failing(ApiError("busy", code=ApiStatusCode.AS_BUSY))
+
+        assert present.BUSY_MESSAGE in exit_message(log)
+        assert started.options == []
+
+    @pytest.mark.parametrize(
+        ("text", "args", "difference"),
+        [
+            (
+                "repulsion = 2\n",
+                ("--repulsion", "3"),
+                "repulsion 3 where the file has 2",
+            ),
+            (
+                "repulsion = 2\n",
+                ("--time-limit", "10"),
+                "time limit 10 s where the file has none",
+            ),
+            (
+                "repulsion = 2\nadd_free_vias = true\n",
+                ("--ignore-settings",),
+                "add free vias off where the file has on, "
+                f"repulsion {present.DEFAULT_REPULSION:g} where the file has 2",
+            ),
+        ],
+        ids=["flag", "time limit", "ignored"],
+    )
+    def test_a_committed_run_with_other_values_warns_it_no_longer_matches(
+        self,
+        text: str,
+        args: tuple[str, ...],
+        difference: str,
+        connect: Connector,
+        tmp_path: Path,
+        started: Started,
+        log: list[str],
+    ) -> None:
+        settings_board(connect, tmp_path, text)
+        started.committed = True
+
+        run(*args)
+
+        (warning,) = [m for m in log if m.startswith("WARNING")]
+        assert warning == (
+            f"WARNING {SETTINGS_FILE} no longer matches the board: this run used "
+            f"{difference}\n"
+        )
+        assert len(connect.connections) == (1 if "--ignore-settings" in args else 2)
+
+    @pytest.mark.parametrize(
+        ("text", "committed"),
+        [("repulsion = 2\n", False), (None, True), ("repulsion = 3\n", True)],
+        ids=["not committed", "no file", "same values"],
+    )
+    def test_a_run_warns_of_no_mismatch_uncommitted_without_a_file_or_matching(
+        self,
+        text: str | None,
+        committed: bool,
+        connect: Connector,
+        tmp_path: Path,
+        started: Started,
+        log: list[str],
+    ) -> None:
+        settings_board(connect, tmp_path, text)
+        started.committed = committed
+
+        run("--repulsion", "3")
+
+        assert [m for m in log if m.startswith("WARNING")] == []
+
+    def test_ignore_settings_runs_over_an_unreadable_file_and_warns_after_a_commit(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(connect, tmp_path, "repulsion = = 2\n")
+        started.committed = True
+
+        run("--ignore-settings")
+
+        assert started.only.params.repulsion == present.DEFAULT_REPULSION
+        (warning,) = [m for m in log if m.startswith("WARNING")]
+        assert warning.startswith(
+            f"WARNING Cannot read {SETTINGS_FILE}, line 1 to compare it with this run: "
+        )
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_real_committed_run_over_other_values_warns_and_leaves_the_file(
+        self, connect: Connector, tmp_path: Path, log: list[str]
+    ) -> None:
+        board = connect.to(l_board())
+        board.project_path = str(tmp_path)
+        path = tmp_path / SETTINGS_FILE
+        path.write_text("# tuned\nrepulsion = 2\n")
+        before = path.read_bytes()
+
+        run("--repulsion", "3")
+
+        assert "push_commit" in board.calls
+        assert path.read_bytes() == before
+        (warning,) = [m for m in log if "no longer matches the board" in m]
+        assert warning.startswith("WARNING")
+        assert "repulsion 3 where the file has 2" in warning
+
+    @pytest.mark.parametrize("committed", [True, False], ids=["committed", "not"])
+    def test_a_board_switch_before_the_run_warns_the_file_was_not_applied(
+        self,
+        committed: bool,
+        connect: Connector,
+        tmp_path: Path,
+        started: Started,
+        log: list[str],
+    ) -> None:
+        settings_board(connect, tmp_path, "repulsion = 2\n")
+        started.switched_to = tmp_path / "other.kibends.toml"
+        started.committed = committed
+
+        run()
+
+        (warning,) = [m for m in log if m.startswith("WARNING")]
+        assert "settings file was not the one applied" in warning
+        assert SETTINGS_FILE in warning and "other.kibends.toml" in warning
+
+    @pytest.mark.parametrize("ignore", [False, True], ids=["read", "ignored"])
+    def test_never_creates_or_changes_the_file(
+        self, ignore: bool, connect: Connector, tmp_path: Path, started: Started
+    ) -> None:
+        path = settings_board(connect, tmp_path, "# tuned\nrepulsion =    2\n")
+        before = path.read_bytes()
+        started.committed = True
+        flags = ("--ignore-settings",) if ignore else ()
+
+        run("--repulsion", "3", *flags)
+        assert path.read_bytes() == before
+        path.unlink()
+        run(*flags)
+
+        assert len(started.options) == 2
+        assert list(tmp_path.iterdir()) == []
+
+    def test_help_lists_the_switch_pairs_and_ignore_settings(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit):
+            cli.parse_args(["smooth", "--help"])
+
+        out = capsys.readouterr().out
+        for switch in ("add-free-vias", "allow-via-in-pad", "equal-weight"):
+            assert re.search(rf"--{switch},\s+--no-{switch}\b", out)
+        assert "--ignore-settings" in out
+        assert "the board's settings file" in out
+
+    def test_flags_default_to_none_so_the_file_can_fill_them(self) -> None:
+        args = cli.parse_args(["smooth"])
+
+        assert [
+            getattr(args, name)
+            for name in (
+                "repulsion",
+                "range",
+                "attraction",
+                "attraction_range",
+                "spacing",
+                "max_iterations",
+                "time_limit",
+                "ground_nets",
+                "equal_weight",
+                "add_free_vias",
+                "allow_via_in_pad",
+            )
+        ] == [None] * 11
+        assert not args.ignore_settings
+
+
 class TestStages:
     @pytest.mark.usefixtures("coarse_optimizer")
     @pytest.mark.parametrize(
@@ -1643,8 +2127,9 @@ class TestErrors:
 
         run("--dry-run")
 
-        (options,) = connect.connections
-        assert options["timeout_ms"] == pipeline.KICAD_TIMEOUT_MS
+        settings, reading = connect.connections
+        assert settings["timeout_ms"] == reading["timeout_ms"]
+        assert reading["timeout_ms"] == pipeline.KICAD_TIMEOUT_MS
         assert pipeline.KICAD_TIMEOUT_MS > 2000
 
     @pytest.mark.usefixtures("coarse_optimizer")
@@ -1656,7 +2141,7 @@ class TestErrors:
         run()
 
         assert "push_commit" in board.calls
-        reading, pushing = connect.connections
+        _settings, reading, pushing = connect.connections
         assert reading["timeout_ms"] == pipeline.KICAD_TIMEOUT_MS
         assert pushing["timeout_ms"] == pipeline.PUSH_TIMEOUT_MS
         assert pipeline.PUSH_TIMEOUT_MS > pipeline.KICAD_TIMEOUT_MS
@@ -5089,7 +5574,13 @@ INNER_PLANES = [BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In2_Cu, BL.BL_B_Cu]
 
 
 def ground_lines(log: Sequence[str]) -> list[str]:
-    return [line.rstrip() for line in log if "round net" in line]
+    """The lines about ground nets, but the settings' sources, which name
+    every setting."""
+    return [
+        line.rstrip()
+        for line in log
+        if "round net" in line and not line.startswith("DEBUG Settings: ")
+    ]
 
 
 class TestGroundNets:
@@ -6086,6 +6577,19 @@ class TestFreeVias:
 
         assert "starts inside the clearance" in message
         assert f"via g (added by {ADD})" in message
+
+    def test_an_added_via_inside_a_clearance_names_the_file_that_added_it(
+        self, connect: Connector, log: list[str], tmp_path: Path
+    ) -> None:
+        board = free_via_board()
+        board.tracks.append(kipy_track("o", "OTHER", (4.0, 2.95), (6.0, 2.95)))
+        board.project_path = str(tmp_path)
+        (tmp_path / SETTINGS_FILE).write_text("add_free_vias = true\n")
+        connect.to(board)
+
+        message = exit_message(log, "--dry-run")
+
+        assert f"via g (added by {SETTINGS_FILE}'s add_free_vias)" in message
 
     def test_added_vias_are_left_out_of_the_selection_after_the_commit(
         self, connect: Connector, reports: list[pipeline.RunReport]

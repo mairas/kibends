@@ -1065,6 +1065,11 @@ class FakeBoard:
     read_error: ApiError | None = None
     """What `get_items_by_id` raises instead of answering, if set."""
 
+    @property
+    def name(self) -> str:
+        """The board's file name, as `kipy.board.Board.name` gives it."""
+        return self.document.board_filename
+
     def get_origin(self, origin_type: BoardOriginType.ValueType) -> Vector2:
         self.reads["get_origin"] += 1
         assert origin_type == BoardOriginType.BOT_GRID

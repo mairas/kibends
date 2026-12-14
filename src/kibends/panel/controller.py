@@ -46,10 +46,27 @@ is in progress no probe starts, and one sent before the run started is
 ignored whenever it answers, so the scope line keeps what the run read
 and the board's totals are read again after the commit.
 
-Ground nets follow detection until the user types in the field; a typed
-list holds until the user empties the field, asks for detection again
-(`use_detected`) or KiCad shows another board, which also clears the last
-run's graph and report and both status lines.
+Ground nets follow detection until the user types in the field or the
+board's settings file gives a list; a typed list holds until the user
+empties the field, asks for detection again (`use_detected`) or KiCad
+shows another board, which also clears the last run's graph and report and
+both status lines.
+
+The board's settings file (`settings`) is read when the panel first sees a
+board and when KiCad shows another, never otherwise. A file that reads
+gives every field its value, a key it lacks or gives the wrong type the
+field's default, dropping edits no smooth committed, and a value the
+checks reject shows its message at once; with no file, no project or a
+file that does not read, the fields stay as they are, but for a typed
+ground-net list. A board saved for the first time, which gains a project
+with no settings file of its name yet, is no switch: everything stays, as
+when another board with no file opens after an unsaved one, which a probe
+cannot tell from it. A smooth keeps the values it starts with and, once
+it has committed, writes them to the settings file of the board it read,
+inside its worker so that the write's warning joins the run's
+(`_saved`). The settings line (`settings_line`) says what the latest read
+or write found, or that the fields differ from what it read or wrote
+(`present.same_values`), from a write only when it was the shown board's.
 
 The graph plots the last smooth's summed track length change from its
 start, by iteration, with each spacing level's start marked (`Graph`); an
@@ -103,9 +120,12 @@ from kibends.present import (
     counted,
     error_message,
     figures,
+    file_fields,
     normalised,
+    panel_settings,
     read_panel,
     removed_detours,
+    same_values,
     scope_counts,
     smooth_options,
     summary,
@@ -124,6 +144,16 @@ from kibends.run import (
     run_smooth,
 )
 from kibends.run_log import RUN_LOG_MESSAGE, run_log
+from kibends.settings import (
+    Failed,
+    Loaded,
+    Saved,
+    Settings,
+    Unreadable,
+    read_settings,
+    settings_path,
+    write_settings,
+)
 from kibends.snapshot import GroundSource, SelectionError
 from kibends.unhop import UnhopReport, run_unhop
 
@@ -173,6 +203,12 @@ UNREACHABLE = (
 NO_BOARD = "No board open in KiCad's PCB editor"
 BUSY = " (KiCad is busy)"
 FREE_VIAS_CAPTION = "Also moves the stitching vias near the selection."
+FROM_FILE = "From the board's settings file."
+SETTINGS_TIP = (
+    "Settings are saved to this file, beside the board, after each smooth that commits."
+)
+NO_SETTINGS_FILE = "No settings file yet"
+NO_PROJECT = "Save the board to keep its settings"
 ATTRACTION_OFF = "Ignored while Attraction is 0"
 
 
@@ -189,6 +225,24 @@ class State(Enum):
 class Operation(Enum):
     SMOOTH = "Smooth"
     UNHOP = "Unhop"
+
+
+class Source(Enum):
+    """What the settings line says of the board's settings file, the first
+    that applies winning."""
+
+    UNREADABLE = "unreadable"
+    """It does not parse, at a read or a write the read refused."""
+    NOT_SAVED = "not saved"
+    """The latest write failed."""
+    DIFFERS = "differs"
+    """The fields differ from what was last read from it or written."""
+    SAVED = "saved"
+    """A committing smooth wrote it or found it holding its values."""
+    FROM = "from"
+    """It was read, and the fields match it."""
+    NO_FILE = "no file"
+    NO_PROJECT = "no project"
 
 
 _SETTLED = frozenset({State.IDLE, State.DONE, State.FAILED})
@@ -236,6 +290,17 @@ class GroundNets:
     enabled: bool
     use_detected: bool
     """Whether the field holds a typed list detection can replace."""
+
+
+@dataclass(frozen=True)
+class SettingsLine:
+    """What the Smooth card's settings line shows; all empty before the
+    first probe."""
+
+    text: str
+    tip: str
+    warn: bool
+    """Whether the settings will not be saved, which a folded card shows."""
 
 
 @dataclass(frozen=True)
@@ -376,6 +441,22 @@ class Controller:
         self._dropped = False
         """Whether a board switch dropped the typed list, until the next
         edit."""
+        self._from_file = False
+        """Whether the typed list came from the settings file, until the
+        next edit of Ground nets."""
+        self._settings: Path | None = None
+        """The settings file of the board the panel shows."""
+        self._source: Source | None = None
+        """What the latest read or write found, None before the first
+        probe; never `Source.DIFFERS`, which the fields decide."""
+        self._detail = ""
+        """The unreadable file's line or the failed write's reason."""
+        self._ignored: tuple[str, ...] = ()
+        """The warning for each key the latest read ignored."""
+        self._baseline: PanelFields | None = None
+        """The fields as last read from the file or written to it."""
+        self._run_fields = self._fields
+        """The fields the latest smooth started with."""
         self._board: BoardId | None = None
         self._totals: Totals | None = None
         self._selected: Counts | None = None
@@ -493,7 +574,8 @@ class Controller:
         detected = totals.ground
         off = self._attraction_off
         if self._typed:
-            caption = ATTRACTION_OFF if off else "Your list, not detection."
+            yours = FROM_FILE if self._from_file else "Your list, not detection."
+            caption = ATTRACTION_OFF if off else yours
             return GroundNets(self._fields.ground_nets, "", caption, not off, not off)
         text = ", ".join(sorted(detected.nets))
         placeholder = ""
@@ -517,6 +599,46 @@ class Controller:
     def free_vias(self) -> FreeVias:
         off = self._attraction_off
         return FreeVias(not off, ATTRACTION_OFF if off else FREE_VIAS_CAPTION)
+
+    @property
+    def settings_line(self) -> SettingsLine:
+        """The Smooth card's line on the board's settings file, by `Source`;
+        its tooltip names the keys the latest read ignored while the line
+        stands on that read."""
+        source = self._source
+        path = self._settings
+        if source is None:
+            return SettingsLine("", "", False)
+        name = "" if path is None else path.name
+        baseline = self._baseline
+        read = source is Source.FROM
+        if (
+            source in (Source.SAVED, Source.FROM)
+            and baseline is not None
+            and not same_values(self._fields, baseline)
+        ):
+            source = Source.DIFFERS
+        ignored = self._ignored if read else ()
+        match source:
+            case Source.UNREADABLE:
+                text = f"Cannot read {name}{self._detail}"
+            case Source.NOT_SAVED:
+                text = f"Not saved: {self._detail}"
+            case Source.DIFFERS:
+                text = f"Differs from {name}"
+            case Source.SAVED:
+                text = f"Saved to {name}"
+            case Source.FROM:
+                text = f"From {name}" + (
+                    f" · {counted(len(ignored), 'key')} ignored" if ignored else ""
+                )
+            case Source.NO_FILE:
+                text = NO_SETTINGS_FILE
+            case Source.NO_PROJECT:
+                text = NO_PROJECT
+        tip = SETTINGS_TIP + ("\n\n" + "\n".join(ignored) if ignored else "")
+        warn = source in (Source.UNREADABLE, Source.NOT_SAVED)
+        return SettingsLine(text, tip, warn)
 
     @property
     def _attraction_off(self) -> bool:
@@ -789,6 +911,7 @@ class Controller:
             return
         self._typed = True
         self._dropped = False
+        self._from_file = False
         self._set(replace(self._fields, ground_nets=text))
 
     def use_detected(self) -> None:
@@ -796,6 +919,7 @@ class Controller:
             return
         self._typed = False
         self._dropped = False
+        self._from_file = False
         self._set(replace(self._fields, ground_nets=""))
 
     def leave(self, field: Field) -> None:
@@ -845,6 +969,8 @@ class Controller:
         if isinstance(values, Invalid) or not self.smooth_enabled:
             return False
         options = smooth_options(values)
+        settings = panel_settings(values)
+        self._run_fields = self._fields
         self._schedule = values.spacing
         self._last = None
         self._lengths = []
@@ -857,12 +983,15 @@ class Controller:
         post = self._post
         skip = self._press.take
         self._launch(
-            lambda stop, on_stage: run(
-                options,
-                stop=stop,
-                skip=skip,
-                on_stage=on_stage,
-                on_progress=lambda p: post(partial(self._progressed, p)),
+            lambda stop, on_stage: _saved(
+                run(
+                    options,
+                    stop=stop,
+                    skip=skip,
+                    on_stage=on_stage,
+                    on_progress=lambda p: post(partial(self._progressed, p)),
+                ),
+                settings,
             )
         )
         return True
@@ -974,11 +1103,24 @@ class Controller:
         if runs != self._runs:
             return
         if probe.totals is not None:
-            if self._board is not None and probe.board != self._board:
+            known = self._board
+            new = known is None or probe.board != known
+            # Saving a board for the first time gives it a project, and a
+            # settings file there belongs to another board KiCad opened.
+            path = settings_path(probe.board.name, probe.board.project)
+            first_save = (
+                known is not None
+                and not known.project
+                and path is not None
+                and not path.exists()
+            )
+            if new and known is not None and not first_save:
                 self._switched()
             self._board = probe.board
             self._totals = probe.totals
             self._known = True
+            if new:
+                self._read_settings(load=not first_save)
         self._selected = probe.selected
         self._problem = None
         self._blocked = False
@@ -994,6 +1136,7 @@ class Controller:
         if self._typed:
             self._typed = False
             self._dropped = True
+            self._from_file = False
             self._set(replace(self._fields, ground_nets=""))
         self._lengths = []
         self._levels = []
@@ -1004,6 +1147,40 @@ class Controller:
         self._results.clear()
         if self._state in _SETTLED:
             self._state = State.IDLE
+
+    def _read_settings(self, *, load: bool) -> None:
+        """Read the settings file of the board just probed and, if `load`
+        and it reads, take its values into the fields, revealing each one
+        the checks reject."""
+        board = self._board
+        path = None if board is None else settings_path(board.name, board.project)
+        self._settings = path
+        self._baseline = None
+        self._ignored = ()
+        if path is None:
+            self._source = Source.NO_PROJECT
+            return
+        match read_settings(path):
+            case None:
+                self._source = Source.NO_FILE
+            case Unreadable() as unreadable:
+                self._unreadable(unreadable)
+            case Loaded(values=values, ignored=ignored):
+                fields = file_fields(values)
+                self._source = Source.FROM
+                self._baseline = fields
+                self._ignored = tuple(ignored.values())
+                if load:
+                    self._typed = self._from_file = bool(values.ground_nets)
+                    self._dropped = False
+                    self._fields = fields
+                    self._read = read_panel(fields)
+                    self._revealed = set(self.invalid)
+
+    def _unreadable(self, unreadable: Unreadable) -> None:
+        self._source = Source.UNREADABLE
+        line = unreadable.line
+        self._detail = "" if line is None else f", line {line}"
 
     def _probe_failed(self, runs: int, error: BaseException) -> None:
         self._probing = False
@@ -1075,6 +1252,8 @@ class Controller:
         if isinstance(report, UnhopReport):
             self._unhopped(report, warnings)
             return
+        if report.saved is not None and report.settings_path == self._settings:
+            self._wrote(report.saved)
         if report.changes or report.termination is not Termination.STOPPED:
             self._record(_smooth_headline(report))
         if not self._lengths:
@@ -1088,6 +1267,19 @@ class Controller:
             "Finished", f" · {counted(iterations, 'iteration')}" if iterations else ""
         )
         self._end(State.DONE, self._outcome_of(report, warnings))
+
+    def _wrote(self, saved: Saved | Unreadable | Failed) -> None:
+        """Take what the latest smooth's write of the board's settings file
+        did."""
+        match saved:
+            case Saved():
+                self._source = Source.SAVED
+                self._baseline = self._run_fields
+            case Unreadable():
+                self._unreadable(saved)
+            case Failed(reason=reason):
+                self._source = Source.NOT_SAVED
+                self._detail = reason
 
     def _outcome_of(self, report: RunReport, warnings: tuple[str, ...]) -> Outcome:
         f = figures(report)
@@ -1230,6 +1422,15 @@ _ENDINGS: Mapping[Termination, tuple[Icon, str]] = {
 }
 """Each ending's icon and the headline after its name, for a run that
 changed something."""
+
+
+def _saved(report: RunReport, settings: Settings) -> RunReport:
+    """`report` with what writing `settings` to the settings file of the
+    board it read did, if it committed; `write_settings` raises nothing."""
+    path = report.settings_path
+    if not report.committed or path is None:
+        return report
+    return replace(report, saved=write_settings(path, settings))
 
 
 def _smooth_headline(report: RunReport) -> str:

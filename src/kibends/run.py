@@ -63,7 +63,9 @@ reports any violation.
 Before the commit, which may raise, `run_smooth` hands an `OptimizerReport`
 (per-chain, per-pair and per-via figures, termination, abnormal bursts,
 the optimize stage's wall time) to its `on_optimized` callback; it returns
-a `RunReport`, which adds whether it committed and the `Scope` it read.
+a `RunReport`, which adds whether it committed, the `Scope` it read and
+the settings file of the board it read (`settings.settings_path`), and
+room for what the panel's write of that file did (`RunReport.saved`).
 It tells an `on_stage` callback each `Stage` as it begins, and an
 `on_progress` callback the optimizer's `Progress`, first at its start as
 iteration 0, then after each outer iteration. A caller's `stop`
@@ -146,6 +148,7 @@ from kibends.results import (
     Termination,
 )
 from kibends.rules import Clearances, read_clearances
+from kibends.settings import Failed, Saved, Unreadable, settings_path
 from kibends.simplify import simplify_chains
 from kibends.snapshot import (
     FALLBACK_GROUND,
@@ -391,6 +394,12 @@ class OptimizerReport:
 class RunReport(OptimizerReport):
     committed: bool
     scope: Scope
+    settings_path: Path | None = None
+    """The settings file of the board the run read, None for a board with
+    no project (`settings.settings_path`)."""
+    saved: Saved | Unreadable | Failed | None = None
+    """What writing the settings to that file did after the commit, None
+    when nothing wrote it: `run_smooth` never does, the panel does."""
 
     @property
     def changes(self) -> bool:
@@ -526,6 +535,7 @@ def run_smooth(
     name = client_name()
     board = open_board(kipy.KiCad(client_name=name, timeout_ms=KICAD_TIMEOUT_MS))
     on_stage(Stage.READING)
+    settings = settings_path(board.name, board.get_project().path)
     clearances = read_clearances(
         board,
         edge=options.edge_clearance,
@@ -545,15 +555,15 @@ def run_smooth(
         ),
     )
     if stop is not None and stop():
-        return _stopped(read)
+        return _stopped(read, settings)
     on_stage(Stage.OBSTACLES)
     built = _build(read, options)
     if stop is not None and stop():
-        return _stopped(read)
+        return _stopped(read, settings)
     on_stage(Stage.OPTIMIZING)
     optimized = _optimize(read, built, options, stop, skip, on_progress)
     if optimized is None:
-        return _stopped(read)
+        return _stopped(read, settings)
     on_stage(Stage.SIMPLIFYING)
     outcome = _simplify_and_report(read, optimized, options)
     run = optimized.run
@@ -575,11 +585,12 @@ def run_smooth(
             read.frame,
         )
     )
-    return _commit(board, name, read, optimized, outcome, options, on_stage)
+    return _commit(board, name, read, optimized, outcome, options, on_stage, settings)
 
 
-def _stopped(read: _Read) -> RunReport:
-    """The report of a run stopped before optimizing."""
+def _stopped(read: _Read, settings: Path | None) -> RunReport:
+    """The report of a run stopped before optimizing, on the board whose
+    settings file is `settings`."""
     return RunReport(
         (),
         (),
@@ -592,6 +603,7 @@ def _stopped(read: _Read) -> RunReport:
         read.frame,
         committed=False,
         scope=read.scope,
+        settings_path=settings,
     )
 
 
@@ -1046,10 +1058,12 @@ def _commit(
     outcome: _Outcome,
     options: SmoothOptions,
     on_stage: Callable[[Stage], None],
+    settings: Path | None,
 ) -> RunReport:
     """Commit the changed chains and moved vias unless dry-running,
     telling `on_stage` before committing, and push the commit through a
-    connection of the client `name` that waits longer (`push_board`)."""
+    connection of the client `name` that waits longer (`push_board`). The
+    report names `settings` as the board's settings file."""
     run = optimized.run
 
     def report(*, committed: bool = False) -> RunReport:
@@ -1065,6 +1079,7 @@ def _commit(
             read.frame,
             committed,
             read.scope,
+            settings,
         )
 
     if options.dry_run or not report().changes:

@@ -35,11 +35,11 @@ From the top, the window holds:
 
 Each card's header line has a fold arrow and the card's title on the
 left, and its button on the right. The arrow folds or unfolds what is
-inside the card: Smooth's fields, or what Unhop does. Under that, outside
-the fold, each card has a status line, which says "No result yet" until
-the operation first runs, then its latest result and how long ago, such
-as "Settled: 3 chains, 2 vias changed · 3 min ago" or "Removed 2 detours
-(4 vias) on 2 nets · just now". A failure, or a stop that committed
+inside the card: Smooth's fields and its settings line, or what Unhop
+does. Under that, outside the fold, each card has a status line, which
+says "No result yet" until the operation first runs, then its latest
+result and how long ago, such as "Settled: 3 chains, 2 vias changed · 3
+min ago" or "Removed 2 detours (4 vias) on 2 nets · just now". A failure, or a stop that committed
 nothing, leaves the status line as it was, except a failure during the
 commit, after which it says the commit may have landed. Opening another
 board clears both status lines.
@@ -62,12 +62,14 @@ panel can run.
 
 ## Fields
 
-The fields are Smooth's; Unhop has none. They start at their defaults
-each time the panel opens and keep their values while it stays open.
-Lists take commas or spaces. An invalid value disables Smooth, not Unhop,
-and shows a message under its field once you leave it. A folded Smooth
-card, or a folded Advanced, says how many of its fields need a fix, with
-a warning sign beside its arrow.
+The fields are Smooth's; Unhop has none. When the panel opens a board,
+they take the values of the board's settings file, if it has one, which
+keeps them from one session to the next ([Settings file](#settings-file));
+otherwise they keep their values while the panel stays open. Lists take
+commas or spaces. An invalid value disables Smooth, not Unhop, and shows a
+message under its field once you leave it. A folded Smooth card, or a
+folded Advanced, says how many of its fields need a fix, with a warning
+sign beside its arrow.
 
 | Field | Default | What it does |
 |---|---|---|
@@ -79,9 +81,11 @@ a warning sign beside its arrow.
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
 
 The caption under Ground nets says how the nets were found. Typing in the
-field makes the list yours; Use detected, or emptying the field, goes back
-to detection, and so does opening another board. The field is ignored
-while Attraction is 0.
+field makes the list yours, and so does a list from the board's settings
+file, captioned "From the board's settings file."; Use detected, or
+emptying the field, goes back to detection. Opening another board takes
+the list its settings file gives, else goes back to detection. The field
+is ignored while Attraction is 0.
 
 Under Advanced:
 
@@ -95,7 +99,8 @@ Under Advanced:
 
 Restore defaults resets the fields under Advanced, and leaves Ground
 nets, Time limit, Max iterations, Weight by width, Add free vias and Allow
-via in pad as they are.
+via in pad as they are. The settings file keeps its values until a smooth
+that commits writes the new ones.
 
 With the defaults, a 90° corner around a pad gets a bend radius of about
 1.3 mm. More Repulsion or a longer range widens bends and spreads tracks
@@ -103,6 +108,120 @@ further from their neighbours where there is room.
 
 The edge, hole and hole-to-hole clearances come from the project file (see
 [Clearances](clearances.md)); the panel has no fields for them.
+
+## Settings file
+
+The panel keeps each board's Smooth settings in a file named after the
+board, in the directory of the project's `.kicad_pro`: `halmet.kibends.toml`
+for `halmet.kicad_pcb`. It is TOML, meant to be read and edited by hand.
+Commit it with the project, so that the next run on the board, from any
+checkout, starts from the values that drew its tracks. The command line
+reads the file too, and never writes it
+([The board's settings file](cli.md#the-boards-settings-file)).
+
+With the panel's defaults, the file reads:
+
+```toml
+ground_nets = []
+max_iterations = 200
+weight_by_width = true
+add_free_vias = true
+allow_via_in_pad = false
+repulsion = 0.5
+range = 1.0
+attraction = 1.15
+attraction_range = 3.0
+spacing = [1.6, 0.4, 0.1]
+kibends_version = "0.3.1"
+```
+
+| Key | Field | Value |
+|---|---|---|
+| `ground_nets` | Ground nets | Net names; `[]` follows detection. |
+| `time_limit` | Time limit | Seconds; absent means no limit. |
+| `max_iterations` | Max iterations | A whole number. |
+| `weight_by_width` | Weight by width | `true` or `false`. |
+| `add_free_vias` | Add free vias | `true` or `false`. |
+| `allow_via_in_pad` | Allow via in pad | `true` or `false`. |
+| `repulsion` | Repulsion | A number. |
+| `range` | Repulsion's range | mm. |
+| `attraction` | Attraction | A number. |
+| `attraction_range` | Attraction's range | mm. |
+| `spacing` | Spacing | mm, coarsest first. |
+| `kibends_version` | no field | The kibends version that last wrote the file. It is informational and never checked. |
+
+The file holds one set of values per board: those of the last smooth
+that committed, whatever that smooth covered. Undoing the smooth in
+KiCad, or closing the board without saving it, leaves the file as that
+smooth wrote it.
+
+### Reading
+
+The panel reads the file when it first sees a board and when KiCad shows
+another board, never otherwise.
+
+- A file that reads sets every field. A key it lacks, or gives a value
+  of the wrong type, sets the field's default, and edits no smooth
+  committed are dropped. A value the field's checks reject shows its
+  message at once, and Smooth is disabled until it is fixed.
+- An unknown key, or one of the wrong type, is ignored. The settings line
+  counts the ignored keys, and its tooltip names them.
+- With no file, a board never saved, or a file that does not read, the
+  fields stay as they are, but a typed ground-net list goes back to
+  detection. Tuned values so carry over to another board, such as the
+  other board of a sandwich or a copy made with Save As, and the first
+  smooth there that commits writes them to that board's file.
+- Saving a board for the first time is no switch: every field stays, a
+  typed ground-net list included, unless a settings file of the board's
+  name is already there, which the panel then reads as for a switch.
+  The panel cannot tell this from opening, after a board never saved,
+  another board that has no settings file, so every field stays then too.
+
+The panel does not watch the file: a hand edit made while the panel is
+open is overwritten by the next smooth that commits. Close and reopen the
+panel after editing the file, or open another board and come back.
+
+### Writing
+
+After each smooth that commits, the panel writes the values that smooth
+started with to the settings file of the board it read: every key,
+defaults included, but `time_limit` only when there is a time limit, and
+`kibends_version`. Ground nets that follow detection are written as `[]`,
+so detection keeps running on that board. The panel changes only the
+values in the file, so comments, key order and keys it does not know
+survive. A file that already holds every value is left untouched, and a
+file that does not read is never overwritten. A smooth that commits
+nothing, stops before committing, fails, or may have landed writes
+nothing.
+
+Since every value is written, a board keeps its values across kibends
+upgrades, even where a new version changes a default. A newer optimizer
+can still move the result with the same values, and the nets that
+detection finds may change with the board's zones or with an upgrade. To
+take up new defaults, press Restore defaults, reset the fields above
+Advanced by hand if wanted, and run a smooth that commits.
+
+### The settings line
+
+The settings line, under Allow via in pad, says where the fields' values
+come from and whether they were saved. Its tooltip says "Settings are
+saved to this file, beside the board, after each smooth that commits."
+
+| Line | When |
+|---|---|
+| Cannot read `halmet.kibends.toml`, line 3 | The panel cannot read the file: it does not parse, or is not UTF-8. A smooth that commits finds the same and leaves the file as it is, so nothing is saved until the file is fixed. |
+| Not saved: the reason | The latest write failed, such as in a read-only directory. |
+| Differs from `halmet.kibends.toml` | The fields differ from what the panel last read from the file or wrote to it. |
+| Saved to `halmet.kibends.toml` | The latest smooth that committed wrote the file, or found it holding its values already. |
+| From `halmet.kibends.toml` | The fields hold what the panel read from the file, with " · 2 keys ignored" when it ignored keys. |
+| No settings file yet | The board has no file; the first smooth that commits writes one. |
+| Save the board to keep its settings | The board has never been saved, so it has no project directory. |
+
+"Differs from" replaces "Saved to" and "From" while the fields differ.
+"Cannot read" and "Not saved" stay until the next read or write. With either, a
+folded Smooth card shows a warning sign beside its arrow, and its title
+adds " — settings not saved" unless a field needs a fix, whose count it
+shows instead.
 
 ## Track width
 

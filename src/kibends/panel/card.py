@@ -5,7 +5,8 @@ whatever the card shows outside its fold (`add_below`).
 
 A folded card whose content has fields to fix says how many in its header,
 with a warning sign after the arrow, as the Advanced fold does
-(`fold_icon`).
+(`fold_icon`); one whose settings will not be saved says so the same way
+when no field needs a fix.
 """
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
@@ -33,8 +34,15 @@ PART_GAP = 4
 """px between a card's content, its status line and what follows it."""
 
 
+UNSAVED = "settings not saved"
+
+
+def fixes_count(fixes: int) -> str:
+    return f"{fixes} field{' needs' if fixes == 1 else 's need'} a fix"
+
+
 def fixes_text(fixes: int) -> str:
-    return f" — {fixes} field{' needs' if fixes == 1 else 's need'} a fix"
+    return f" — {fixes_count(fixes)}"
 
 
 def fold_icon(button: QToolButton, shown: bool, warn: bool) -> QIcon:
@@ -80,6 +88,7 @@ class Card(QWidget):
         super().__init__()
         self.title = title
         self._fixes = 0
+        self._unsaved = False
         self.fold = fold_button()
         bold = QFont(self.fold.font())
         bold.setBold(True)
@@ -132,7 +141,20 @@ class Card(QWidget):
             self._fixes = fixes
             self._show()
 
+    def set_unsaved(self, unsaved: bool) -> None:
+        """Whether the content's settings will not be saved."""
+        if unsaved != self._unsaved:
+            self._unsaved = unsaved
+            self._show()
+
     def _show(self) -> None:
-        warn = self._fixes > 0 and not self.is_open
-        self.fold.setText(self.title + (fixes_text(self._fixes) if warn else ""))
+        # A field to fix blocks the run, and so any save: it alone is named.
+        if self._fixes > 0:
+            note = fixes_count(self._fixes)
+        elif self._unsaved:
+            note = UNSAVED
+        else:
+            note = ""
+        warn = bool(note) and not self.is_open
+        self.fold.setText(self.title + (f" — {note}" if warn else ""))
         self.fold.setIcon(fold_icon(self.fold, self.is_open, warn))

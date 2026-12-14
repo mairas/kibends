@@ -6,6 +6,7 @@ from typing import cast
 
 import kipy.board_types as kbt
 import pytest
+import tomlkit
 from conftest import (
     BOARD_FILE,
     COMMIT_CALLS,
@@ -22,7 +23,7 @@ from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
-from kipy.proto.common.types.base_types_pb2 import DocumentSpecifier
+from kipy.proto.common.types.base_types_pb2 import DocumentSpecifier, ProjectSpecifier
 from loguru import logger
 from test_cli import (
     COARSE,
@@ -53,14 +54,18 @@ from kibends.panel import controller as panel_controller
 from kibends.panel.controller import (
     COMMITTING_HINT,
     FREE_VIAS_CAPTION,
+    FROM_FILE,
     IDLE_HINT,
     MINUS,
     MOVING_ON,
     NEXT_LEVEL,
     NO_BOARD,
     NO_OPTIMIZATION,
+    NO_PROJECT,
     NO_RUN_YET,
+    NO_SETTINGS_FILE,
     NOTHING_TO_OPTIMIZE,
+    SETTINGS_TIP,
     UNHOP_HINT,
     UNREACHABLE,
     Controller,
@@ -72,6 +77,7 @@ from kibends.panel.controller import (
     Outcome,
     RunSmooth,
     RunUnhop,
+    SettingsLine,
     Spawn,
     State,
     ago,
@@ -80,7 +86,15 @@ from kibends.panel.controller import (
     signed,
 )
 from kibends.panel.probe import BoardId, Probe
-from kibends.present import MAPPED_ERRORS, Field, PanelFields, is_guidance
+from kibends.present import (
+    MAPPED_ERRORS,
+    Field,
+    PanelFields,
+    SmoothValues,
+    is_guidance,
+    panel_settings,
+    read_panel,
+)
 from kibends.results import Termination
 from kibends.run import (
     NoBoardError,
@@ -94,6 +108,13 @@ from kibends.run import (
     Stage,
 )
 from kibends.run_log import RUN_LOG_MESSAGE
+from kibends.settings import (
+    SUFFIX,
+    Loaded,
+    SettingsError,
+    read_settings,
+    write_settings,
+)
 from kibends.snapshot import SelectionError
 from kibends.unhop import RemovedDetour, UnhopReport
 
@@ -2062,6 +2083,7 @@ NOT_FROM_PANEL_RUNS: frozenset[type[BaseException]] = frozenset(
     {
         KeyboardInterrupt,  # the run is on a worker thread
         PlotUnavailableError,  # the panel never plots
+        SettingsError,  # the panel's write of the settings never raises
     }
 )
 """The mapped errors a panel run never raises."""
@@ -2701,3 +2723,474 @@ class TestRunLog:
         (path,) = run_logs.iterdir()
         assert str(path) not in outcome(c).detail
         assert outcome(c).detail == ""
+
+
+SETTINGS_FILE = f"board{SUFFIX}"
+
+
+def move(board: FakeBoard, directory: Path | None, name: str = BOARD_FILE) -> None:
+    """Make `board` the board file `name` of the project in `directory`, or
+    of none, as KiCad names it to the probe and to a run."""
+    project = "" if directory is None else str(directory)
+    board.document = DocumentSpecifier(
+        board_filename=name, project=ProjectSpecifier(path=project)
+    )
+    board.project_path = project
+
+
+def in_project(directory: Path, text: str | None = None) -> FakeBoard:
+    """A board in the project in `directory`, with a settings file holding
+    `text` unless None."""
+    board = ten_tracks_four_vias()
+    move(board, directory)
+    if text is not None:
+        (directory / SETTINGS_FILE).write_text(text, encoding="utf-8")
+    return board
+
+
+def committing(p: Panel, directory: Path, name: str = SETTINGS_FILE) -> None:
+    """Have `p`'s scripted run commit on the board whose settings file is
+    `name` in `directory`."""
+    p.scripted.outcome = replace(CHANGED, settings_path=directory / name)
+
+
+def file_values(path: Path) -> dict[str, object]:
+    """What the settings file at `path` holds, but the version."""
+    values = tomlkit.parse(path.read_text(encoding="utf-8")).unwrap()
+    return {k: v for k, v in values.items() if k != "kibends_version"}
+
+
+def defaults_written(tmp_path: Path) -> Path:
+    """The file a committed smooth with the panel's defaults writes."""
+    values = read_panel(PanelFields())
+    assert isinstance(values, SmoothValues)
+    path = tmp_path / SETTINGS_FILE
+    write_settings(path, panel_settings(values))
+    return path
+
+
+class TestSettingsFile:
+    def test_the_line_is_empty_before_the_first_probe(self) -> None:
+        assert panel().controller.settings_line == SettingsLine("", "", False)
+
+    def test_opening_takes_the_files_values(self, tmp_path: Path) -> None:
+        c = opened(in_project(tmp_path, "repulsion = 2\n")).controller
+
+        assert c.fields == PanelFields(repulsion="2")
+        assert c.settings_line == SettingsLine(
+            f"From {SETTINGS_FILE}", SETTINGS_TIP, False
+        )
+
+    def test_a_board_with_no_file_says_so(self, tmp_path: Path) -> None:
+        c = opened(in_project(tmp_path)).controller
+
+        assert c.fields == PanelFields()
+        assert c.settings_line == SettingsLine(NO_SETTINGS_FILE, SETTINGS_TIP, False)
+
+    def test_a_board_with_no_project_asks_to_save_it(self) -> None:
+        c = opened().controller
+
+        assert c.settings_line == SettingsLine(NO_PROJECT, SETTINGS_TIP, False)
+
+    def test_ignored_keys_are_counted_and_named_in_the_tip(
+        self, tmp_path: Path
+    ) -> None:
+        text = 'repulsion = "x"\nattraction = 0.5\nmood = 1\n'
+        c = opened(in_project(tmp_path, text)).controller
+
+        assert c.fields == PanelFields(attraction="0.5")
+        line = c.settings_line
+        assert line.text == f"From {SETTINGS_FILE} · 2 keys ignored"
+        loaded = read_settings(tmp_path / SETTINGS_FILE)
+        assert isinstance(loaded, Loaded)
+        assert line.tip == "\n\n".join(
+            (SETTINGS_TIP, "\n".join(loaded.ignored.values()))
+        )
+
+    def test_the_files_values_replace_what_was_typed_before_the_first_probe(
+        self, tmp_path: Path
+    ) -> None:
+        p = panel(in_project(tmp_path, "repulsion = 2\n"))
+        p.controller.edit(EDITED)
+
+        p.controller.tick()
+
+        assert p.controller.fields == PanelFields(repulsion="2")
+
+    def test_a_committed_smooth_writes_the_values_it_started_with(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path))
+        committing(p, tmp_path)
+        p.controller.edit(EDITED)
+
+        p.controller.smooth()
+
+        values = read_panel(EDITED)
+        assert isinstance(values, SmoothValues)
+        expected = panel_settings(values)
+        assert file_values(tmp_path / SETTINGS_FILE) == {
+            "ground_nets": [],
+            "time_limit": 5.0,
+            "max_iterations": expected.max_iterations,
+            "weight_by_width": expected.weight_by_width,
+            "add_free_vias": True,
+            "allow_via_in_pad": False,
+            "repulsion": 0.7,
+            "range": expected.falloff_range,
+            "attraction": expected.attraction,
+            "attraction_range": expected.attraction_range,
+            "spacing": list(expected.spacing),
+        }
+        assert p.controller.settings_line.text == f"Saved to {SETTINGS_FILE}"
+
+    def test_values_equal_to_the_files_leave_it_untouched(self, tmp_path: Path) -> None:
+        path = defaults_written(tmp_path)
+        before = path.stat().st_mtime_ns, path.read_bytes()
+        p = opened(in_project(tmp_path))
+        committing(p, tmp_path)
+
+        p.controller.smooth()
+
+        assert (path.stat().st_mtime_ns, path.read_bytes()) == before
+        assert p.controller.settings_line.text == f"Saved to {SETTINGS_FILE}"
+
+    def test_detected_ground_nets_are_written_empty_and_still_detected(
+        self, tmp_path: Path
+    ) -> None:
+        board = in_project(tmp_path)
+        p = opened(board)
+        committing(p, tmp_path)
+
+        p.controller.smooth()
+
+        assert file_values(tmp_path / SETTINGS_FILE)["ground_nets"] == []
+        c = opened(board).controller
+        assert c.settings_line.text == f"From {SETTINGS_FILE}"
+        assert c.ground.text == "GND" and not c.ground.use_detected
+
+    def test_an_edit_differs_from_the_file_until_edited_back(
+        self, tmp_path: Path
+    ) -> None:
+        c = opened(in_project(tmp_path, "repulsion = 2\n")).controller
+
+        c.edit(PanelFields(repulsion="2.5"))
+        assert c.settings_line.text == f"Differs from {SETTINGS_FILE}"
+        c.edit(PanelFields(repulsion="2.0"))
+        assert c.settings_line.text == f"From {SETTINGS_FILE}"
+
+    def test_an_edit_after_a_save_differs_from_what_it_wrote(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path))
+        committing(p, tmp_path)
+        p.controller.smooth()
+
+        p.controller.edit(PanelFields(attraction="0"))
+
+        assert p.controller.settings_line.text == f"Differs from {SETTINGS_FILE}"
+
+    def test_restore_defaults_over_loaded_values_differs(self, tmp_path: Path) -> None:
+        c = opened(in_project(tmp_path, "repulsion = 2\n")).controller
+
+        c.restore_defaults()
+
+        assert c.fields == PanelFields()
+        assert c.settings_line.text == f"Differs from {SETTINGS_FILE}"
+
+    def test_a_hand_edit_while_open_is_not_read_and_a_smooth_overwrites_it(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path, "repulsion = 2\n"))
+        path = tmp_path / SETTINGS_FILE
+        path.write_text("repulsion = 3\n", encoding="utf-8")
+        for _ in range(3):
+            p.controller.tick()
+        assert p.controller.fields.repulsion == "2"
+        committing(p, tmp_path)
+
+        p.controller.smooth()
+
+        assert file_values(path)["repulsion"] == 2.0
+
+    @pytest.mark.parametrize(
+        "ending",
+        [
+            replace(report(), committed=False),
+            replace(CHANGED, committed=False),
+            SelectionError("bad"),
+            CommitUncertainError("gone"),
+        ],
+        ids=["nothing to do", "not committed", "failed", "may have landed"],
+    )
+    @pytest.mark.parametrize("held", [None, "repulsion = 2\n"], ids=["none", "file"])
+    def test_a_run_that_commits_nothing_writes_nothing(
+        self, ending: RunReport | BaseException, held: str | None, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path, held))
+        p.scripted.outcome = (
+            ending
+            if isinstance(ending, BaseException)
+            else replace(ending, settings_path=tmp_path / SETTINGS_FILE)
+        )
+        p.controller.edit(EDITED)
+
+        p.controller.smooth()
+
+        path = tmp_path / SETTINGS_FILE
+        assert (path.read_text(encoding="utf-8") if held else path.exists()) == (
+            held or False
+        )
+
+    def test_an_outcome_for_another_board_leaves_the_line(self, tmp_path: Path) -> None:
+        p = opened(in_project(tmp_path))
+        committing(p, tmp_path, f"other{SUFFIX}")
+
+        p.controller.smooth()
+
+        assert (tmp_path / f"other{SUFFIX}").exists()
+        assert p.controller.settings_line.text == NO_SETTINGS_FILE
+
+    def test_a_long_float_shows_exactly_and_is_written_back_unchanged(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path, "repulsion = 0.0123456789\n"))
+        values = read_panel(p.controller.fields)
+        assert isinstance(values, SmoothValues)
+        assert values.repulsion == 0.0123456789
+        committing(p, tmp_path)
+
+        p.controller.smooth()
+
+        path = tmp_path / SETTINGS_FILE
+        assert "repulsion = 0.0123456789\n" in path.read_text(encoding="utf-8")
+        assert file_values(path)["repulsion"] == 0.0123456789
+
+    def test_ground_nets_from_the_file_are_a_typed_list_that_stays(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path, 'ground_nets = ["AGND"]\n'))
+        c = p.controller
+
+        c.tick()
+        c.tick()
+
+        assert c.ground.text == "AGND" and c.ground.use_detected
+        assert c.ground.caption == FROM_FILE
+        assert c.settings_line.text == f"From {SETTINGS_FILE}"
+        committing(p, tmp_path)
+        c.smooth()
+        assert file_values(tmp_path / SETTINGS_FILE)["ground_nets"] == ["AGND"]
+        c.type_ground_nets("AGND, PGND")
+        assert c.ground.caption == "Your list, not detection."
+
+    def test_an_unreadable_file_keeps_the_defaults_warns_and_is_kept(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path, "repulsion = 2\nrange = [\n"))
+        c = p.controller
+        path = tmp_path / SETTINGS_FILE
+        before = path.read_bytes()
+
+        assert c.fields == PanelFields()
+        unreadable = SettingsLine(
+            f"Cannot read {SETTINGS_FILE}, line 2", SETTINGS_TIP, True
+        )
+        assert c.settings_line == unreadable
+        committing(p, tmp_path)
+        c.edit(EDITED)
+        c.smooth()
+
+        assert path.read_bytes() == before
+        assert c.state is State.DONE
+        assert c.settings_line == unreadable
+
+    def test_a_failed_write_keeps_the_commit_and_says_not_saved(
+        self, tmp_path: Path
+    ) -> None:
+        p = opened(in_project(tmp_path))
+        committing(p, tmp_path)
+        mode = tmp_path.stat().st_mode
+        tmp_path.chmod(0o500)
+        try:
+            p.controller.smooth()
+        finally:
+            tmp_path.chmod(mode)
+
+        c = p.controller
+        assert c.state is State.DONE
+        assert outcome(c).title == "Settled"
+        assert outcome(c).warnings == (
+            f"Cannot save the settings to {SETTINGS_FILE}: Permission denied",
+        )
+        assert c.settings_line == SettingsLine(
+            "Not saved: Permission denied", SETTINGS_TIP, True
+        )
+        c.edit(EDITED)
+        assert c.settings_line.text == "Not saved: Permission denied"
+
+    def test_a_value_the_checks_reject_shows_its_message_at_once(
+        self, tmp_path: Path
+    ) -> None:
+        c = opened(in_project(tmp_path, "repulsion = -1\n")).controller
+
+        assert c.fields.repulsion == "-1"
+        assert c.shown_invalid == {Field.REPULSION: "Repulsion: must not be negative"}
+        assert not c.smooth_enabled
+        assert c.settings_line.text == f"From {SETTINGS_FILE}"
+        c.edit(PanelFields(repulsion="-2"))
+        assert c.settings_line.text == f"Differs from {SETTINGS_FILE}"
+
+
+class TestSettingsOnSwitch:
+    def switched(
+        self, tmp_path: Path, text: str | None, *, project: bool = True
+    ) -> Controller:
+        board = in_project(tmp_path, "repulsion = 2\n")
+        p = panel(board, clock=Ticking(step=2.0))
+        c = p.controller
+        c.tick()
+        c.edit(EDITED)
+        c.type_ground_nets("GND3")
+        other = tmp_path / "other"
+        other.mkdir()
+        if text is not None:
+            (other / f"other{SUFFIX}").write_text(text, encoding="utf-8")
+        move(board, other if project else None, "other.kicad_pcb")
+        c.tick()
+        return c
+
+    def test_to_a_board_with_no_file_keeps_the_fields_but_a_typed_list(
+        self, tmp_path: Path
+    ) -> None:
+        c = self.switched(tmp_path, None)
+
+        assert c.fields == EDITED
+        assert c.ground.text == "GND" and not c.ground.use_detected
+        assert c.settings_line.text == NO_SETTINGS_FILE
+
+    def test_to_a_board_with_no_project_keeps_the_fields_too(
+        self, tmp_path: Path
+    ) -> None:
+        c = self.switched(tmp_path, None, project=False)
+
+        assert c.fields == EDITED
+        assert c.settings_line.text == NO_PROJECT
+
+    def test_to_a_board_with_a_file_takes_its_values(self, tmp_path: Path) -> None:
+        c = self.switched(tmp_path, "attraction = 0.5\n")
+
+        assert c.fields == PanelFields(attraction="0.5")
+        assert c.ground.caption.startswith("Detected: ")
+        assert c.settings_line.text == f"From other{SUFFIX}"
+
+    def test_to_a_board_with_an_unreadable_file_keeps_the_fields_and_warns(
+        self, tmp_path: Path
+    ) -> None:
+        c = self.switched(tmp_path, "attraction = \n")
+
+        assert c.fields == EDITED
+        assert c.settings_line == SettingsLine(
+            f"Cannot read other{SUFFIX}, line 1", SETTINGS_TIP, True
+        )
+
+    def test_the_first_save_of_a_board_is_no_switch(self, tmp_path: Path) -> None:
+        board = ten_tracks_four_vias()
+        p = panel(board, clock=Ticking(step=2.0))
+        c = p.controller
+        c.tick()
+        c.edit(EDITED)
+        c.type_ground_nets("GND3")
+        assert c.settings_line.text == NO_PROJECT
+
+        move(board, tmp_path)
+        c.tick()
+
+        assert c.fields == replace(EDITED, ground_nets="GND3")
+        assert c.ground.caption == "Your list, not detection."
+        assert c.settings_line.text == NO_SETTINGS_FILE
+
+    def test_opening_a_saved_board_after_an_unsaved_one_is_a_switch(
+        self, tmp_path: Path
+    ) -> None:
+        board = ten_tracks_four_vias()
+        p = panel(board, clock=Ticking(step=2.0))
+        c = p.controller
+        c.tick()
+        c.edit(EDITED)
+        c.type_ground_nets("GND3")
+        c.smooth()
+        (tmp_path / f"other{SUFFIX}").write_text("repulsion = 2\n", encoding="utf-8")
+
+        move(board, tmp_path, "other.kicad_pcb")
+        c.tick()
+
+        assert c.fields == PanelFields(repulsion="2")
+        assert c.settings_line.text == f"From other{SUFFIX}"
+        assert c.status(Operation.SMOOTH) == "No result yet"
+
+    def test_a_file_broken_while_open_is_kept_and_named(self, tmp_path: Path) -> None:
+        p = opened(in_project(tmp_path, "repulsion = 2\n"))
+        c = p.controller
+        path = tmp_path / SETTINGS_FILE
+        path.write_text("repulsion = [\n", encoding="utf-8")
+        before = path.read_bytes()
+        committing(p, tmp_path)
+
+        c.smooth()
+
+        assert path.read_bytes() == before
+        assert c.state is State.DONE
+        assert c.settings_line == SettingsLine(
+            f"Cannot read {SETTINGS_FILE}, line 1", SETTINGS_TIP, True
+        )
+
+
+class TestSettingsPipeline:
+    def test_a_stop_before_committing_writes_nothing(
+        self, connected: Callable[[CommitBoard], Panel], tmp_path: Path
+    ) -> None:
+        board = l_board()
+        move(board, tmp_path)
+        p = connected(board)
+
+        def notify() -> None:
+            c = p.controller
+            if c.progress_line == Line("Building obstacles"):
+                c.stop()
+
+        p.watchers.append(notify)
+        p.controller.smooth()
+
+        assert outcome(p.controller).title == "Stopped; nothing changed"
+        assert not (tmp_path / SETTINGS_FILE).exists()
+
+    def test_a_push_that_may_have_landed_writes_nothing(
+        self, connected: Callable[[CommitBoard], Panel], tmp_path: Path
+    ) -> None:
+        board = l_board(push_error=KiCadConnectionError("gone"))
+        move(board, tmp_path)
+        p = connected(board)
+
+        p.controller.smooth()
+
+        assert outcome(p.controller).title == "The commit may have landed"
+        assert not (tmp_path / SETTINGS_FILE).exists()
+
+    def test_a_switch_before_the_runs_read_saves_to_the_board_it_read(
+        self, connected: Callable[[CommitBoard], Panel], tmp_path: Path
+    ) -> None:
+        board = l_board()
+        move(board, tmp_path)
+        p = connected(board)
+        p.controller.edit(PanelFields(repulsion="0.6"))
+        other = tmp_path / "other"
+        other.mkdir()
+        move(board, other, "other.kicad_pcb")
+
+        p.controller.smooth()
+
+        assert outcome(p.controller).title == "Settled"
+        assert not (tmp_path / SETTINGS_FILE).exists()
+        assert file_values(other / f"other{SUFFIX}")["repulsion"] == 0.6
+        assert p.controller.settings_line.text == NO_SETTINGS_FILE
