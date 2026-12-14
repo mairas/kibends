@@ -27,6 +27,7 @@ unreadable file, replaces the file atomically, and returns what it did
 instead of raising.
 """
 
+import codecs
 import contextlib
 import importlib.metadata
 import os
@@ -263,6 +264,8 @@ def _load(path: Path) -> tomlkit.TOMLDocument | Unreadable | None:
         data = path.read_bytes()
     except FileNotFoundError:
         return None
+    # Some Windows editors begin UTF-8 with a byte-order mark.
+    data = data.removeprefix(codecs.BOM_UTF8)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:

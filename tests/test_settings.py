@@ -293,6 +293,16 @@ class TestRead:
             FileSettings(repulsion=2.0, add_free_vias=False), {}
         )
 
+    def test_a_byte_order_mark_is_read_past_and_dropped_on_a_rewrite(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / FILE
+        path.write_bytes(b"\xef\xbb\xbfrepulsion = 2\n")
+
+        assert loaded(path) == Loaded(FileSettings(repulsion=2.0), {})
+        assert write_settings(path, SETTINGS) is Saved.WRITTEN
+        assert path.read_bytes().startswith(b"repulsion = ")
+
     def test_an_integer_is_taken_for_a_float(self, tmp_path: Path) -> None:
         path = holding(tmp_path, "repulsion = 2\nspacing = [1, 0.5]\n")
 
@@ -362,8 +372,9 @@ class TestUnreadable:
             ("repulsion = 0.5\nrange = \n", 2),
             ("repulsion = 0.5\nrepulsion = 0.6\n", 2),
             (b"repulsion = 0.5\n# caf\xe9\n", 2),
+            (b"\xef\xbb\xbfa = 1\n\xff\n", 2),
         ],
-        ids=["syntax", "duplicate", "utf-8"],
+        ids=["syntax", "duplicate", "utf-8", "utf-8 after a byte-order mark"],
     )
     def test_reads_as_unreadable_at_its_line_and_is_never_overwritten(
         self, text: str | bytes, line: int, tmp_path: Path
