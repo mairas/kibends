@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from kipy.errors import ApiError
@@ -28,6 +29,7 @@ from kibends.run import (
     ScopeOption,
     ViaReport,
 )
+from kibends.settings import SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import RemovedDetour, UnhopReport
 
@@ -197,6 +199,7 @@ class TestErrorMessage:
             InsideClearanceError(()),
             NoBoardError("No board is open in KiCad"),
             PlotUnavailableError(PLOT_EXTRA_MESSAGE),
+            SettingsError(Path("boat.kibends.toml"), "must be positive", key="range"),
         ],
         ids=lambda e: type(e).__name__,
     )
@@ -204,7 +207,7 @@ class TestErrorMessage:
         assert present.error_message(error) == str(error)
 
     def test_every_expected_error_is_covered(self) -> None:
-        assert len(present.EXPECTED_ERRORS) == 9
+        assert len(present.EXPECTED_ERRORS) == 10
         assert present.error_message(InsideClearanceError(())) == INSIDE_MESSAGE
 
     def test_busy_kicad(self) -> None:

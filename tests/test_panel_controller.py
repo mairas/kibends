@@ -94,6 +94,7 @@ from kibends.run import (
     Stage,
 )
 from kibends.run_log import RUN_LOG_MESSAGE
+from kibends.settings import SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import RemovedDetour, UnhopReport
 
@@ -2062,6 +2063,7 @@ NOT_FROM_PANEL_RUNS: frozenset[type[BaseException]] = frozenset(
     {
         KeyboardInterrupt,  # the run is on a worker thread
         PlotUnavailableError,  # the panel never plots
+        SettingsError,  # the panel's write of the settings never raises
     }
 )
 """The mapped errors a panel run never raises."""

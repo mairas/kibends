@@ -49,6 +49,7 @@ from kibends.run import (
     ScopeOption,
     SmoothOptions,
 )
+from kibends.settings import SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import UnhopReport
 
@@ -94,6 +95,7 @@ EXPECTED_ERRORS = (
     InsideClearanceError,
     NoBoardError,
     PlotUnavailableError,
+    SettingsError,
 )
 MAPPED_ERRORS = (KeyboardInterrupt, *EXPECTED_ERRORS, ApiError, KiCadConnectionError)
 """The failures `error_message` words; any other is unexpected."""
@@ -472,8 +474,9 @@ def is_guidance(error: BaseException) -> bool:
     """Whether `error` tells the user what to do rather than reporting an
     error, so that the run's log would not help them: KiCad busy, a
     selection with nothing to run on, a board edited during the run, a
-    commit that may have landed, a plot without its extra and the user's
-    own interrupt. The panel shows these without its error icon."""
+    commit that may have landed, a plot without its extra, a settings file
+    the run cannot use and the user's own interrupt. The panel shows these
+    without its error icon."""
     match error:
         case KeyboardInterrupt():
             return True
@@ -485,6 +488,7 @@ def is_guidance(error: BaseException) -> bool:
             | BoardChangedError()
             | CommitUncertainError()
             | PlotUnavailableError()
+            | SettingsError()
         ):
             return True
         case _:
