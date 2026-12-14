@@ -1,9 +1,12 @@
 """What the command line and the panel both present: the values a run takes
 and the `SmoothOptions` they give (`SmoothValues`, `smooth_options`), the
-checks on the fields the panel edits (`PanelFields`, `read_panel`) and on
-the command line's numbers (`finite_problem` and its kin,
-`schedule_problem`), a finished run's figures and summary (`figures`,
-`summary`) and the message for a failure (`error_message`); and an unhop
+checks on the fields the panel edits (`PanelFields`, `read_panel`), the
+fields a board's settings file gives, the settings the fields give for it
+and whether two sets of fields give the same values (`file_fields`,
+`panel_settings`, `same_values`), the checks on the command line's
+numbers (`finite_problem` and its kin, `schedule_problem`), a finished
+run's figures and summary (`figures`, `summary`) and the message for a
+failure (`error_message`); and an unhop
 run's headline, removed detours and failures (`unhop_headline`,
 `removed_detours`, `unhop_error_message`).
 
@@ -49,7 +52,7 @@ from kibends.run import (
     ScopeOption,
     SmoothOptions,
 )
-from kibends.settings import SettingsError
+from kibends.settings import FileSettings, Settings, SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import UnhopReport
 
@@ -375,6 +378,96 @@ def read_panel(fields: PanelFields) -> SmoothValues | Invalid:
         scope=ScopeOption.SELECTION_ELSE_BOARD,
     )
     return Invalid(messages) if messages else values
+
+
+def field_text(value: float) -> str:
+    """`value` as a field shows it: as `:g` gives it where that reads back
+    as the same float, else in full (`repr`)."""
+    short = f"{value:g}"
+    return short if float(short) == value else repr(value)
+
+
+def file_fields(values: FileSettings) -> PanelFields:
+    """The fields that show `values`, a settings file's, each key it lacks
+    at the field's default. Each number reads back as the value it came
+    from (`field_text`), and a value the checks reject is shown as it is."""
+    d = PanelFields()
+
+    def number(value: float | None, default: str) -> str:
+        return default if value is None else field_text(value)
+
+    def switch(value: bool | None, default: bool) -> bool:
+        return default if value is None else value
+
+    nets, cap, spacing = values.ground_nets, values.max_iterations, values.spacing
+    return PanelFields(
+        ground_nets=d.ground_nets if nets is None else ", ".join(nets),
+        time_limit=number(values.time_limit, d.time_limit),
+        max_iterations=d.max_iterations if cap is None else str(cap),
+        weight_by_width=switch(values.weight_by_width, d.weight_by_width),
+        repulsion=number(values.repulsion, d.repulsion),
+        falloff_range=number(values.falloff_range, d.falloff_range),
+        attraction=number(values.attraction, d.attraction),
+        attraction_range=number(values.attraction_range, d.attraction_range),
+        spacing=(
+            d.spacing if spacing is None else ", ".join(field_text(s) for s in spacing)
+        ),
+        allow_via_in_pad=switch(values.allow_via_in_pad, d.allow_via_in_pad),
+        add_free_vias=switch(values.add_free_vias, d.add_free_vias),
+    )
+
+
+def panel_settings(values: SmoothValues) -> Settings:
+    """What the settings file holds of `values`, which the panel's fields
+    gave: no ground nets while they follow detection."""
+    return Settings(
+        ground_nets=values.ground_nets,
+        time_limit=values.time_limit,
+        max_iterations=values.max_iterations,
+        weight_by_width=values.weight_by_width,
+        add_free_vias=values.add_free_vias,
+        allow_via_in_pad=values.allow_via_in_pad,
+        repulsion=values.repulsion,
+        falloff_range=values.falloff_range,
+        attraction=values.attraction,
+        attraction_range=values.attraction_range,
+        spacing=values.spacing,
+    )
+
+
+type _Reader = tuple[Callable[[PanelFields], str], Callable[[str], object]]
+_TEXT_FIELDS: tuple[_Reader, ...] = (
+    (lambda f: f.time_limit, _time_limit),
+    (lambda f: f.max_iterations, _positive_int),
+    (lambda f: f.repulsion, lambda t: _required(t, non_negative_problem)),
+    (lambda f: f.falloff_range, lambda t: _required(t, positive_problem)),
+    (lambda f: f.attraction, lambda t: _required(t, non_negative_problem)),
+    (lambda f: f.attraction_range, lambda t: _required(t, positive_problem)),
+    (lambda f: f.spacing, _schedule),
+)
+"""Each text field but Ground nets, and how `read_panel` reads it."""
+
+
+def same_values(fields: PanelFields, other: PanelFields) -> bool:
+    """Whether `fields` give the values `other` give: the same switches,
+    the same ground net names, empty for detection, and for each other
+    field the same value, or, where either text is rejected, the same
+    text."""
+
+    def same(a: str, b: str, parse: Callable[[str], object]) -> bool:
+        if a == b:
+            return True
+        try:
+            return parse(a) == parse(b)
+        except _FieldError:
+            return False
+
+    switches = (fields.weight_by_width, fields.add_free_vias, fields.allow_via_in_pad)
+    return (
+        switches == (other.weight_by_width, other.add_free_vias, other.allow_via_in_pad)
+        and _words(fields.ground_nets) == _words(other.ground_nets)
+        and all(same(text(fields), text(other), parse) for text, parse in _TEXT_FIELDS)
+    )
 
 
 def _ending(termination: Termination) -> str:

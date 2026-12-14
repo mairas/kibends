@@ -29,7 +29,7 @@ from kibends.run import (
     ScopeOption,
     ViaReport,
 )
-from kibends.settings import SettingsError
+from kibends.settings import FileSettings, Settings, SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import RemovedDetour, UnhopReport
 
@@ -423,6 +423,135 @@ class TestReadPanel:
 
     def test_spacing_values_may_be_separated_by_commas(self) -> None:
         assert read(spacing="0.4, 0.2,0.05").spacing == (0.4, 0.2, 0.05)
+
+
+EVERY_KEY = FileSettings(
+    ground_nets=("GND", "AGND"),
+    time_limit=5.0,
+    max_iterations=350,
+    weight_by_width=False,
+    add_free_vias=False,
+    allow_via_in_pad=True,
+    repulsion=2.0,
+    falloff_range=0.75,
+    attraction=0.0,
+    attraction_range=3.0,
+    spacing=(0.8, 0.2, 0.05),
+)
+
+
+class TestFileFields:
+    def test_a_file_without_keys_gives_the_defaults(self) -> None:
+        assert present.file_fields(FileSettings()) == PanelFields()
+
+    def test_gives_each_value_as_its_field_shows_it(self) -> None:
+        assert present.file_fields(EVERY_KEY) == PanelFields(
+            ground_nets="GND, AGND",
+            time_limit="5",
+            max_iterations="350",
+            weight_by_width=False,
+            repulsion="2",
+            falloff_range="0.75",
+            attraction="0",
+            attraction_range="3",
+            spacing="0.8, 0.2, 0.05",
+            allow_via_in_pad=True,
+            add_free_vias=False,
+        )
+
+    @pytest.mark.parametrize("value", [0.0123456789, 1e-7, 0.1 + 0.2, 123456789.0])
+    def test_a_value_reads_back_as_the_same_float(self, value: float) -> None:
+        fields = present.file_fields(
+            FileSettings(repulsion=value, spacing=(value * 10, value))
+        )
+
+        assert read(repulsion=fields.repulsion).repulsion == value
+        assert present.file_fields(FileSettings(repulsion=0.5)).repulsion == "0.5"
+        assert fields.spacing.split(", ")[1] == fields.repulsion
+
+    def test_a_value_the_checks_reject_is_given_as_it_is(self) -> None:
+        fields = present.file_fields(FileSettings(repulsion=-1.0))
+
+        assert fields.repulsion == "-1"
+        assert invalid(repulsion=fields.repulsion) == {
+            Field.REPULSION: "Repulsion: must not be negative"
+        }
+
+
+class TestPanelSettings:
+    def test_gives_every_value_the_fields_loaded_from_a_file_give(self) -> None:
+        values = present.read_panel(present.file_fields(EVERY_KEY))
+        assert isinstance(values, SmoothValues)
+
+        assert present.panel_settings(values) == Settings(
+            ground_nets=("GND", "AGND"),
+            time_limit=5.0,
+            max_iterations=350,
+            weight_by_width=False,
+            add_free_vias=False,
+            allow_via_in_pad=True,
+            repulsion=2.0,
+            falloff_range=0.75,
+            attraction=0.0,
+            attraction_range=3.0,
+            spacing=(0.8, 0.2, 0.05),
+        )
+
+    def test_detected_ground_nets_and_no_limit_stay_so(self) -> None:
+        settings = present.panel_settings(read())
+
+        assert settings.ground_nets == ()
+        assert settings.time_limit is None
+
+
+class TestSameValues:
+    @pytest.mark.parametrize(
+        "texts",
+        [
+            {},
+            {"repulsion": "0.50"},
+            {"repulsion": " 0.5"},
+            {"spacing": "1.6 0.4  0.1"},
+            {"ground_nets": "GND"},
+            {"max_iterations": "0200"},
+        ],
+    )
+    def test_texts_that_give_the_same_values_are_the_same(
+        self, texts: dict[str, str]
+    ) -> None:
+        base = PanelFields(ground_nets="GND")
+        assert present.same_values(replace(base, **texts), base)
+
+    @pytest.mark.parametrize(
+        "texts",
+        [
+            {"repulsion": "0.6"},
+            {"time_limit": "5"},
+            {"ground_nets": ""},
+            {"ground_nets": "GND, AGND"},
+            {"spacing": "0.4, 0.1"},
+            {"repulsion": "x"},
+            {"repulsion": ""},
+        ],
+    )
+    def test_texts_that_give_other_values_differ(self, texts: dict[str, str]) -> None:
+        base = PanelFields(ground_nets="GND")
+        assert not present.same_values(replace(base, **texts), base)
+
+    @pytest.mark.parametrize(
+        "flag", ["weight_by_width", "add_free_vias", "allow_via_in_pad"]
+    )
+    def test_a_switch_turned_differs(self, flag: str) -> None:
+        base = PanelFields()
+        turned = replace(base, **{flag: not getattr(base, flag)})
+        assert not present.same_values(turned, base)
+
+    def test_a_rejected_text_is_the_same_only_as_itself(self) -> None:
+        base = PanelFields(repulsion="-1")
+
+        assert present.same_values(PanelFields(repulsion="-1"), base)
+        assert not present.same_values(PanelFields(repulsion="-1.0"), base)
+        assert not present.same_values(PanelFields(), base)
 
 
 FRAME = UserFrame((1.0, 2.0))
