@@ -60,19 +60,20 @@
 //! level a descending coarser one handed over to, when its first burst ends
 //! abnormally and moves nothing; at a coarse level with no via, once every
 //! chain is held; or, after any burst that ends normally and is not cut,
-//! from a level's first on, when that burst
-//! moves nothing by `settled_change` and moves nothing back, or, once the
-//! level has run `state::LEVEL_WINDOW` bursts or after a burst L-BFGS ended
-//! by its own convergence (gradient or decrease) with nothing moved back,
-//! when its lowest energy levels off against the run's decrease
-//! (`state::levelled_off`, over the level's last `state::LEVEL_WINDOW`
-//! bursts or all of them while it has run fewer), or
-//! when its lowest energy and its tracks' length stall over `stall_window`
-//! bursts, the energy by a tolerance for each unit of the moving members'
-//! and vias' summed weight (`problem::Problem::stall_weight`), and the
-//! length, each track's times its member's weight, by one (`stalled`);
-//! every weight is 1 unless the problem is weighed by width
-//! (`problem::Problem::weigh_by_width`). At a coarse level any of
+//! from a level's first on, when that burst moves nothing by
+//! `settled_change` and moves nothing back, when its lowest energy levels
+//! off against the run's decrease (`state::levelled_off`, over the level's
+//! last `state::LEVEL_WINDOW` bursts or all of them while it has run
+//! fewer), or when its lowest energy and its tracks' length stall over
+//! `stall_window` bursts, the energy by a tolerance for each unit of the
+//! moving members' and vias' summed weight
+//! (`problem::Problem::stall_weight`), and the length, each track's times
+//! its member's weight, by one (`stalled`); every weight is 1 unless the
+//! problem is weighed by width (`problem::Problem::weigh_by_width`).
+//! Levelling off and stalling both settle a level only once it has run
+//! `state::LEVEL_WINDOW` bursts, or before that on a burst L-BFGS ended by
+//! its own convergence (gradient or decrease) with nothing moved back.
+//! At a coarse level any of
 //! these hands over to the next level instead (`state`), so only the final
 //! level gives up. The settle threshold and
 //! the energy's tolerance hold per member, so that a problem and far-apart
