@@ -2254,21 +2254,29 @@ mod tests {
     /// Bursts that leave the problem, after its `k`th, `k` times `shorten`
     /// shorter and `k` times `lower` lower in energy than the first burst
     /// started: the members' free vertices drawn towards y = 0, then the
-    /// via moved along y. Each reports a rejected edge, so that only the
-    /// stall rule settles the problem.
+    /// via moved along y. Each converges and reports `put_back` rejected
+    /// edges per member: with one or more, the moved-nothing rule never
+    /// settles the problem, and the stall and level-off rules wait for
+    /// `LEVEL_WINDOW` bursts. `moves` holds how far each burst moved the
+    /// via, mm.
     struct Aimed {
         shorten: f64,
         lower: f64,
+        put_back: usize,
         first: Option<(f64, f64)>,
         bursts: u32,
+        moves: Vec<f64>,
     }
 
+    /// `Aimed` with one edge put back per member each burst.
     fn aimed(shorten: f64, lower: f64) -> Aimed {
         Aimed {
             shorten,
             lower,
+            put_back: 1,
             first: None,
             bursts: 0,
+            moves: Vec::new(),
         }
     }
 
@@ -2322,6 +2330,7 @@ mod tests {
             let t = bisect(-VIA_REACH, VIA_REACH, |t| {
                 energy(&moved(t)) - (energy0 - k * self.lower)
             });
+            self.moves.push(t.abs());
             Ok((
                 Ran {
                     point: moved(t),
@@ -2334,7 +2343,7 @@ mod tests {
                     evaluating: 0.0,
                 },
                 Some(Round {
-                    members: vec![1; layout.starts.len()],
+                    members: vec![self.put_back; layout.starts.len()],
                     vias: vec![0; layout.via_index.len()],
                 }),
             ))
@@ -2368,25 +2377,42 @@ mod tests {
     /// Bursts enough for several stall windows.
     const CAP: u64 = 8;
 
+    /// Per edges put back each burst, the entries of `State::lowest` at
+    /// which a level settles by stalling: on converged bursts with nothing
+    /// put back after its stall window, with moves put back only once it
+    /// has run `LEVEL_WINDOW` bursts.
+    fn stall_cases() -> [(usize, usize); 2] {
+        [(0, settings().stall_window + 1), (1, LEVEL_WINDOW + 1)]
+    }
+
+    /// Whether every burst of `bursts` moved the via by more than
+    /// `settled_change`, so that the moved-nothing rule settled nothing.
+    fn moved_each_burst(bursts: &Aimed) -> bool {
+        bursts.moves.iter().all(|&m| m > settings().settled_change)
+    }
+
     #[test]
     fn a_problem_stalls_on_the_share_its_vias_add() {
         let tolerance = settings().stall_tolerance;
         let window = settings().stall_window as f64;
-        let mut p = problem(Arc::new(FreeSpace), 0.0, Some(under_the_via()));
+        for (put_back, entries) in stall_cases() {
+            let mut p = problem(Arc::new(FreeSpace), 0.0, Some(under_the_via()));
+            let mut bursts = Aimed {
+                put_back,
+                ..aimed(0.0, VIA_SHARE_GAIN * tolerance / window)
+            };
 
-        let outcome = run(
-            &mut p,
-            &mut aimed(0.0, VIA_SHARE_GAIN * tolerance / window),
-            CAP,
-        );
+            let outcome = run(&mut p, &mut bursts, CAP);
 
-        assert_ne!(outcome, Outcome::IterationCap);
-        assert_eq!(p.lowest.len(), LEVEL_WINDOW + 1);
-        let members = p.free.len() as f64;
-        let vias = p.shared.setup.vias.len() as f64;
-        let (gain, shortened) = over_the_window(&p);
-        assert!(members * tolerance < gain && gain <= (members + vias) * tolerance);
-        assert!(shortened <= tolerance);
+            assert_ne!(outcome, Outcome::IterationCap);
+            assert_eq!(p.lowest.len(), entries, "put back {put_back}");
+            assert!(moved_each_burst(&bursts), "{:?}", bursts.moves);
+            let members = p.free.len() as f64;
+            let vias = p.shared.setup.vias.len() as f64;
+            let (gain, shortened) = over_the_window(&p);
+            assert!(members * tolerance < gain && gain <= (members + vias) * tolerance);
+            assert!(shortened <= tolerance);
+        }
     }
 
     /// `problem` straight in free space with its via under the via, its
@@ -2435,16 +2461,28 @@ mod tests {
         let window = settings().stall_window as f64;
         let gain_per_burst = WEIGHED_GAIN * tolerance / window;
 
-        let mut weighed = weighed_problem(MEMBER_WEIGHT);
-        let outcome = run(&mut weighed, &mut aimed(0.0, gain_per_burst), CAP);
-        let mut plain = weighed_problem(1.0);
-        run(&mut plain, &mut aimed(0.0, gain_per_burst), CAP);
+        for (put_back, entries) in stall_cases() {
+            let bursts = || Aimed {
+                put_back,
+                ..aimed(0.0, gain_per_burst)
+            };
+            let mut weighed = weighed_problem(MEMBER_WEIGHT);
+            let mut weighed_bursts = bursts();
+            let outcome = run(&mut weighed, &mut weighed_bursts, CAP);
+            let mut plain = weighed_problem(1.0);
+            run(&mut plain, &mut bursts(), CAP);
 
-        assert_ne!(outcome, Outcome::IterationCap);
-        assert_eq!(weighed.lowest.len(), LEVEL_WINDOW + 1);
-        let (gain, _) = over_the_window(&weighed);
-        assert!(2.0 * tolerance < gain && gain <= (MEMBER_WEIGHT + 1.0) * tolerance);
-        assert!(plain.lowest.len() > LEVEL_WINDOW + 1);
+            assert_ne!(outcome, Outcome::IterationCap);
+            assert_eq!(weighed.lowest.len(), entries, "put back {put_back}");
+            assert!(
+                moved_each_burst(&weighed_bursts),
+                "{:?}",
+                weighed_bursts.moves
+            );
+            let (gain, _) = over_the_window(&weighed);
+            assert!(2.0 * tolerance < gain && gain <= (MEMBER_WEIGHT + 1.0) * tolerance);
+            assert!(plain.lowest.len() > entries, "put back {put_back}");
+        }
     }
 
     #[test]
@@ -2697,8 +2735,8 @@ mod tests {
 
     /// A straight chain with coarse levels, and bursts that leave it where
     /// it is but put an edge back: neither its energy nor its length ever
-    /// changes, so each level runs until it stalls, after `stall_window`
-    /// bursts.
+    /// changes, so each level runs until it stalls, which the edge put back
+    /// defers until it has run `LEVEL_WINDOW` bursts.
     fn stalling() -> (State, Still) {
         (
             coarse_problem(Arc::new(FreeSpace), 0.0, &LEVELS),
