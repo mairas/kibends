@@ -464,7 +464,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "each unit of its moving chains' and vias' summed weight, and its "
         "tracks' summed length, each times its weight, by less than this; "
         "each weight is its width over the narrowest selected track's, or 1 "
-        "with --equal-weight "
+        "with equal weight "
         f"(default: {DEFAULT_SETTINGS.stall_tolerance:g})",
     )
     smooth_parser.add_argument(
@@ -923,9 +923,12 @@ def execute_smooth(args: argparse.Namespace) -> None:
     settings file, read through a connection of its own unless
     `--ignore-settings`; after a commit, warn if the file no longer matches
     what the run used."""
-    with _logged_run("smooth"):
+    free_vias = "--add-free-vias"
+    with _logged_run("smooth", lambda error: error_message(error, free_vias)):
         board = None if args.ignore_settings else _board_settings()
         file = _NO_FILE if board is None or board.values is None else board.values
+        if board is not None and args.add_free_vias is None and file.add_free_vias:
+            free_vias = f"{_named(board.path)}'s add_free_vias"
         run = _merged(args, file)
         _log_settings(board, args, run)
         report = smooth(present.smooth_options(run.values))

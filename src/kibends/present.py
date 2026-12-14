@@ -588,16 +588,17 @@ def is_guidance(error: BaseException) -> bool:
             return False
 
 
-def error_message(error: BaseException) -> str:
-    """The one line that tells the user of `error`. An error outside
-    `MAPPED_ERRORS` is unexpected, named by its type; the caller logs its
-    traceback."""
+def error_message(error: BaseException, free_vias: str = "--add-free-vias") -> str:
+    """The one line that tells the user of `error`, naming a free via the
+    start check refuses as added by `free_vias`, the switch the run took
+    free vias from. An error outside `MAPPED_ERRORS` is unexpected, named by
+    its type; the caller logs its traceback."""
     match error:
         case KeyboardInterrupt():
             # The push maps its own interrupt to CommitUncertainError.
             return "Interrupted: nothing committed"
         case InsideClearanceError():
-            return error.message("--add-free-vias")
+            return error.message(free_vias)
         case _ if isinstance(error, EXPECTED_ERRORS):
             return str(error)
         case ApiError() if error.code == ApiStatusCode.AS_BUSY:

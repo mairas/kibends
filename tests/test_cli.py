@@ -6578,6 +6578,19 @@ class TestFreeVias:
         assert "starts inside the clearance" in message
         assert f"via g (added by {ADD})" in message
 
+    def test_an_added_via_inside_a_clearance_names_the_file_that_added_it(
+        self, connect: Connector, log: list[str], tmp_path: Path
+    ) -> None:
+        board = free_via_board()
+        board.tracks.append(kipy_track("o", "OTHER", (4.0, 2.95), (6.0, 2.95)))
+        board.project_path = str(tmp_path)
+        (tmp_path / SETTINGS_FILE).write_text("add_free_vias = true\n")
+        connect.to(board)
+
+        message = exit_message(log, "--dry-run")
+
+        assert f"via g (added by {SETTINGS_FILE}'s add_free_vias)" in message
+
     def test_added_vias_are_left_out_of_the_selection_after_the_commit(
         self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:
