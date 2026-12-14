@@ -3110,6 +3110,41 @@ class TestSettingsOnSwitch:
         assert c.ground.caption == "Your list, not detection."
         assert c.settings_line.text == NO_SETTINGS_FILE
 
+    def test_opening_a_saved_board_after_an_unsaved_one_is_a_switch(
+        self, tmp_path: Path
+    ) -> None:
+        board = ten_tracks_four_vias()
+        p = panel(board, clock=Ticking(step=2.0))
+        c = p.controller
+        c.tick()
+        c.edit(EDITED)
+        c.type_ground_nets("GND3")
+        c.smooth()
+        (tmp_path / f"other{SUFFIX}").write_text("repulsion = 2\n", encoding="utf-8")
+
+        move(board, tmp_path, "other.kicad_pcb")
+        c.tick()
+
+        assert c.fields == PanelFields(repulsion="2")
+        assert c.settings_line.text == f"From other{SUFFIX}"
+        assert c.status(Operation.SMOOTH) == "No result yet"
+
+    def test_a_file_broken_while_open_is_kept_and_named(self, tmp_path: Path) -> None:
+        p = opened(in_project(tmp_path, "repulsion = 2\n"))
+        c = p.controller
+        path = tmp_path / SETTINGS_FILE
+        path.write_text("repulsion = [\n", encoding="utf-8")
+        before = path.read_bytes()
+        committing(p, tmp_path)
+
+        c.smooth()
+
+        assert path.read_bytes() == before
+        assert c.state is State.DONE
+        assert c.settings_line == SettingsLine(
+            f"Cannot read {SETTINGS_FILE}, line 1", SETTINGS_TIP, True
+        )
+
 
 class TestSettingsPipeline:
     def test_a_stop_before_committing_writes_nothing(
