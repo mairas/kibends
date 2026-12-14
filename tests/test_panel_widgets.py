@@ -4,6 +4,7 @@ extra."""
 import os
 import threading
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Protocol
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets")
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from conftest import FakeBoard
 from loguru import logger
 from PySide6.QtCore import QCoreApplication, QMimeData, Qt
 from PySide6.QtGui import QColor, QFontMetricsF, QGuiApplication, QImage, QPalette
@@ -25,10 +27,13 @@ from PySide6.QtWidgets import (
 from test_panel_controller import (
     LEVELLED,
     PROGRESS,
+    SETTINGS_FILE,
     STOPPED,
     UNHOP_STAGES,
     Scripted,
     ScriptedUnhop,
+    in_project,
+    move,
 )
 from test_panel_probe import prober, ten_tracks_four_vias
 
@@ -36,6 +41,7 @@ from kibends.optimize import Progress
 from kibends.panel.controller import (
     FREE_VIAS_CAPTION,
     MINUS,
+    SETTINGS_TIP,
     Graph,
     Operation,
     State,
@@ -64,6 +70,7 @@ from kibends.panel.window import (
 )
 from kibends.present import Field, PanelFields
 from kibends.run import Stage
+from kibends.settings import SUFFIX
 from kibends.snapshot import SelectionError
 
 
@@ -88,7 +95,11 @@ def settle() -> None:
 
 class Make(Protocol):
     def __call__(
-        self, run: Scripted, unhop: ScriptedUnhop | None = None
+        self,
+        run: Scripted,
+        unhop: ScriptedUnhop | None = None,
+        *,
+        board: FakeBoard | None = None,
     ) -> PanelWindow: ...
 
 
@@ -96,9 +107,14 @@ class Make(Protocol):
 def window(app: QApplication) -> Iterator[Make]:
     made: list[PanelWindow] = []
 
-    def make(run: Scripted, unhop: ScriptedUnhop | None = None) -> PanelWindow:
+    def make(
+        run: Scripted,
+        unhop: ScriptedUnhop | None = None,
+        *,
+        board: FakeBoard | None = None,
+    ) -> PanelWindow:
         w = PanelWindow(
-            prober(ten_tracks_four_vias()),
+            prober(board or ten_tracks_four_vias()),
             run,
             unhop=unhop or ScriptedUnhop(),
             spawn=lambda work, daemon: work(),
@@ -671,6 +687,107 @@ class TestEditing:
 
         assert read_only and all(read_only)
         assert not any(e.isReadOnly() for e in w.edits.values())
+
+
+def top(w: QWidget, widget: QWidget) -> int:
+    return widget.mapTo(w, widget.rect().topLeft()).y()
+
+
+def left(w: QWidget, widget: QWidget) -> int:
+    return widget.mapTo(w, widget.rect().topLeft()).x()
+
+
+class TestSettingsLine:
+    def test_sits_in_the_fold_between_the_switches_and_advanced(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        w = window(Scripted(), board=in_project(tmp_path, "repulsion = 2\n"))
+
+        assert w.smooth_card.content.isAncestorOf(w.source)
+        assert top(w, w.via_in_pad_caption) < top(w, w.source)
+        assert top(w, w.source) < top(w, w.disclosure)
+        assert left(w, w.source) == left(w, w.via_in_pad_caption)
+        assert w.source.text() == f"From {SETTINGS_FILE}"
+        assert w.source.toolTip() == SETTINGS_TIP
+        assert w.edits[Field.REPULSION].text() == "2"
+
+    def test_its_text_is_its_accessible_description(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        w = window(Scripted(), board=in_project(tmp_path, "repulsion = 2\n"))
+        assert w.source.accessibleDescription() == f"From {SETTINGS_FILE}"
+
+        w.controller.edit(PanelFields(repulsion="3"))
+
+        assert w.source.accessibleDescription() == f"Differs from {SETTINGS_FILE}"
+        assert w.source.text() == f"Differs from {SETTINGS_FILE}"
+
+    def test_the_card_and_the_report_area_keep_their_height_between_states(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        w = window(Scripted(), board=in_project(tmp_path, "repulsion = 2\n"))
+        before = (w.smooth_card.height(), w.report.height(), w.source.height())
+
+        w.controller.edit(PanelFields(repulsion="3"))
+        settle()
+
+        assert (w.smooth_card.height(), w.report.height(), w.source.height()) == (
+            before
+        )
+        assert w.report.height() >= REPORT_HEIGHT
+
+    def test_a_long_file_name_is_elided_in_the_middle_on_one_line(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        short = window(Scripted(), board=in_project(tmp_path, "repulsion = 2\n"))
+        name = "the-top-board-of-a-two-board-sandwich-with-a-very-long-file-name"
+        directory = tmp_path / "long"
+        directory.mkdir()
+        (directory / f"{name}{SUFFIX}").write_text("repulsion = 2\n")
+        board = ten_tracks_four_vias()
+        move(board, directory, f"{name}.kicad_pcb")
+
+        w = window(Scripted(), board=board)
+
+        text = w.source.text()
+        assert text.startswith("From the-") and text.endswith(SUFFIX)
+        assert "\N{HORIZONTAL ELLIPSIS}" in text
+        assert w.source.accessibleDescription() == f"From {name}{SUFFIX}"
+        assert w.source.height() == short.source.height()
+        assert w.smooth_card.height() == short.smooth_card.height()
+        assert w.width() == short.width()
+
+    def test_a_folded_card_says_the_settings_are_not_saved(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        w = window(Scripted(), board=in_project(tmp_path, "repulsion = [\n"))
+        assert w.source.text().startswith(f"Cannot read {SETTINGS_FILE}, line ")
+        assert w.smooth_card.fold.text() == "Smooth"
+        plain = w.smooth_card.fold.iconSize().width()
+
+        w.smooth_card.fold.click()
+
+        assert w.smooth_card.fold.text() == "Smooth — settings not saved"
+        assert w.smooth_card.fold.iconSize().width() > plain
+        w.controller.edit(PanelFields(time_limit="-3"))
+        assert w.smooth_card.fold.text() == "Smooth — 1 field needs a fix"
+        w.controller.edit(PanelFields())
+        assert w.smooth_card.fold.text() == "Smooth — settings not saved"
+
+    def test_switches_from_the_file_show_in_their_checkboxes(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        text = (
+            "weight_by_width = false\nallow_via_in_pad = true\nadd_free_vias = false\n"
+        )
+        w = window(Scripted(), board=in_project(tmp_path, text))
+
+        assert not w.weight_by_width.isChecked()
+        assert w.via_in_pad.isChecked()
+        assert not w.free_vias.isChecked()
+        assert w.controller.fields == PanelFields(
+            weight_by_width=False, allow_via_in_pad=True, add_free_vias=False
+        )
 
 
 class TestRunning:

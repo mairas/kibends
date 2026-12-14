@@ -6,8 +6,11 @@ another, and brings its own window forward at start (`instance`).
 touches), one card per operation (`card`), then the report area, which
 shows the latest run of either operation. The Smooth card, open at
 launch, holds the settings (Ground nets, Time limit, Max iterations,
-Weight by width, Add free vias and Allow via in pad, then the rest behind
-an Advanced fold, folded at launch) and, outside its fold, its status line, the graph's
+Weight by width, Add free vias and Allow via in pad, then the settings
+line, which says where the settings come from and whether they were saved
+(`Controller.settings_line`), one line elided in the middle so that the
+card keeps its height whatever it says, then the rest behind an Advanced
+fold, folded at launch) and, outside its fold, its status line, the graph's
 header and graph (`curve`), which appear when the first smooth starts and
 then stay, then its progress line with the elapsed time and, under it,
 Next level and Stop, right-aligned on one row. The Unhop card, folded at
@@ -165,6 +168,8 @@ KICAD_PANEL = QColor("#ECECEC")
 MESSAGE_ICON = 12
 HEADLINE_ICON = 16
 GRID_GAP = 12
+SOURCE_GAP = 4
+"""px above the settings file's line, beyond the grid's spacing."""
 UNHOP_TEXT = (
     "Moves a track that hops to the other outer layer and straight back, and "
     "deletes both vias. In a selection, select both vias and the whole hop. "
@@ -366,6 +371,39 @@ class NetEditor(QPlainTextEdit):
     def focusOutEvent(self, e: QFocusEvent) -> None:
         super().focusOutEvent(e)
         self.left.emit()
+
+
+class ElidedLine(QLabel):
+    """One line of plain text, elided in the middle to the width it has, so
+    that it neither wraps nor widens the window, and as high with no text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.full = ""
+
+    def set_full(self, text: str) -> None:
+        if text != self.full:
+            self.full = text
+            self._elide()
+
+    def sizeHint(self) -> QSize:
+        return QSize(0, self.fontMetrics().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def resizeEvent(self, e: QResizeEvent) -> None:
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self) -> None:
+        self.setText(
+            self.fontMetrics().elidedText(
+                self.full, Qt.TextElideMode.ElideMiddle, self.width()
+            )
+        )
 
 
 class Message(QWidget):
@@ -606,6 +644,7 @@ class PanelWindow(QWidget):
         self.via_in_pad_caption = QLabel(VIA_IN_PAD_CAPTION)
         self.free_vias = QCheckBox("Add free vias")
         self.free_vias_caption = QLabel()
+        self.source = ElidedLine()
         self.restore = QPushButton("Restore defaults")
         self.disclosure = fold_button()
         self.advanced = QWidget()
@@ -636,6 +675,7 @@ class PanelWindow(QWidget):
             self.ground_caption,
             self.free_vias_caption,
             self.via_in_pad_caption,
+            self.source,
         ]
         self.rows: list[Row] = []
         self._lay_out()
@@ -746,6 +786,9 @@ class PanelWindow(QWidget):
         settings.addWidget(self.free_vias_caption, 8, 1)
         settings.addWidget(self.via_in_pad, 9, 1)
         settings.addWidget(self.via_in_pad_caption, 10, 1)
+        # A gap, so the line does not read as the caption above it.
+        settings.setRowMinimumHeight(11, SOURCE_GAP)
+        settings.addWidget(self.source, 12, 1)
         smooth = self.smooth_card.body
         smooth.addLayout(settings)
         smooth.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
@@ -943,6 +986,14 @@ class PanelWindow(QWidget):
         self.restore.setEnabled(editable)
         self._label_disclosure()
         self.smooth_card.set_fixes(len(c.invalid))
+        source = c.settings_line
+        self.source.set_full(source.text)
+        self.source.setToolTip(source.tip)
+        # Described anew only as the state changes, as the progress line is
+        # named.
+        if self.source.accessibleDescription() != source.text:
+            self.source.setAccessibleDescription(source.text)
+        self.smooth_card.set_unsaved(source.warn)
         self._show_status()
         if (
             c.state is State.RUNNING
