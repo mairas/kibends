@@ -1398,6 +1398,38 @@ class TestStop:
         assert any(line.startswith("INFO Next level asked for") for line in log)
 
 
+class TestSettingsPath:
+    def test_a_run_reports_the_settings_file_of_the_board_it_read(
+        self, tmp_path: Path, connect: Connector
+    ) -> None:
+        board = l_board()
+        board.project_path = str(tmp_path)
+        connect.to(board)
+        options = cli.smooth_options(cli.parse_args(["smooth"]))
+
+        report = pipeline.run_smooth(options, stop=lambda: True)
+
+        assert report.settings_path == tmp_path / "board.kibends.toml"
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    @pytest.mark.parametrize("project", [True, False], ids=["project", "none"])
+    def test_a_committed_run_reports_it_and_a_board_without_a_project_none(
+        self, project: bool, tmp_path: Path, connect: Connector
+    ) -> None:
+        board = l_board()
+        if project:
+            board.project_path = str(tmp_path / "board.kicad_pro")
+        connect.to(board)
+        options = cli.smooth_options(cli.parse_args(["smooth"]))
+
+        report = pipeline.run_smooth(options)
+
+        assert report.committed
+        assert report.settings_path == (
+            tmp_path / "board.kibends.toml" if project else None
+        )
+
+
 class TestStages:
     @pytest.mark.usefixtures("coarse_optimizer")
     @pytest.mark.parametrize(
