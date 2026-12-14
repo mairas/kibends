@@ -14,6 +14,26 @@ KiCad refuses for another reason, which only warns, and the selection
 after the push (`commit._select`), logged at debug since the commit has
 landed.
 
+`smooth` takes the board's settings file (`settings`) as the defaults of
+the options it holds: a flag given wins, else the file's value, else the
+built-in default, so a key the file lacks takes the command line's own
+default. The via switches and equal weight come in pairs
+(`--no-add-free-vias`) so that a flag overrides the file either way.
+Before the run, `execute_smooth` reads the board's name and project
+through a connection of its own, inside the logged run, so that its
+failures are worded and logged as any other's; the run cannot be handed
+that board, since only the client that began a commit may push it. A file
+that does not parse, or holds a value the flags' checks refuse, fails the
+command with a `SettingsError` before the run; a key the file ignores
+warns. One line logs each value and where it came from, at info when a
+file was read, else at debug, and a via switch the file turns on without a
+flag is logged at info. `--ignore-settings` reads no file and opens no
+extra connection. After a commit, the file at the report's settings path
+is read again, whatever was applied, and a value it sets that the run did
+not use warns that the file no longer matches the board; a report whose
+settings path is not the one applied (KiCad switched boards) warns too.
+The command never writes the file.
+
 `unhop` prints its outcome headline (`present.unhop_headline`), saying
 where to find why detours it left stay (`UNHOP_REASONS`), and logs
 each removed detour; `run_unhop` logs each detour it leaves at debug. It
@@ -43,10 +63,12 @@ import sys
 import traceback
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
 from typing import NoReturn, assert_never, cast
 
+import kipy
 from loguru import logger
 
 from kibends import present
@@ -63,6 +85,7 @@ from kibends.present import (
     SmoothValues,
     error_message,
     is_guidance,
+    listed,
     non_negative_problem,
     positive_problem,
     removed_detours,
@@ -72,14 +95,27 @@ from kibends.present import (
 )
 from kibends.results import Termination
 from kibends.run import (
+    KICAD_TIMEOUT_MS,
     STOPPABLE_STAGES,
     OptimizerReport,
+    RunReport,
     ScopeOption,
     SmoothOptions,
     Stage,
+    client_name,
+    open_board,
     run_smooth,
 )
 from kibends.run_log import RUN_LOG_MESSAGE, run_log
+from kibends.settings import (
+    SUFFIX,
+    FileSettings,
+    Loaded,
+    SettingsError,
+    Unreadable,
+    read_settings,
+    settings_path,
+)
 from kibends.unhop import run_unhop
 
 CLEARANCE_FLAGS = {
@@ -104,6 +140,10 @@ STOPPING_MESSAGE = "Stopping; press Ctrl-C again to abort"
 DEFAULT_LOG_LEVEL = "INFO"
 VERBOSE_LOG_LEVEL = "DEBUG"
 LOG_LEVEL_VARIABLE = "LOGURU_LEVEL"
+
+
+_FROM_FILE = "the board's settings file, else "
+"""How a settings option's help begins its default."""
 
 
 def _fail(message: str, code: int = 1) -> NoReturn:
@@ -190,7 +230,7 @@ def _first_interrupt_stops() -> Generator[
         signal.signal(signal.SIGINT, previous)
 
 
-def smooth(options: SmoothOptions) -> None:
+def smooth(options: SmoothOptions) -> RunReport:
     """Smooth the chains selected in KiCad, print the optimizer's outcome
     and, unless dry-running, commit them. The first Ctrl-C while reading,
     building the obstacles or optimizing stops the run, which commits the
@@ -216,6 +256,7 @@ def smooth(options: SmoothOptions) -> None:
         )
     elif options.dry_run:
         logger.info("Dry run: nothing committed")
+    return report
 
 
 def unhop() -> None:
@@ -321,44 +362,43 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description="Replace each selected chain of tracks with a short, smooth "
         "path of straight tracks that keeps clearance to other copper and to "
         "the other selected chains. The result minimises length + "
-        "repulsion from nearby copper.",
+        "repulsion from nearby copper. The board's settings file, "
+        f"<board>{SUFFIX} beside its project file, which the panel writes, "
+        "gives the defaults of the options it sets; kibends smooth never "
+        "writes it.",
     )
     smooth_parser.add_argument(
         "--repulsion",
         type=_non_negative,
-        default=DEFAULT_REPULSION,
         metavar="WEIGHT",
         help="Weight of keeping away from other copper, relative to length; "
-        f"0 disables it (default: {DEFAULT_REPULSION:g})",
+        f"0 disables it (default: {_FROM_FILE}{DEFAULT_REPULSION:g})",
     )
     smooth_parser.add_argument(
         "--range",
         type=_positive,
-        default=DEFAULT_RANGE,
         metavar="MM",
         help="Distance beyond the required clearance at which repulsion fades "
-        f"to zero (default: {DEFAULT_RANGE:g})",
+        f"to zero (default: {_FROM_FILE}{DEFAULT_RANGE:g})",
     )
     smooth_parser.add_argument(
         "--attraction",
         type=_non_negative,
-        default=DEFAULT_ATTRACTION,
         metavar="WEIGHT",
         help="Weight of the pull between ground vias and other vias, and between "
         "vias and plated through-hole pads, so that signal vias keep their "
         "return vias near. While it is above 0, vias of one net that is a ground "
         "net or has a copper zone also repel each other and that net's pads, "
         "with --repulsion and --range. "
-        f"0 turns off both (default: {DEFAULT_ATTRACTION:g})",
+        f"0 turns off both (default: {_FROM_FILE}{DEFAULT_ATTRACTION:g})",
     )
     smooth_parser.add_argument(
         "--attraction-range",
         type=_positive,
-        default=DEFAULT_ATTRACTION_RANGE,
         metavar="MM",
         help="Distance at which that pull fades to zero: centre to centre "
         "between vias, from a pad's hole wall to a via's centre "
-        f"(default: {DEFAULT_ATTRACTION_RANGE:g})",
+        f"(default: {_FROM_FILE}{DEFAULT_ATTRACTION_RANGE:g})",
     )
     smooth_parser.add_argument(
         CLEARANCE_FLAGS["edge"],
@@ -398,14 +438,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         nargs="+",
         type=_positive,
         action=_Schedule,
-        default=DEFAULT_SCHEDULE,
         metavar="MM",
         help="Distances between a chain's vertices that the run optimizes at, "
         "coarsest first, each handing over to the next as the tracks "
         "settle, --time-limit runs out or --max-iterations is reached; the "
         "last, at most "
         f"{MAX_SPACING:g}, is the final spacing, and one value runs at it alone "
-        f"(default: {' '.join(f'{s:g}' for s in DEFAULT_SCHEDULE)})",
+        f"(default: {_FROM_FILE}{listed(DEFAULT_SCHEDULE, ' ')})",
     )
     smooth_parser.add_argument(
         "--settled-change",
@@ -439,13 +478,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     smooth_parser.add_argument(
         "--max-iterations",
         type=_positive_int,
-        default=DEFAULT_SETTINGS.max_iterations,
         metavar="N",
         help="Outer iterations each spacing level may take, each one burst "
         "unless the tracks have settled; a coarse level that reaches it hands "
         "over to the next, and at the final spacing the optimizer stops with "
         "the best result found "
-        f"(default: {DEFAULT_SETTINGS.max_iterations})",
+        f"(default: {_FROM_FILE}{DEFAULT_SETTINGS.max_iterations})",
     )
     smooth_parser.add_argument(
         "--burst-iterations",
@@ -482,16 +520,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "and the time starts again, and at the final spacing optimizing stops "
         "and goes on with the best result found so far; so "
         "it takes the time at most once per spacing, besides its overrun "
-        "(default: no limit)",
+        f"(default: {_FROM_FILE}no limit)",
     )
     smooth_parser.add_argument(
         "--equal-weight",
-        action="store_true",
-        help="Give every selected track the same weight. By default each "
+        action=argparse.BooleanOptionalAction,
+        help="Give every selected track the same weight. Otherwise each "
         "track's energy is weighed by its width, so that where a wide track "
         "and a thin one compete for room, the thin one gives way; use this "
         "where widths do not follow current, such as wide ground returns or "
-        "impedance-set widths",
+        "impedance-set widths (default: the board's settings file, where "
+        "weight_by_width = false gives equal weight, else off)",
     )
     smooth_parser.add_argument(
         "--all",
@@ -515,28 +554,34 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     smooth_parser.add_argument(
         "--allow-via-in-pad",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Let a moving via settle inside a pad of its own net. KiCad's DRC "
         "does not check via-in-pad; without this option a moving via never "
-        "overlaps a pad",
+        f"overlaps a pad (default: {_FROM_FILE}off)",
     )
     smooth_parser.add_argument(
         "--add-free-vias",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         help="Also move the free vias within --attraction-range of a selected "
         "via or a selected track's copper: those no track touches and no "
         "copper but a zone of their net reaches, which are not locked, in a "
-        "group or on a diff pair. Ignored with --attraction 0 and with --all",
+        "group or on a diff pair. Ignored with --attraction 0 and with --all "
+        f"(default: {_FROM_FILE}off)",
     )
     smooth_parser.add_argument(
         "--ground-nets",
         nargs="+",
-        default=(),
         metavar="NET",
         help="The ground nets, whose vias and plated through-hole pads are "
-        "returns for the other nets' vias; by default the nets with copper "
-        "zones on at least two inner layers, else GND if it has copper. "
-        "Ignored with --attraction 0",
+        "returns for the other nets' vias; by default the board's settings "
+        "file's, else the nets with copper zones on at least two inner layers, "
+        "else GND if it has copper. Ignored with --attraction 0",
+    )
+    smooth_parser.add_argument(
+        "--ignore-settings",
+        action="store_true",
+        help="Do not read the board's settings file: the options it would set "
+        "take their built-in defaults",
     )
     _add_verbose(smooth_parser)
     unhop_parser = subparsers.add_parser(
@@ -585,42 +630,314 @@ def parse_panel_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def smooth_options(args: argparse.Namespace) -> SmoothOptions:
-    return present.smooth_options(
-        SmoothValues(
-            repulsion=args.repulsion,
-            falloff_range=args.range,
-            attraction=args.attraction,
-            attraction_range=args.attraction_range,
-            edge_clearance=args.edge_clearance,
-            hole_clearance=args.hole_clearance,
-            hole_to_hole=args.hole_to_hole,
-            override_names=CLEARANCE_FLAGS,
-            chord_tolerance=args.chord_tolerance,
-            spacing=args.spacing,
-            settled_change=args.settled_change,
-            stall_tolerance=args.stall_tolerance,
-            stall_window=args.stall_window,
-            max_iterations=args.max_iterations,
-            burst_iterations=args.burst_iterations,
-            lbfgs_ftol=args.lbfgs_ftol,
-            lbfgs_gtol=args.lbfgs_gtol,
-            time_limit=args.time_limit,
-            weight_by_width=not args.equal_weight,
-            scope=ScopeOption.BOARD if args.all else ScopeOption.SELECTION,
-            dry_run=args.dry_run,
-            plot=args.plot,
-            allow_via_in_pad=args.allow_via_in_pad,
-            add_free_vias=args.add_free_vias,
-            ground_nets=tuple(args.ground_nets),
-        )
+_DEFAULTS = SmoothValues()
+_NO_FILE = FileSettings()
+
+
+@dataclass(frozen=True)
+class _Merged:
+    """A run's values, from its flags over the board's settings file over the
+    built-in defaults."""
+
+    values: SmoothValues
+    sources: tuple[str, ...]
+    """Each value the file may set, with where it came from, in the file's
+    key order, as the log names them."""
+
+
+def smooth_options(
+    args: argparse.Namespace, file: FileSettings = _NO_FILE
+) -> SmoothOptions:
+    return present.smooth_options(_merged(args, file).values)
+
+
+def _merged(args: argparse.Namespace, file: FileSettings) -> _Merged:
+    """The values of the run `args` ask for, each flag not given taking
+    `file`'s value, else the built-in default."""
+    sources: list[str] = []
+
+    def pick[T](
+        label: str,
+        given: T | None,
+        filed: T | None,
+        default: T,
+        shown: Callable[[T], str],
+    ) -> T:
+        if given is not None:
+            value, source = given, "as given"
+        elif filed is not None:
+            value, source = filed, "from the file"
+        else:
+            value, source = default, "by default"
+        sources.append(f"{label} {shown(value)} {source}")
+        return value
+
+    given_nets: list[str] | None = args.ground_nets
+    equal_weight: bool | None = args.equal_weight
+    values = SmoothValues(
+        ground_nets=pick(
+            "ground nets",
+            None if given_nets is None else tuple(given_nets),
+            file.ground_nets,
+            _DEFAULTS.ground_nets,
+            _nets,
+        ),
+        time_limit=pick(
+            "time limit", args.time_limit, file.time_limit, None, _time_limit
+        ),
+        max_iterations=pick(
+            "max iterations",
+            args.max_iterations,
+            file.max_iterations,
+            _DEFAULTS.max_iterations,
+            str,
+        ),
+        weight_by_width=pick(
+            "weight by width",
+            None if equal_weight is None else not equal_weight,
+            file.weight_by_width,
+            _DEFAULTS.weight_by_width,
+            _switch,
+        ),
+        add_free_vias=pick(
+            "add free vias",
+            args.add_free_vias,
+            file.add_free_vias,
+            _DEFAULTS.add_free_vias,
+            _switch,
+        ),
+        allow_via_in_pad=pick(
+            "allow via in pad",
+            args.allow_via_in_pad,
+            file.allow_via_in_pad,
+            _DEFAULTS.allow_via_in_pad,
+            _switch,
+        ),
+        repulsion=pick(
+            "repulsion", args.repulsion, file.repulsion, _DEFAULTS.repulsion, _number
+        ),
+        falloff_range=pick(
+            "range", args.range, file.falloff_range, _DEFAULTS.falloff_range, _number
+        ),
+        attraction=pick(
+            "attraction",
+            args.attraction,
+            file.attraction,
+            _DEFAULTS.attraction,
+            _number,
+        ),
+        attraction_range=pick(
+            "attraction range",
+            args.attraction_range,
+            file.attraction_range,
+            _DEFAULTS.attraction_range,
+            _number,
+        ),
+        spacing=pick(
+            "spacing", args.spacing, file.spacing, _DEFAULTS.spacing, _spacings
+        ),
+        edge_clearance=args.edge_clearance,
+        hole_clearance=args.hole_clearance,
+        hole_to_hole=args.hole_to_hole,
+        override_names=CLEARANCE_FLAGS,
+        chord_tolerance=args.chord_tolerance,
+        settled_change=args.settled_change,
+        stall_tolerance=args.stall_tolerance,
+        stall_window=args.stall_window,
+        burst_iterations=args.burst_iterations,
+        lbfgs_ftol=args.lbfgs_ftol,
+        lbfgs_gtol=args.lbfgs_gtol,
+        scope=ScopeOption.BOARD if args.all else ScopeOption.SELECTION,
+        dry_run=args.dry_run,
+        plot=args.plot,
     )
+    return _Merged(values, tuple(sources))
+
+
+def _nets(nets: tuple[str, ...]) -> str:
+    return " ".join(nets) if nets else "detected"
+
+
+def _time_limit(seconds: float | None) -> str:
+    return "none" if seconds is None else f"{seconds:g} s"
+
+
+def _switch(on: bool) -> str:
+    return "on" if on else "off"
+
+
+def _number(value: float) -> str:
+    return f"{value:g}"
+
+
+def _spacings(spacings: tuple[float, ...]) -> str:
+    return listed(spacings, " ")
+
+
+@dataclass(frozen=True)
+class _BoardSettings:
+    """The board's settings file as read before the run."""
+
+    path: Path | None
+    """None for a board with no project."""
+    values: FileSettings | None
+    """None when there is no file."""
+
+
+def _board_settings() -> _BoardSettings:
+    """The settings file of the board open in KiCad, through a connection
+    of its own, its values checked as the flags' are; `SettingsError` for a
+    file the run cannot use."""
+    board = open_board(
+        kipy.KiCad(client_name=client_name(), timeout_ms=KICAD_TIMEOUT_MS)
+    )
+    path = settings_path(board.name, board.get_project().path)
+    if path is None:
+        logger.debug("The board has no project: no settings file to read")
+        return _BoardSettings(None, None)
+    match read_settings(path):
+        case None:
+            logger.debug(f"No settings file {path.name}")
+            return _BoardSettings(path, None)
+        case Unreadable(line=line, reason=reason):
+            raise SettingsError(path, reason, line=line)
+        case Loaded(values=values, ignored=ignored):
+            for warning in ignored.values():
+                logger.warning(warning)
+            _check_file(path, values)
+            return _BoardSettings(path, values)
+
+
+def _check_file(path: Path, file: FileSettings) -> None:
+    """Raise `SettingsError` for the first value of `file`, the file at
+    `path`'s, that the flags' checks would refuse, in the file's key
+    order."""
+
+    def check(
+        key: str, value: float | None, problem: Callable[[float], str | None]
+    ) -> None:
+        found = None if value is None else problem(value)
+        if found is not None:
+            raise SettingsError(path, found, key=key)
+
+    check("time_limit", file.time_limit, positive_problem)
+    if file.max_iterations is not None and file.max_iterations <= 0:
+        raise SettingsError(path, "must be positive", key="max_iterations")
+    check("repulsion", file.repulsion, non_negative_problem)
+    check("range", file.falloff_range, positive_problem)
+    check("attraction", file.attraction, non_negative_problem)
+    check("attraction_range", file.attraction_range, positive_problem)
+    if file.spacing is not None:
+        if not file.spacing:
+            raise SettingsError(path, "needs a value", key="spacing")
+        for spacing in file.spacing:
+            check("spacing", spacing, positive_problem)
+        found = schedule_problem(file.spacing, ", ")
+        if found is not None:
+            raise SettingsError(path, found, key="spacing")
+
+
+def _log_settings(
+    board: _BoardSettings | None, args: argparse.Namespace, run: _Merged
+) -> None:
+    """Where each value came from, at info when the run read a file, which
+    the line names, else at debug; and each via switch the file turns on
+    that no flag gave."""
+    sources = ", ".join(run.sources)
+    if board is None or board.path is None or board.values is None:
+        if board is None:
+            logger.debug("Ignoring the board's settings file")
+        logger.debug(f"Settings: {sources}")
+        return
+    name = board.path.name
+    logger.info(f"Read the settings file {name}: {sources}")
+    for label, filed, given, flag in (
+        (
+            "add free vias",
+            board.values.add_free_vias,
+            args.add_free_vias,
+            "--no-add-free-vias",
+        ),
+        (
+            "allow via in pad",
+            board.values.allow_via_in_pad,
+            args.allow_via_in_pad,
+            "--no-allow-via-in-pad",
+        ),
+    ):
+        if filed and given is None:
+            logger.info(f"{name} turns on {label}; {flag} turns it off")
+
+
+def _check_still_matches(path: Path | None, used: SmoothValues) -> None:
+    """Warn when the settings file at `path` sets a value other than the
+    one the run used, an absent time limit counting as none."""
+    if path is None:
+        return
+    loaded = read_settings(path)
+    if loaded is None:
+        return
+    if isinstance(loaded, Unreadable):
+        where = "" if loaded.line is None else f", line {loaded.line}"
+        logger.warning(
+            f"Cannot read {path.name}{where} to compare it with this run: "
+            f"{loaded.reason}"
+        )
+        return
+    file = loaded.values
+    found: list[str] = []
+
+    def differs[T](
+        label: str, filed: T | None, value: T, shown: Callable[[T], str]
+    ) -> None:
+        if filed is not None and filed != value:
+            found.append(f"{label} {shown(value)} where the file has {shown(filed)}")
+
+    differs("ground nets", file.ground_nets, used.ground_nets, _nets)
+    if "time_limit" not in loaded.ignored and file.time_limit != used.time_limit:
+        found.append(
+            f"time limit {_time_limit(used.time_limit)} where the file has "
+            f"{_time_limit(file.time_limit)}"
+        )
+    differs("max iterations", file.max_iterations, used.max_iterations, str)
+    differs("weight by width", file.weight_by_width, used.weight_by_width, _switch)
+    differs("add free vias", file.add_free_vias, used.add_free_vias, _switch)
+    differs("allow via in pad", file.allow_via_in_pad, used.allow_via_in_pad, _switch)
+    differs("repulsion", file.repulsion, used.repulsion, _number)
+    differs("range", file.falloff_range, used.falloff_range, _number)
+    differs("attraction", file.attraction, used.attraction, _number)
+    differs("attraction range", file.attraction_range, used.attraction_range, _number)
+    differs("spacing", file.spacing, used.spacing, _spacings)
+    if found:
+        logger.warning(
+            f"{path.name} no longer matches the board: this run used {', '.join(found)}"
+        )
+
+
+def _named(path: Path | None) -> str:
+    return "none" if path is None else path.name
 
 
 def execute_smooth(args: argparse.Namespace) -> None:
-    options = smooth_options(args)
+    """Run `smooth` with the values `_merged` gives over the board's
+    settings file, read through a connection of its own unless
+    `--ignore-settings`; after a commit, warn if the file no longer matches
+    what the run used."""
     with _logged_run("smooth"):
-        smooth(options)
+        board = None if args.ignore_settings else _board_settings()
+        file = _NO_FILE if board is None or board.values is None else board.values
+        run = _merged(args, file)
+        _log_settings(board, args, run)
+        report = smooth(present.smooth_options(run.values))
+        if board is not None and board.path != report.settings_path:
+            logger.warning(
+                "The board's settings file was not the one applied: KiCad "
+                "switched boards between the two reads (applied "
+                f"{_named(board.path)}, the board's is "
+                f"{_named(report.settings_path)})"
+            )
+        if report.committed:
+            _check_still_matches(report.settings_path, run.values)
 
 
 def execute_unhop() -> None:
