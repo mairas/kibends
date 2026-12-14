@@ -59,10 +59,14 @@
 //! A problem settles after MAX_ABNORMAL_BURSTS abnormal bursts in a row; at a
 //! level a descending coarser one handed over to, when its first burst ends
 //! abnormally and moves nothing; at a coarse level with no via, once every
-//! chain is held; or, once it has run `state::LEVEL_WINDOW` bursts at its
-//! level, when its burst
-//! moves nothing by `settled_change` and moves nothing back, when its lowest
-//! energy levels off against the run's decrease (`state::levelled_off`), or
+//! chain is held; or, after any burst that ends normally and is not cut,
+//! from a level's first on, when that burst
+//! moves nothing by `settled_change` and moves nothing back, or, once the
+//! level has run `state::LEVEL_WINDOW` bursts or after a burst L-BFGS ended
+//! by its own convergence (gradient or decrease) with nothing moved back,
+//! when its lowest energy levels off against the run's decrease
+//! (`state::levelled_off`, over the level's last `state::LEVEL_WINDOW`
+//! bursts or all of them while it has run fewer), or
 //! when its lowest energy and its tracks' length stall over `stall_window`
 //! bursts, the energy by a tolerance for each unit of the moving members'
 //! and vias' summed weight (`problem::Problem::stall_weight`), and the
@@ -292,6 +296,9 @@ pub struct Ran {
     pub evaluations: u64,
     pub message: String,
     pub cut: bool,
+    /// Whether L-BFGS ended it by its own convergence test, on the gradient
+    /// or the decrease (`crate::burst::Burst::converged`).
+    pub converged: bool,
     pub evaluating: f64,
 }
 

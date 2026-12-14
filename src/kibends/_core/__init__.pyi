@@ -333,6 +333,12 @@ class BurstResult:
         before its cap.
         """
     @property
+    def converged(self) -> builtins.bool:
+        r"""
+        Whether L-BFGS ended it by its own convergence test, on the gradient
+        or the decrease.
+        """
+    @property
     def points(self) -> numpy.typing.NDArray[numpy.float64]:
         r"""
         The last accepted point, x.

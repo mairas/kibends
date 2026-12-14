@@ -925,6 +925,7 @@ impl Bursts<Failure> for PythonBursts<'_, '_> {
             evaluations: result.getattr("evaluations")?.extract()?,
             message: result.getattr("message")?.extract()?,
             cut: result.getattr("cut")?.extract()?,
+            converged: result.getattr("converged")?.extract()?,
             evaluating: result.getattr("evaluating")?.extract()?,
         };
         let found = revert.borrow().check.found.clone();

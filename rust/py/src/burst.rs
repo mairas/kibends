@@ -40,6 +40,10 @@ pub struct BurstResult {
     /// before its cap.
     #[pyo3(get)]
     cut: bool,
+    /// Whether L-BFGS ended it by its own convergence test, on the gradient
+    /// or the decrease.
+    #[pyo3(get)]
+    converged: bool,
 }
 
 #[pyo3_stub_gen::derive::gen_stub_pymethods]
@@ -114,6 +118,7 @@ fn run_burst(
         message: b.ending.message(),
         abnormal: b.abnormal(),
         cut: b.cut(),
+        converged: b.converged(),
         points: b.point,
         energy: b.energy,
         iterations: b.iterations,

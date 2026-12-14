@@ -100,6 +100,18 @@ def test_l_path_in_free_space_becomes_straight() -> None:
 WRAP_SETTINGS = replace(SETTINGS, spacing=0.2, settled_change=0.0025, burst_maxiter=100)
 BEND_RESOLUTION = 0.05
 """Relative error within which WRAP_SETTINGS resolve the corner's radius."""
+COLLAPSED = 1e-3
+"""mm below which an edge of a result joins two free vertices that met, a
+direction of round-off that reads as a sharp bend."""
+
+
+def without_collapsed(polyline: FloatArray) -> FloatArray:
+    """`polyline` without the second vertex of each edge shorter than
+    COLLAPSED."""
+    edges = np.linalg.norm(np.diff(polyline, axis=0), axis=1)
+    return polyline[np.concatenate(([True], edges >= COLLAPSED))]
+
+
 RERUN_DRIFT = DEFAULT_CHORD_TOLERANCE
 """mm a rerun on converged output may move it: no more than simplification
 may move the committed tracks anyway."""
@@ -133,7 +145,8 @@ class TestWrap:
         assert wrapped.after.length < wrapped.before.length
 
     def test_bends_at_the_corner_s_radius(self, wrapped: OptimizeResult) -> None:
-        assert wrapped.after.tightest_bend_radius == pytest.approx(
+        bends = measure(without_collapsed(wrapped.polyline), WRAP_SETTINGS.spacing)
+        assert bends.tightest_bend_radius == pytest.approx(
             scenarios.ENVELOPE, rel=BEND_RESOLUTION
         )
 
@@ -322,11 +335,21 @@ CLIP_HEIGHT = 1.2
 """Where the discs sit along the legs, mm."""
 
 
+DETOUR_BURST = 3
+"""L-BFGS iterations of a burst short enough that the detour's final level
+takes several bursts: at COARSE's 30 its first burst there settles it."""
+
+
+def capped_detour(cap: int) -> OptimizerSettings:
+    """COARSE with bursts of DETOUR_BURST iterations, capped at `cap`."""
+    return replace(COARSE, max_iterations=cap, burst_maxiter=DETOUR_BURST)
+
+
 # A run stopped at its cap can trade the input's violation for one at another
 # obstacle (https://github.com/mairas/kibends/issues/14). The legs are pinned
 # where they cut into the discs, a start the refusal lets through since those
-# vertices cannot move. Its final level settles in 5 iterations at these
-# settings, so every cap here stops it unsettled.
+# vertices cannot move. Its bursts are short enough that every cap here stops
+# it unsettled.
 @pytest.mark.usefixtures("unrefused")
 @pytest.mark.parametrize("cap", [1, 2, 3, 4])
 def test_a_clipped_detour_stopped_at_the_cap_adds_no_violation(cap: int) -> None:
@@ -348,9 +371,7 @@ def test_a_clipped_detour_stopped_at_the_cap_adds_no_violation(cap: int) -> None
     polyline, fixed = np.array(points), np.array(pinned)
     assert clearances(polyline, field).min() < -INSIDE_TOLERANCE
 
-    result = optimize(
-        polyline, fixed, field, detour.params, replace(COARSE, max_iterations=cap)
-    )
+    result = optimize(polyline, fixed, field, detour.params, capped_detour(cap))
 
     assert result.termination is Termination.ITERATION_CAP
     assert violations(result.polyline, result.fixed, field) <= violations(
@@ -358,7 +379,7 @@ def test_a_clipped_detour_stopped_at_the_cap_adds_no_violation(cap: int) -> None
     )
 
 
-# Its final level settles in 5 iterations at these settings, so every cap
+# Its final level settles in 10 iterations at these settings, so every cap
 # here stops it unsettled.
 @pytest.mark.parametrize("cap", [1, 2, 3, 4])
 def test_a_detour_stopped_at_the_cap_ends_with_nothing_inside_clearance(
@@ -372,7 +393,7 @@ def test_a_detour_stopped_at_the_cap_ends_with_nothing_inside_clearance(
         detour.fixed,
         detour.field,
         detour.params,
-        replace(COARSE, max_iterations=cap),
+        capped_detour(cap),
     )
 
     assert result.termination is Termination.ITERATION_CAP
@@ -558,9 +579,9 @@ def test_iteration_cap_is_reported_with_a_valid_polyline() -> None:
     scenario = scenarios.wrap()
 
     # The first two bursts, at 1.6 mm, cut the corner into the box and have
-    # it moved back, longer than drawn; the third wraps the box. Each finer
-    # level runs three too, too few to settle the final one.
-    cap = 3
+    # it moved back, longer than drawn. Each finer level runs two too, too
+    # few to settle the final one.
+    cap = 2
     result = run(scenario, replace(SETTINGS, max_iterations=cap))
 
     assert result.termination is Termination.ITERATION_CAP
@@ -871,9 +892,14 @@ def test_progress_follows_the_levels_the_time_limit_hands_over(
 def test_a_level_entered_as_the_time_limit_runs_out_still_runs_a_burst(
     monkeypatch: pytest.MonkeyPatch, log: list[str]
 ) -> None:
-    # The limit runs out in each coarse level's first burst, before it has
-    # run its least bursts; the final level's burst runs past it.
-    settings = replace(COARSE, coarse_spacings=COARSE_LEVELS, time_limit=ONE_BURST)
+    # The limit runs out in each coarse level's first burst, too short to
+    # settle it; the final level's burst runs past it.
+    settings = replace(
+        COARSE,
+        coarse_spacings=COARSE_LEVELS,
+        time_limit=ONE_BURST,
+        burst_maxiter=UNFINISHED_BURST,
+    )
 
     result = optimize_chains(
         on_two_layers(*BOWED)[:1],
@@ -1410,7 +1436,7 @@ def test_a_skip_in_the_iteration_that_reaches_the_cap_hands_over_once(
 
 
 CAP_PER_LEVEL = 2
-"""A cap below LEVEL_WINDOW, so that it ends each of `UNFINISHED`'s levels."""
+"""A cap that ends each of `UNFINISHED`'s levels before it settles."""
 CAPPED_LEVELS = [
     level for level in (*COARSE_LEVELS, None) for _ in range(CAP_PER_LEVEL)
 ]
@@ -1689,9 +1715,9 @@ def test_a_settled_change_beyond_the_first_burst_still_keeps_it() -> None:
     )
 
     assert result.termination is Termination.CONVERGED
-    # Each level settles once it has run its least bursts.
+    # Each level settles on its first burst.
     levels = len(lax.coarse_spacings) + 1
-    assert result.iterations == levels * optimize_module.LEVEL_WINDOW
+    assert result.iterations == levels
     assert (
         clearances(result.polyline, scenario.field).mean()
         > clearances(scenario.polyline, scenario.field).mean()

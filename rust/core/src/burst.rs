@@ -228,6 +228,12 @@ impl Burst {
     pub fn cut(&self) -> bool {
         self.ending == Ending::Stopped
     }
+
+    /// Whether it ended by L-BFGS's own convergence test, on the gradient
+    /// or the decrease, not on its cap, a stop, a clearance or a failure.
+    pub fn converged(&self) -> bool {
+        matches!(self.ending, Ending::Gradient | Ending::Decrease)
+    }
 }
 
 /// A line search's trial: its y, and the energy and gradient there.
