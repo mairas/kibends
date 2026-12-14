@@ -210,15 +210,15 @@
     },
     "width-change": {
       "termination": "converged",
-      "iterations": 7,
-      "evaluations": 383,
+      "iterations": 45,
+      "evaluations": 4274,
       "chains": [
         {
-          "length": 12.785605545916049,
+          "length": 5.000092563456447e-07,
           "clearance": null
         },
         {
-          "length": 7.6104797477821595,
+          "length": 20.39607976829972,
           "clearance": null
         }
       ],
@@ -352,27 +352,27 @@
     },
     "via-beside-chain": {
       "termination": "converged",
-      "iterations": 10,
-      "evaluations": 596,
+      "iterations": 9,
+      "evaluations": 541,
       "chains": [
         {
-          "length": 5.072335868471929,
+          "length": 5.073132530475277,
           "clearance": null
         },
         {
-          "length": 5.058667536858413,
+          "length": 5.060516786244391,
           "clearance": null
         },
         {
-          "length": 4.048300960178365,
+          "length": 4.045765354134128,
           "clearance": 0.5
         }
       ],
       "gap": null,
       "vias": [
         [
-          5.006923664805517,
-          0.811964613830158
+          5.006394247329094,
+          0.820116831617707
         ]
       ]
     },
@@ -490,27 +490,27 @@
     },
     "via-over-bowed-P": {
       "termination": "converged",
-      "iterations": 12,
-      "evaluations": 746,
+      "iterations": 11,
+      "evaluations": 688,
       "chains": [
         {
-          "length": 5.049449716246379,
+          "length": 5.0497545512036615,
           "clearance": null
         },
         {
-          "length": 5.020089629560571,
+          "length": 5.018155714642157,
           "clearance": null
         },
         {
-          "length": 4.026693933540475,
+          "length": 4.028415205033723,
           "clearance": null
         }
       ],
       "gap": null,
       "vias": [
         [
-          5.014782126214983,
-          3.5906772008915167
+          5.015908175740374,
+          3.5836663192899594
         ]
       ]
     },
@@ -608,131 +608,131 @@
     },
     "via-grid-3x4": {
       "termination": "converged",
-      "iterations": 12,
-      "evaluations": 1166,
+      "iterations": 6,
+      "evaluations": 811,
       "chains": [
         {
-          "length": 5.111068027625879,
+          "length": 5.31703869830966,
           "clearance": null
         },
         {
-          "length": 5.90303594523367,
+          "length": 5.699772966367133,
           "clearance": null
         },
         {
-          "length": 6.00653599245267,
+          "length": 6.007455826071357,
           "clearance": null
         },
         {
-          "length": 5.005722733189264,
+          "length": 5.005026434146212,
           "clearance": null
         },
         {
-          "length": 5.110856265653358,
+          "length": 5.31600474541109,
           "clearance": null
         },
         {
-          "length": 5.903248303906979,
+          "length": 5.700821126618837,
           "clearance": null
         },
         {
-          "length": 6.006535992452672,
+          "length": 6.007455826071354,
           "clearance": null
         },
         {
-          "length": 5.005722733189264,
+          "length": 5.005026434146227,
           "clearance": null
         },
         {
-          "length": 5.956316234857552,
+          "length": 5.994378708564011,
           "clearance": null
         },
         {
-          "length": 5.044284346746371,
+          "length": 5.0057845399589365,
           "clearance": null
         },
         {
-          "length": 6.000000000071691,
+          "length": 6.000088389303513,
           "clearance": null
         },
         {
-          "length": 5.000000001700973,
+          "length": 5.000029046028281,
           "clearance": null
         },
         {
-          "length": 5.956094970476424,
+          "length": 5.994574079609165,
           "clearance": null
         },
         {
-          "length": 5.044505363290136,
+          "length": 5.0055878473291715,
           "clearance": null
         },
         {
-          "length": 6.000000000071691,
+          "length": 6.000088389303513,
           "clearance": null
         },
         {
-          "length": 5.000000001700973,
+          "length": 5.000029046028283,
           "clearance": null
         },
         {
-          "length": 6.8137242629674954,
+          "length": 6.695025846156195,
           "clearance": null
         },
         {
-          "length": 4.2001038461775595,
+          "length": 4.3207856415447035,
           "clearance": null
         },
         {
-          "length": 6.006535497510673,
+          "length": 6.005184480129221,
           "clearance": null
         },
         {
-          "length": 5.005723326192706,
+          "length": 5.005992195824885,
           "clearance": null
         },
         {
-          "length": 6.8134908051903675,
+          "length": 6.69439583833153,
           "clearance": null
         },
         {
-          "length": 4.200336627578496,
+          "length": 4.321397638865424,
           "clearance": null
         },
         {
-          "length": 6.006535497510673,
+          "length": 6.005184480129221,
           "clearance": null
         },
         {
-          "length": 5.005723326192706,
+          "length": 5.00599219582489,
           "clearance": null
         }
       ],
-      "gap": 0.7999999068602546,
+      "gap": 0.7999601674414156,
       "vias": [
         [
-          5.104124539903068,
-          -0.24816941049042732
+          5.308504640688112,
+          -0.28553923876289494
         ],
         [
-          29.10391228549005,
-          -0.24817428156465432
+          29.30747046763354,
+          -0.2855357276263574
         ],
         [
-          5.956031969555872,
-          1.1983375126992748
+          5.99427831460824,
+          1.1946056620102474
         ],
         [
-          29.955810926466402,
-          1.1983325745535733
+          29.994473521462776,
+          1.1943365149815663
         ],
         [
-          6.807404622344113,
-          2.6398538491510783
+          6.688449177566024,
+          2.671022718721298
         ],
         [
-          30.80717138382422,
-          2.639850927029053
+          30.687819653514453,
+          2.671026647256994
         ]
       ]
     },
