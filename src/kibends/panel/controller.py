@@ -58,10 +58,12 @@ gives every field its value, a key it lacks or gives the wrong type the
 field's default, dropping edits no smooth committed, and a value the
 checks reject shows its message at once; with no file, no project or a
 file that does not read, the fields stay as they are, but for a typed
-ground-net list. A board saved for the first time, which gains a project,
-is no switch: everything stays. A smooth keeps the values it starts with
-and, once it has committed, writes them to the settings file of the board
-it read, inside its worker so that the write's warning joins the run's
+ground-net list. A board saved for the first time, which gains a project
+with no settings file of its name yet, is no switch: everything stays, as
+when another board with no file opens after an unsaved one, which a probe
+cannot tell from it. A smooth keeps the values it starts with and, once
+it has committed, writes them to the settings file of the board it read,
+inside its worker so that the write's warning joins the run's
 (`_saved`). The settings line (`settings_line`) says what the latest read
 or write found, or that the fields differ from what it read or wrote
 (`present.same_values`), from a write only when it was the shown board's.
@@ -1103,9 +1105,14 @@ class Controller:
         if probe.totals is not None:
             known = self._board
             new = known is None or probe.board != known
-            # Saving a board for the first time gives it a project.
+            # Saving a board for the first time gives it a project, and a
+            # settings file there belongs to another board KiCad opened.
+            path = settings_path(probe.board.name, probe.board.project)
             first_save = (
-                known is not None and not known.project and bool(probe.board.project)
+                known is not None
+                and not known.project
+                and path is not None
+                and not path.exists()
             )
             if new and known is not None and not first_save:
                 self._switched()

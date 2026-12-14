@@ -172,7 +172,10 @@ another board, never otherwise.
   other board of a sandwich or a copy made with Save As, and the first
   smooth there that commits writes them to that board's file.
 - Saving a board for the first time is no switch: every field stays, a
-  typed ground-net list included.
+  typed ground-net list included, unless a settings file of the board's
+  name is already there, which the panel then reads as for a switch.
+  The panel cannot tell this from opening, after a board never saved,
+  another board that has no settings file, so every field stays then too.
 
 The panel does not watch the file: a hand edit made while the panel is
 open is overwritten by the next smooth that commits. Close and reopen the
