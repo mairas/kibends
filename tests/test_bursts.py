@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import replace
 
 import numpy as np
@@ -12,6 +13,9 @@ from kibends._core.testing import quadratic
 from kibends.bursts import (
     DEFAULT_SETTINGS,
     FALLBACK_WARNING,
+    Burst,
+    Check,
+    Objective,
     OptimizerSettings,
     ScaledObjective,
     Stop,
@@ -50,8 +54,61 @@ def test_a_burst_reports_how_l_bfgs_ended_it() -> None:
     capped = run_burst(steep_valley, start, nothing_crosses, one_iteration)
 
     assert converged.message.startswith("CONVERGENCE")
+    assert converged.converged
     assert capped.iterations == 1
     assert capped.message.startswith("STOP")
+    assert not capped.converged
+
+
+CONVERGING = replace(DEFAULT_SETTINGS, burst_maxiter=200)
+"""Bursts long enough for L-BFGS to converge at `scenarios.channel_pair`'s
+middle level, whose first burst then levels off."""
+
+
+def bursts_per_level(
+    monkeypatch: pytest.MonkeyPatch, converged: bool
+) -> dict[int, int]:
+    """The bursts a run of `scenarios.channel_pair` under `CONVERGING` runs
+    at each level, its bursts reporting L-BFGS's convergence as it was if
+    `converged`, else never. Each burst runs at the level the run stood at
+    before it."""
+    real = optimize_module.run_burst
+
+    def reporting(
+        objective: Objective,
+        start: FloatArray,
+        revert: Check,
+        settings: OptimizerSettings,
+        stop: Stop | None = None,
+    ) -> Burst:
+        burst = real(objective, start, revert, settings, stop)
+        return burst if converged else replace(burst, converged=False)
+
+    monkeypatch.setattr(optimize_module, "run_burst", reporting)
+    levels: list[int] = []
+    scenario = scenarios.channel_pair()
+
+    optimize_module.optimize_chains(
+        scenario.chains,
+        scenario.params,
+        CONVERGING,
+        pair_gaps={},
+        on_progress=lambda progress: levels.append(progress.level),
+    )
+
+    return dict(Counter(levels[:-1]))
+
+
+def test_a_converged_burst_settles_a_level_through_the_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A level settles on a burst before LEVEL_WINDOW only if `_core.advance`
+    # reads the burst's `converged`.
+    reported = bursts_per_level(monkeypatch, converged=True)
+    unreported = bursts_per_level(monkeypatch, converged=False)
+
+    assert reported[1] == 1
+    assert unreported[1] > 1
 
 
 def test_a_gradient_below_gtol_ends_the_burst_before_its_first_iteration() -> None:
