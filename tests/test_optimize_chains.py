@@ -991,7 +991,7 @@ def test_a_rerun_through_the_levels_commits_no_more_energy_than_its_input() -> N
     assert energy(second) < energy(unchanged)
 
 
-BURST_BUDGET = 4
+BURST_BUDGET = 3
 """Bursts within which `bowed_among_many`'s long track goes taut at the
 default levels, as a run stopped early still should."""
 TAUT = 1e-3

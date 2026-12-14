@@ -213,6 +213,9 @@ class Burst:
     """Whether `stop` ended it before its iteration cap."""
     evaluating: float = 0.0
     """Seconds the evaluations took."""
+    converged: bool = False
+    """Whether L-BFGS ended it by its own convergence test, on the gradient
+    or the decrease, not on its iteration cap, a stop or a failure."""
 
 
 def run_burst(
@@ -270,4 +273,5 @@ def run_burst(
         result.message,
         result.cut,
         result.evaluating,
+        result.converged,
     )

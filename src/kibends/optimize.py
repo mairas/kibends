@@ -88,11 +88,13 @@ MAX_ABNORMAL_BURSTS = _core.MAX_ABNORMAL_BURSTS
 """After this many abnormal L-BFGS ends in a row a problem counts as
 settled and keeps what its bursts reached."""
 LEVEL_WINDOW = _core.LEVEL_WINDOW
-"""Bursts each level runs before the rules that end it when it stops
-improving, and that `LEVEL_GAIN` looks back over."""
+"""The bursts `LEVEL_GAIN` looks back over: a level's last ones, or all of
+them while it has run fewer. Before a level has run this many, only a burst
+L-BFGS ended by its own convergence, with nothing moved back, settles it by
+levelling off or stalling."""
 LEVEL_GAIN = _core.LEVEL_GAIN
-"""The share of the run's energy decrease below which a level's last
-`LEVEL_WINDOW` bursts count as levelled off."""
+"""The share of the run's energy decrease below which the bursts
+`LEVEL_WINDOW` names count as levelled off."""
 
 
 MIN_TRACK_LENGTH = math.sqrt(2) / NM_PER_MM
@@ -246,14 +248,19 @@ def optimize_chains(
     The problem settles after MAX_ABNORMAL_BURSTS abnormal bursts in a row;
     at a level a descending coarser one handed over to, when its first burst
     ends abnormally and moves nothing; at a coarse level with no via, once
-    every chain is held; or, once it has run LEVEL_WINDOW bursts at its
-    level, when its burst moved no shape or via by `settled_change` and
-    moved nothing back, when its last LEVEL_WINDOW bursts lowered the lowest
-    energy by less than LEVEL_GAIN of the run's decrease from where it
-    started (`kibends_core::optimize::state::levelled_off`), or when the
-    lowest energy its bursts reached, whether or not the guard took them as
-    its best state, and its tracks' length stalled over `stall_window`
-    bursts (`stalled`); at a coarse level it hands over instead; the run
+    every chain is held; or, after any burst that ends normally and is not
+    cut, from a level's first on, when that burst moved no shape or via by
+    `settled_change` and moved nothing back, or, once the level has run
+    LEVEL_WINDOW bursts or after a burst L-BFGS ended by its own convergence
+    (gradient or decrease) with nothing moved back, since one that ran out
+    of iterations or had moves put back is no evidence of how much is left:
+    when the level's last LEVEL_WINDOW bursts, or all of them while it has
+    run fewer, lowered the lowest energy by less than LEVEL_GAIN of the
+    run's decrease from where it started
+    (`kibends_core::optimize::state::levelled_off`), or when the lowest
+    energy its bursts reached, whether or not the guard took them as its
+    best state, and its tracks' length stalled over `stall_window` bursts
+    (`stalled`); at a coarse level it hands over instead; the run
     converges when it has, and gives up (`Termination.GAVE_UP`) if it
     settled on abnormal bursts. The iteration cap counts the outer
     iterations at each level, from when the problem enters it: a coarse

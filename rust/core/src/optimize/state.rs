@@ -967,35 +967,40 @@ fn anchors(mask: &[bool], loose: &[End]) -> Vec<bool> {
     anchors
 }
 
-/// Bursts each level runs before a rule settles it on how little it
-/// changes or gains, and that `levelled_off` looks back over. Giving up, an
-/// abnormal first burst that moves nothing at a level a descending one
-/// handed over to, and a coarse level with every chain held and no via
-/// settle sooner.
+/// The bursts `levelled_off` looks back over: a level's last ones, or all
+/// of them while it has run fewer. Before a level has run this many, only
+/// a burst L-BFGS ended by its own convergence, with nothing moved back,
+/// settles it by levelling off or stalling (`State::step`).
 pub const LEVEL_WINDOW: usize = 5;
-/// The share of the run's energy decrease so far below which a level's
-/// last `LEVEL_WINDOW` bursts count as levelled off.
+/// The share of the run's energy decrease so far below which the bursts
+/// `levelled_off` looks back over count as levelled off.
 pub const LEVEL_GAIN: f64 = 0.01;
 
 /// Whether a level whose bursts' lowest energies since it began are
 /// `lowest`, its first entry where the level began, has levelled off: its
-/// last `LEVEL_WINDOW` bursts lowered the energy by less than `LEVEL_GAIN`
-/// of how far it has fallen from `start_energy`, where the run began. Measured
-/// against the whole run's decrease, it ends a coarse level once its large
-/// early gains are past (https://github.com/mairas/kibends/issues/233), and
-/// a finer level, whose gains are small against that decrease, usually after
-/// its first `LEVEL_WINDOW` bursts: on a 68-chain selection 1 % ran the
-/// coarsest level 22 bursts instead of 39 and the run 23 % faster, for 1.3 %
-/// of the run's decrease left unmade
-/// (https://github.com/mairas/kibends/issues/296).
+/// last `LEVEL_WINDOW` bursts, or all of them while it has run fewer,
+/// lowered the energy by less than `LEVEL_GAIN` of how far it has fallen
+/// from `start_energy`, where the run began. A level that has run no burst
+/// has not. Measured against the whole run's decrease, it ends a coarse
+/// level once its large early gains are past
+/// (https://github.com/mairas/kibends/issues/233), and a finer level, whose
+/// gains are small against that decrease, often after its first burst that
+/// converged: on a
+/// 68-chain selection 1 % ran the coarsest level 22 bursts instead of 39 and
+/// the run 23 % faster, for 1.3 % of the run's decrease left unmade
+/// (https://github.com/mairas/kibends/issues/296). A level that begins where
+/// the run does, as a run's first level does unless the problem was built
+/// again (`State::go_on_from`), has not levelled off until it has run more
+/// than `LEVEL_WINDOW` bursts: until then its gain is the whole decrease.
 pub fn levelled_off(lowest: &[f64], start_energy: f64) -> bool {
     let n = lowest.len();
-    if n <= LEVEL_WINDOW {
+    if n < 2 {
         return false;
     }
     let last = lowest[n - 1];
     let fallen = start_energy - last;
-    fallen > 0.0 && lowest[n - 1 - LEVEL_WINDOW] - last < LEVEL_GAIN * fallen
+    let back = lowest[n.saturating_sub(LEVEL_WINDOW + 1)];
+    fallen > 0.0 && back - last < LEVEL_GAIN * fallen
 }
 
 impl State {
@@ -1656,28 +1661,33 @@ impl State {
             || burst.rejected_edges.iter().any(|&c| c > 0);
         // The first burst at a level a coarser one that descended handed
         // over to starts from that level's best state, subdivided, so an
-        // abnormal burst that moves nothing there settles at once, before
-        // LEVEL_WINDOW bursts: L-BFGS found no descent from it, as where a
-        // stop's hinge has a kink and every burst from a point resting
+        // abnormal burst that moves nothing there settles at once, without
+        // waiting for the streak: L-BFGS found no descent from it, as where
+        // a stop's hinge has a kink and every burst from a point resting
         // there fails its first line search, so waiting would only reach
         // giving up.
         let settings = shared.settings();
         let handed_over = std::mem::take(&mut self.handed_over);
         let unchanged = !cut_short && change < settings.settled_change;
-        let ran_enough = self.lowest.len() > LEVEL_WINDOW;
+        // Before a level has run LEVEL_WINDOW bursts, levelling off or
+        // stalling settles it only on a burst L-BFGS ended by its own
+        // convergence with nothing moved back: one that ran out of
+        // iterations or had moves put back is no evidence of how much is
+        // left.
+        let conclusive = self.lowest.len() > LEVEL_WINDOW || (ran.converged && !cut_short);
         self.settled = self.gave_up()
             || (!ran.cut
                 && ((handed_over && ran.abnormal && unchanged)
-                    || (ran_enough
-                        && !ran.abnormal
+                    || (!ran.abnormal
                         && (unchanged
-                            || levelled_off(&self.lowest, self.start_energy)
-                            || stalled(
-                                &self.lowest,
-                                &self.lengths,
-                                settings,
-                                shared.setup.energy.stall_weight(&self.free),
-                            )))));
+                            || (conclusive
+                                && (levelled_off(&self.lowest, self.start_energy)
+                                    || stalled(
+                                        &self.lowest,
+                                        &self.lengths,
+                                        settings,
+                                        shared.setup.energy.stall_weight(&self.free),
+                                    )))))));
         // A burst a stop or the time limit cut before it accepted an
         // iteration has not descended: it is where it started.
         let descended = !ran.abnormal && !(ran.cut && ran.iterations == 0);
@@ -2068,6 +2078,7 @@ mod tests {
                     evaluations: 1,
                     message: String::new(),
                     cut: self.cut,
+                    converged: !self.cut && !self.abnormal,
                     evaluating: 0.0,
                 },
                 Some(Round {
@@ -2103,8 +2114,9 @@ mod tests {
         .expect("finite")
     }
 
-    // Enough bursts for a level to settle on an unchanged burst.
-    const STILL_ITERATIONS: u64 = LEVEL_WINDOW as u64 + 1;
+    // Bursts for a run that settles on its first unchanged burst: several,
+    // so that one whose bursts move something back runs out of them.
+    const STILL_ITERATIONS: u64 = 3;
 
     /// `problem`'s settings with a stall window too long for
     /// `STILL_ITERATIONS` bursts to stall.
@@ -2242,21 +2254,29 @@ mod tests {
     /// Bursts that leave the problem, after its `k`th, `k` times `shorten`
     /// shorter and `k` times `lower` lower in energy than the first burst
     /// started: the members' free vertices drawn towards y = 0, then the
-    /// via moved along y. Each reports a rejected edge, so that only the
-    /// stall rule settles the problem.
+    /// via moved along y. Each converges and reports `put_back` rejected
+    /// edges per member: with one or more, the moved-nothing rule never
+    /// settles the problem, and the stall and level-off rules wait for
+    /// `LEVEL_WINDOW` bursts. `moves` holds how far each burst moved the
+    /// via, mm.
     struct Aimed {
         shorten: f64,
         lower: f64,
+        put_back: usize,
         first: Option<(f64, f64)>,
         bursts: u32,
+        moves: Vec<f64>,
     }
 
+    /// `Aimed` with one edge put back per member each burst.
     fn aimed(shorten: f64, lower: f64) -> Aimed {
         Aimed {
             shorten,
             lower,
+            put_back: 1,
             first: None,
             bursts: 0,
+            moves: Vec::new(),
         }
     }
 
@@ -2310,6 +2330,7 @@ mod tests {
             let t = bisect(-VIA_REACH, VIA_REACH, |t| {
                 energy(&moved(t)) - (energy0 - k * self.lower)
             });
+            self.moves.push(t.abs());
             Ok((
                 Ran {
                     point: moved(t),
@@ -2318,10 +2339,11 @@ mod tests {
                     evaluations: 1,
                     message: String::new(),
                     cut: false,
+                    converged: true,
                     evaluating: 0.0,
                 },
                 Some(Round {
-                    members: vec![1; layout.starts.len()],
+                    members: vec![self.put_back; layout.starts.len()],
                     vias: vec![0; layout.via_index.len()],
                 }),
             ))
@@ -2355,25 +2377,42 @@ mod tests {
     /// Bursts enough for several stall windows.
     const CAP: u64 = 8;
 
+    /// Per edges put back each burst, the entries of `State::lowest` at
+    /// which a level settles by stalling: on converged bursts with nothing
+    /// put back after its stall window, with moves put back only once it
+    /// has run `LEVEL_WINDOW` bursts.
+    fn stall_cases() -> [(usize, usize); 2] {
+        [(0, settings().stall_window + 1), (1, LEVEL_WINDOW + 1)]
+    }
+
+    /// Whether every burst of `bursts` moved the via by more than
+    /// `settled_change`, so that the moved-nothing rule settled nothing.
+    fn moved_each_burst(bursts: &Aimed) -> bool {
+        bursts.moves.iter().all(|&m| m > settings().settled_change)
+    }
+
     #[test]
     fn a_problem_stalls_on_the_share_its_vias_add() {
         let tolerance = settings().stall_tolerance;
         let window = settings().stall_window as f64;
-        let mut p = problem(Arc::new(FreeSpace), 0.0, Some(under_the_via()));
+        for (put_back, entries) in stall_cases() {
+            let mut p = problem(Arc::new(FreeSpace), 0.0, Some(under_the_via()));
+            let mut bursts = Aimed {
+                put_back,
+                ..aimed(0.0, VIA_SHARE_GAIN * tolerance / window)
+            };
 
-        let outcome = run(
-            &mut p,
-            &mut aimed(0.0, VIA_SHARE_GAIN * tolerance / window),
-            CAP,
-        );
+            let outcome = run(&mut p, &mut bursts, CAP);
 
-        assert_ne!(outcome, Outcome::IterationCap);
-        assert_eq!(p.lowest.len(), LEVEL_WINDOW + 1);
-        let members = p.free.len() as f64;
-        let vias = p.shared.setup.vias.len() as f64;
-        let (gain, shortened) = over_the_window(&p);
-        assert!(members * tolerance < gain && gain <= (members + vias) * tolerance);
-        assert!(shortened <= tolerance);
+            assert_ne!(outcome, Outcome::IterationCap);
+            assert_eq!(p.lowest.len(), entries, "put back {put_back}");
+            assert!(moved_each_burst(&bursts), "{:?}", bursts.moves);
+            let members = p.free.len() as f64;
+            let vias = p.shared.setup.vias.len() as f64;
+            let (gain, shortened) = over_the_window(&p);
+            assert!(members * tolerance < gain && gain <= (members + vias) * tolerance);
+            assert!(shortened <= tolerance);
+        }
     }
 
     /// `problem` straight in free space with its via under the via, its
@@ -2422,16 +2461,28 @@ mod tests {
         let window = settings().stall_window as f64;
         let gain_per_burst = WEIGHED_GAIN * tolerance / window;
 
-        let mut weighed = weighed_problem(MEMBER_WEIGHT);
-        let outcome = run(&mut weighed, &mut aimed(0.0, gain_per_burst), CAP);
-        let mut plain = weighed_problem(1.0);
-        run(&mut plain, &mut aimed(0.0, gain_per_burst), CAP);
+        for (put_back, entries) in stall_cases() {
+            let bursts = || Aimed {
+                put_back,
+                ..aimed(0.0, gain_per_burst)
+            };
+            let mut weighed = weighed_problem(MEMBER_WEIGHT);
+            let mut weighed_bursts = bursts();
+            let outcome = run(&mut weighed, &mut weighed_bursts, CAP);
+            let mut plain = weighed_problem(1.0);
+            run(&mut plain, &mut bursts(), CAP);
 
-        assert_ne!(outcome, Outcome::IterationCap);
-        assert_eq!(weighed.lowest.len(), LEVEL_WINDOW + 1);
-        let (gain, _) = over_the_window(&weighed);
-        assert!(2.0 * tolerance < gain && gain <= (MEMBER_WEIGHT + 1.0) * tolerance);
-        assert!(plain.lowest.len() > LEVEL_WINDOW + 1);
+            assert_ne!(outcome, Outcome::IterationCap);
+            assert_eq!(weighed.lowest.len(), entries, "put back {put_back}");
+            assert!(
+                moved_each_burst(&weighed_bursts),
+                "{:?}",
+                weighed_bursts.moves
+            );
+            let (gain, _) = over_the_window(&weighed);
+            assert!(2.0 * tolerance < gain && gain <= (MEMBER_WEIGHT + 1.0) * tolerance);
+            assert!(plain.lowest.len() > entries, "put back {put_back}");
+        }
     }
 
     #[test]
@@ -2480,11 +2531,14 @@ mod tests {
     }
 
     /// Bursts that leave every free vertex at `factor` times its height
-    /// above y = 0, abnormal if `abnormal`, recording each burst's vertex
-    /// count per member and its variables.
+    /// above y = 0, abnormal if `abnormal`, converged if `converged` and
+    /// not abnormal, reporting `rejected` edges per member, recording each
+    /// burst's vertex count per member and its variables.
     struct Toward {
         factor: f64,
         abnormal: bool,
+        converged: bool,
+        rejected: usize,
         counts: Vec<Vec<usize>>,
         variables: Vec<usize>,
     }
@@ -2493,8 +2547,26 @@ mod tests {
         Toward {
             factor,
             abnormal: false,
+            converged: true,
+            rejected: 0,
             counts: Vec::new(),
             variables: Vec::new(),
+        }
+    }
+
+    /// `toward`, each burst ending on its iteration cap.
+    fn capped_toward(factor: f64) -> Toward {
+        Toward {
+            converged: false,
+            ..toward(factor)
+        }
+    }
+
+    /// `toward`, each burst moving an edge of each member back.
+    fn put_back_toward(factor: f64) -> Toward {
+        Toward {
+            rejected: 1,
+            ..toward(factor)
         }
     }
 
@@ -2523,10 +2595,11 @@ mod tests {
                     evaluations: 1,
                     message: String::new(),
                     cut: false,
+                    converged: self.converged && !self.abnormal,
                     evaluating: 0.0,
                 },
                 Some(Round {
-                    members: vec![0; layout.starts.len()],
+                    members: vec![self.rejected; layout.starts.len()],
                     vias: vec![0; layout.via_index.len()],
                 }),
             ))
@@ -2624,21 +2697,23 @@ mod tests {
     /// How an `advance` of `p` capped at `cap` from the run's `iteration`
     /// ends and the levels its bursts ran at.
     fn capped(p: &mut State, iteration: &mut u64, cap: u64) -> (Outcome, Vec<usize>) {
+        capped_by(p, iteration, cap, &mut toward(0.5))
+    }
+
+    /// `capped`, with `bursts`.
+    fn capped_by(
+        p: &mut State,
+        iteration: &mut u64,
+        cap: u64,
+        bursts: &mut dyn Bursts<NotFinite>,
+    ) -> (Outcome, Vec<usize>) {
         let mut ran = Vec::new();
-        let outcome = advance(
-            p,
-            iteration,
-            cap,
-            false,
-            None,
-            &mut toward(0.5),
-            &mut |notice| {
-                if let Notice::Burst(b) = notice {
-                    ran.push(b.level);
-                }
-                Ok(())
-            },
-        )
+        let outcome = advance(p, iteration, cap, false, None, bursts, &mut |notice| {
+            if let Notice::Burst(b) = notice {
+                ran.push(b.level);
+            }
+            Ok(())
+        })
         .expect("finite");
         (outcome, ran)
     }
@@ -2647,10 +2722,26 @@ mod tests {
     /// each level.
     fn per_level() -> Vec<usize> {
         let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
-        let (_, ran) = stages(&mut p, &mut toward(0.5));
+        per_level_of(&mut p, &mut toward(0.5))
+    }
+
+    /// The bursts an uncapped run of `p` by `bursts` runs at each level.
+    fn per_level_of(p: &mut State, bursts: &mut dyn Bursts<NotFinite>) -> Vec<usize> {
+        let (_, ran) = stages(p, bursts);
         (0..=LEVELS.len())
             .map(|level| ran.iter().filter(|&&l| l == level).count())
             .collect()
+    }
+
+    /// A straight chain with coarse levels, and bursts that leave it where
+    /// it is but put an edge back: neither its energy nor its length ever
+    /// changes, so each level runs until it stalls, which the edge put back
+    /// defers until it has run `LEVEL_WINDOW` bursts.
+    fn stalling() -> (State, Still) {
+        (
+            coarse_problem(Arc::new(FreeSpace), 0.0, &LEVELS),
+            still(1, 0),
+        )
     }
 
     #[test]
@@ -2671,9 +2762,14 @@ mod tests {
 
     #[test]
     fn a_level_handed_over_at_the_cap_gets_a_cap_of_its_own() {
-        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
-        let cap = 3;
-        assert!(per_level().iter().all(|&n| n > cap));
+        let (mut p, mut bursts) = stalling();
+        let cap = 2;
+        let (mut uncapped, mut its_bursts) = stalling();
+        assert!(
+            per_level_of(&mut uncapped, &mut its_bursts)
+                .iter()
+                .all(|&n| n > cap)
+        );
         let mut ran = Vec::new();
         let mut iteration = 0;
 
@@ -2681,7 +2777,7 @@ mod tests {
             if level > 0 {
                 assert_eq!(p.hand_over().expect("finite"), Some(level - 1));
             }
-            let (outcome, at) = capped(&mut p, &mut iteration, cap as u64);
+            let (outcome, at) = capped_by(&mut p, &mut iteration, cap as u64, &mut bursts);
             assert_eq!(outcome, Outcome::IterationCap);
             ran.extend(at);
         }
@@ -2712,16 +2808,18 @@ mod tests {
 
     #[test]
     fn a_level_that_settles_before_the_cap_leaves_the_next_a_full_count() {
-        let mut p = coarse_problem(Arc::new(FreeSpace), 1.0, &LEVELS);
-        let counts = per_level();
+        let (mut p, mut bursts) = stalling();
+        let (mut uncapped, mut its_bursts) = stalling();
+        let counts = per_level_of(&mut uncapped, &mut its_bursts);
         // Above the coarsest level's bursts by less than the next level's,
         // so that a cap counted over the run would end the next level.
         let cap = counts[0] + 1;
         assert!(counts[1] > 1 && counts.iter().all(|&n| n < cap));
 
-        let (outcome, ran) = capped(&mut p, &mut 0, cap as u64);
+        let (outcome, ran) = capped_by(&mut p, &mut 0, cap as u64, &mut bursts);
 
-        assert_eq!(outcome, Outcome::Converged);
+        // Settled having moved nothing.
+        assert_eq!(outcome, Outcome::NothingToDo);
         assert_eq!(ran.len(), counts.iter().sum::<usize>());
     }
 
@@ -2935,12 +3033,8 @@ mod tests {
             straighten.variables[1],
             straighten.counts[1][1] - pinned_ends
         );
-        // The level settles once it has run its bursts, and the next tries
-        // the chain again.
-        for _ in 2..LEVEL_WINDOW {
-            p.step(None, &mut straighten, &mut |_| Ok(()))
-                .expect("finite");
-        }
+        // That burst moved nothing, which settles the level, and the next
+        // tries the chain again.
         assert_eq!(p.level, 1);
         assert!(!p.held.iter().any(|&h| h));
     }
@@ -3009,10 +3103,10 @@ mod tests {
     }
 
     #[test]
-    fn a_straight_chain_with_coarse_levels_has_nothing_to_do_after_its_least_bursts() {
+    fn a_straight_chain_with_coarse_levels_settles_each_level_on_its_first_burst() {
         let mut p = coarse_problem(Arc::new(FreeSpace), 0.0, &LEVELS);
 
-        let bursts = (LEVELS.len() + 1) as u64 * LEVEL_WINDOW as u64;
+        let bursts = LEVELS.len() as u64 + 1;
         assert_eq!(
             advanced(&mut p, &mut still(0, 0)),
             (Outcome::NothingToDo, bursts)
@@ -3026,14 +3120,120 @@ mod tests {
     const SETTLED_RISE: f64 = 0.004;
 
     #[test]
-    fn a_problem_each_burst_settles_runs_its_least_bursts_per_level() {
+    fn a_problem_each_burst_settles_runs_one_burst_per_level() {
         let mut p = coarse_problem(Arc::new(FreeSpace), SETTLED_RISE, &LEVELS);
         let mut bursts = toward(0.0);
 
-        let least = (LEVELS.len() + 1) as u64 * LEVEL_WINDOW as u64;
-        assert_eq!(advanced(&mut p, &mut bursts), (Outcome::Converged, least));
+        let levels = LEVELS.len() as u64 + 1;
+        assert_eq!(advanced(&mut p, &mut bursts), (Outcome::Converged, levels));
         assert_eq!(p.level, LEVELS.len());
         assert!(p.best_energy <= energy_of_shape(&p, &p.input));
+    }
+
+    /// Runs one burst of `p` that leaves each free vertex at `factor` times
+    /// its height, and returns its change.
+    fn step_toward(p: &mut State, factor: f64) -> f64 {
+        p.step(None, &mut toward(factor), &mut |_| Ok(()))
+            .expect("finite")
+            .expect("its burst ran")
+    }
+
+    /// How much of its height the first burst leaves the bow: a fall the
+    /// later bursts' gains are measured against.
+    const FIRST_FALL: f64 = 0.5;
+    /// How much of its height a burst that gains under LEVEL_GAIN of that
+    /// fall, yet moves the bow by more than the settle threshold, leaves.
+    const SMALL_GAIN: f64 = 0.995;
+
+    #[test]
+    fn a_finer_level_whose_first_burst_converges_gaining_little_settles_on_it() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), BOW, &LEVELS);
+        step_toward(&mut p, FIRST_FALL);
+        // Moving nothing settles the coarsest level.
+        step_toward(&mut p, 1.0);
+        assert_eq!(p.level, 1);
+
+        let change = step_toward(&mut p, SMALL_GAIN);
+
+        assert!(change > settings().settled_change, "{change}");
+        assert_eq!(p.level, 2);
+    }
+
+    #[test]
+    fn a_finer_level_whose_first_burst_gains_much_goes_on() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), BOW, &LEVELS);
+        step_toward(&mut p, FIRST_FALL);
+        step_toward(&mut p, 1.0);
+
+        step_toward(&mut p, FIRST_FALL);
+
+        assert_eq!(p.level, 1);
+    }
+
+    /// Runs one burst of `p` by `bursts`, and returns its change.
+    fn step_by(p: &mut State, bursts: &mut Toward) -> f64 {
+        p.step(None, bursts, &mut |_| Ok(()))
+            .expect("finite")
+            .expect("its burst ran")
+    }
+
+    /// How much of its height the first burst leaves the bow: so close to
+    /// straight that the later bursts gain little.
+    const NEAR_STRAIGHT: f64 = 0.1;
+    /// How much of its height a burst leaves the bow `NEAR_STRAIGHT` left:
+    /// LEVEL_WINDOW such bursts gain under LEVEL_GAIN of the first fall,
+    /// yet each moves the bow by more than the settle threshold.
+    const CREEP: f64 = 0.97;
+
+    /// The coarse problem with its bow brought `NEAR_STRAIGHT` at the
+    /// coarsest level, which settled, at the next.
+    fn near_straight_at_a_finer_level() -> State {
+        let mut p = coarse_problem(Arc::new(FreeSpace), BOW, &LEVELS);
+        step_toward(&mut p, NEAR_STRAIGHT);
+        step_toward(&mut p, 1.0);
+        assert_eq!(p.level, 1);
+        p
+    }
+
+    #[test]
+    fn a_finer_level_settles_on_an_inconclusive_burst_only_after_its_window() {
+        for mut bursts in [capped_toward(CREEP), put_back_toward(CREEP)] {
+            let mut p = near_straight_at_a_finer_level();
+
+            for burst in 1..=LEVEL_WINDOW {
+                assert_eq!(p.level, 1, "before burst {burst}");
+                let change = step_by(&mut p, &mut bursts);
+                assert!(change > settings().settled_change, "{change}");
+            }
+
+            assert_eq!(p.level, 2);
+        }
+    }
+
+    #[test]
+    fn a_problem_built_again_levels_off_on_its_first_converged_burst() {
+        let mut earlier = coarse_problem(Arc::new(FreeSpace), BOW, &LEVELS);
+        step_toward(&mut earlier, NEAR_STRAIGHT);
+        assert_eq!(earlier.level, 0);
+        for (mut bursts, settles) in [(toward(CREEP), true), (capped_toward(CREEP), false)] {
+            let mut again = coarse_problem(Arc::new(FreeSpace), BOW, &LEVELS);
+            again.go_on_from(&earlier).expect("finite");
+
+            let change = step_by(&mut again, &mut bursts);
+
+            assert!(change > settings().settled_change, "{change}");
+            assert_eq!(again.level, usize::from(settles));
+        }
+    }
+
+    #[test]
+    fn the_first_level_s_first_burst_never_levels_off() {
+        let mut p = coarse_problem(Arc::new(FreeSpace), BOW, &LEVELS);
+
+        let change = step_toward(&mut p, SMALL_GAIN);
+
+        assert!(change > settings().settled_change, "{change}");
+        assert_eq!(p.level, 0);
     }
 
     /// How much of its height each abnormal burst leaves a vertex: enough
@@ -3305,13 +3505,11 @@ mod tests {
         assert_eq!(p.level, 0);
         assert!(p.ran);
 
-        // The burst that settles its level hands over to one it has not run
-        // at.
-        for _ in 1..LEVEL_WINDOW {
-            p.step(None, &mut still(0, 0), &mut |_| Ok(()))
-                .expect("finite")
-                .expect("its burst ran");
-        }
+        // The burst that settles its level, moving nothing, hands over to
+        // one it has not run at.
+        p.step(None, &mut still(0, 0), &mut |_| Ok(()))
+            .expect("finite")
+            .expect("its burst ran");
         assert_eq!(p.level, 1);
         assert!(!p.ran);
         p.hand_over().expect("finite");
@@ -3320,7 +3518,7 @@ mod tests {
 
     #[test]
     fn a_run_reports_whether_some_problem_owes_a_burst_as_that_changes() {
-        let mut p = coarse_problem(Arc::new(FreeSpace), SETTLED_RISE, &LEVELS);
+        let (mut p, mut bursts) = stalling();
         let mut owing = Vec::new();
         let mut iteration = 0;
 
@@ -3330,7 +3528,7 @@ mod tests {
             100,
             false,
             None,
-            &mut toward(0.0),
+            &mut bursts,
             &mut |notice| {
                 if let Notice::Owing { owing: o } = notice {
                     owing.push(o);
@@ -3619,6 +3817,7 @@ mod tests {
                     evaluations: 1,
                     message: String::new(),
                     cut: false,
+                    converged: true,
                     evaluating: 0.0,
                 },
                 check.found.take(),
@@ -3955,10 +4154,6 @@ mod tests {
 
         assert!(shape_change(&drawn, &p.now.points[0]) > settings().settled_change);
         assert!(change < settings().settled_change, "{change}");
-        for _ in 1..LEVEL_WINDOW {
-            p.step(None, &mut still(0, 0), &mut |_| Ok(()))
-                .expect("finite");
-        }
         assert!(p.settled);
     }
 
@@ -4072,9 +4267,31 @@ mod tests {
     }
 
     #[test]
-    fn a_level_has_not_levelled_off_before_its_window_has_run() {
-        let short = &level_gaining(100.0, 0.0)[1..];
-        assert!(!levelled_off(short, 200.0));
+    fn a_level_past_its_window_looks_back_over_its_last_window_only() {
+        // A first burst that fell by 20, then a window that gained 0.9.
+        let lowest = [&[120.0], &level_gaining(100.0, 0.9)[..]].concat();
+        assert!(levelled_off(&lowest, 200.0));
+    }
+
+    #[test]
+    fn a_level_short_of_its_window_looks_back_to_where_it_began() {
+        // The run fell from 200 to about 100; 1 % of that is about 1.
+        assert!(levelled_off(&[100.0, 99.5], 200.0));
+        assert!(!levelled_off(&[100.0, 98.5], 200.0));
+        // Its last burst gained nothing, the level as a whole 2.
+        assert!(!levelled_off(&[100.0, 98.0, 98.0], 200.0));
+    }
+
+    #[test]
+    fn a_level_that_has_run_no_burst_has_not_levelled_off() {
+        assert!(!levelled_off(&[100.0], 200.0));
+    }
+
+    #[test]
+    fn the_run_s_first_burst_never_levels_off() {
+        // Its gain is the whole of the run's decrease, however small.
+        assert!(!levelled_off(&[200.0, 199.999], 200.0));
+        assert!(!levelled_off(&[200.0, 100.0], 200.0));
     }
 
     #[test]

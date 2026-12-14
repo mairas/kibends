@@ -916,7 +916,7 @@ def test_a_section_held_at_the_time_limit_keeps_the_others_progress(
     assert drawn.hausdorff_distance(LineString(roof.polyline)) <= POSITION_ROUND_OFF
 
 
-HELD_COARSELY = 8
+HELD_COARSELY = 6
 """Bursts after which `pair_tent_under_roof` with coarse levels 1.2 and
 0.6 mm runs at 0.6 mm, so that a stop then holds its section there."""
 
@@ -1017,7 +1017,9 @@ def test_a_hold_after_the_cap_ended_the_run_counts_the_cap_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # One outer iteration at each level: the cap hands each coarse level
-    # over, ends the run at the final one, and each hold gives it another.
+    # over, ends the run at the final one, and each hold gives it another,
+    # until the burst after the last hold, with nothing left to move,
+    # settles.
     scenario = two_tents()
     clock = BurstClock(monkeypatch)
     levels = len(COARSE.coarse_spacings) + 1
@@ -1037,7 +1039,7 @@ def test_a_hold_after_the_cap_ended_the_run_counts_the_cap_again(
         pair_gaps={},
     )
 
-    assert result.termination is Termination.ITERATION_CAP
+    assert result.termination is Termination.CONVERGED
     assert not result.before_final_spacing
     # Two sections, held one at a time, then none left to hold.
     assert asked_after == [levels, levels + 1, levels + 2]
