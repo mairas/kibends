@@ -835,9 +835,9 @@ mod tests {
         assert_eq!(weighed.stiffness(), plain.stiffness());
     }
 
-    #[test]
-    fn weighed_by_width_the_total_s_gradient_matches_central_differences() {
-        let given = mixed(WIDE).weighed();
+    /// The total's gradient at every free vertex and via of `given`
+    /// matches its central differences.
+    fn assert_total_gradient_matches(given: &Mixed) {
         let seen = given.seen();
         let energy = given.total_at(&given.polylines, &given.positions, &seen);
         // The central difference along `by` of moving vertex v of member i,
@@ -884,6 +884,22 @@ mod tests {
             error.sqrt(),
             size.sqrt()
         );
+    }
+
+    #[test]
+    fn weighed_by_width_the_total_s_gradient_matches_central_differences() {
+        assert_total_gradient_matches(&mixed(WIDE).weighed());
+    }
+
+    #[test]
+    fn within_the_standoff_the_total_s_gradient_matches_central_differences() {
+        let mut given = mixed(THIN);
+        let standoff = given.problem.params.standoff;
+        // The post's boundary lies 0.5 mm from its centre at (2, -1), and
+        // the vias keep 0.8 mm between their centres.
+        given.polylines[0][2] = V2::new(2.0, -1.0 + 0.5 + standoff / 2.0);
+        given.positions[1] = given.positions[0] + V2::new(0.0, 0.8 + standoff / 2.0);
+        assert_total_gradient_matches(&given);
     }
 
     #[test]
