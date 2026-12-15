@@ -212,11 +212,13 @@ TIPS = {
     "starts again; at the final level, optimizing stops and the best result so "
     "far is committed. Raise it for large selections that stop at the cap.",
     Field.REPULSION: "Weight of keeping tracks and vias away from other nets' "
-    "copper, relative to length. It rounds bends and centres tracks in free "
-    "space. 0 turns it off: tracks pull tight against obstacles at exactly the "
-    "clearance.",
+    "copper, relative to length. Copper rests with a margin beyond its "
+    "clearance and is pressed toward it only where space is tight. It rounds "
+    "bends and centres tracks in free space. 0 turns it off: tracks pull tight "
+    "against obstacles at exactly the clearance.",
     Field.RANGE: "Distance beyond the required clearance at which the push fades "
-    "to zero. Copper farther away has no effect.",
+    "to zero, and so the widest margin it keeps. Copper farther away has no "
+    "effect.",
     Field.ATTRACTION: "Weight of the pull between ground vias and other vias, so "
     "that signal vias keep their return vias near. Plated through-hole pads pull "
     "too: ground pads draw signal vias, and signal pads connected on two or more "
