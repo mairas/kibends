@@ -7,16 +7,20 @@ trials the bursts' checks rejected, all from the Rust statistics
 the farthest move in one burst on stitched ground planes, on such a plane
 beside a proto area of pads, on the synthetic
 scenarios and on buses of parallel tracks, how a lone track settles in one
-problem with a cluster of others, and where return vias settle.
+problem with a cluster of others, and where return vias settle. Besides
+the time table, the scenarios and buses print a table of the gaps past
+clearance along their moving tracks (`track_gaps`), the planes and crossed
+grids one of their stitching vias' spacing, and the return sweep one of
+where return vias rest.
 
 Usage: ./run bench [--tree TREE]
-                   [--only grid|proto|crossed|scenarios|bus|return|joint]
+                   [--only grid|proto|crossed|scenarios|bus|return|joint|rest]
                    [--case TEXT] [--plot DIR]
                    [-- SMOOTH_ARGS]
 
-`--case` runs only the planes, proto, grids, buses and joint cases whose names
-contain TEXT. `--plot` saves each joint case's per-chain length against
-outer iteration as a PNG in DIR.
+`--case` runs only the planes, proto, grids, buses, joint and return sweep
+cases whose names contain TEXT. `--plot` saves each joint case's per-chain
+length against outer iteration as a PNG in DIR.
 Arguments after `--` go to `kibends smooth` for the runs through a fake
 KiCad and give the crossed grids' energy parameters and optimizer settings
 and the buses' and joint cases' optimizer settings, a `--time-limit` among
@@ -24,8 +28,9 @@ them overriding TIME_LIMIT, so a run can be measured at other settings:
 `-- --spacing 0.1`, for one, runs those without coarse levels. The time
 limit counts again at each spacing a problem reaches, so a run at the
 default spacings may optimize for up to three times it. The
-scenarios and return vias take none and run at the library defaults,
-coarse levels included. Each table row is one run.
+scenarios, return vias and the return sweep take none and run at the
+library defaults, coarse levels included. Each row of a time table is one
+run; the gap and spacing tables after it give those runs' results.
 
 `--tree` gives TREE the same arguments, so `--spacing` there needs a
 `kibends smooth` that takes it. To compare one spacing here with a checkout
@@ -100,6 +105,18 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   track's length when the alone run settled and when the joint run did.
 - return: a signal via and a ground via settling together, at default
   settings and without repulsion.
+- rest: the return sweep, at `kibends smooth`'s defaults: for each of
+  three via sizes and two netclass clearances, the gap past the distance
+  they keep at which a signal via comes to rest with a GND via, both
+  moving alone in free space, the GND via also inside a GND zone of two
+  clearances, each from a near and a far start; with the GND via standing
+  still across its straight route, as `return` runs the first of its
+  cases; and alone beside a GND plated through-hole pad.
+
+The gaps are those the optimizer judges by: a point's exact distance past
+the distance it keeps from copper, each track sampled at points
+SAMPLE_STEP apart on its best state, from its static field, the other
+members as they see each other and the moving vias.
 """
 
 import argparse
@@ -113,6 +130,7 @@ from collections import Counter
 from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -126,7 +144,16 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--only",
-        choices=("grid", "proto", "crossed", "scenarios", "bus", "return", "joint"),
+        choices=(
+            "grid",
+            "proto",
+            "crossed",
+            "scenarios",
+            "bus",
+            "return",
+            "joint",
+            "rest",
+        ),
     )
     parser.add_argument("--case", default="", help="run only the cases naming this")
     parser.add_argument(
@@ -268,7 +295,11 @@ from scenarios import ChainsScenario, PairsScenario, ViasScenario  # noqa: E402
 from shapely.geometry import LineString, Point, box  # noqa: E402
 
 import kibends  # noqa: E402
-from kibends import _core, cli  # noqa: E402
+from kibends import (  # noqa: E402
+    _core,
+    cli,
+    snapshot,
+)
 from kibends import optimize as optimize_module  # noqa: E402
 from kibends import run as pipeline  # noqa: E402
 from kibends.bursts import (  # noqa: E402
@@ -278,9 +309,14 @@ from kibends.bursts import (  # noqa: E402
     Objective,
     OptimizerSettings,
 )
-from kibends.chain import NM_PER_MM  # noqa: E402
+from kibends.chain import NM_PER_MM, Point2  # noqa: E402
 from kibends.energy import EnergyParams, FloatArray  # noqa: E402
+from kibends.members import shown  # noqa: E402
 from kibends.neighbours import ChainInput  # noqa: E402
+from kibends.obstacles import (  # noqa: E402
+    split_via_obstacles,
+    via_via_inflation,
+)
 from kibends.optimize import (  # noqa: E402
     OptimizeResult,
     RunResult,
@@ -288,8 +324,8 @@ from kibends.optimize import (  # noqa: E402
     optimize_chains,
 )
 from kibends.simplify import simplify_chains  # noqa: E402
-from kibends.snapshot import ViaZone  # noqa: E402
-from kibends.vias import ViaInput  # noqa: E402
+from kibends.snapshot import LayerSnapshot, PadKind, ViaZone  # noqa: E402
+from kibends.vias import StaticPad, ViaInput  # noqa: E402
 
 Problem = optimize_module._Problem  # pyright: ignore[reportPrivateUsage]
 
@@ -413,6 +449,202 @@ HEADER = (
     "| failed searches | rejected trials | result |\n"
     "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
 )
+
+
+@contextmanager
+def built() -> Generator[list[Problem]]:
+    """The problems the optimizer builds while it runs, in order: the last
+    is the one whose best state is the run's result."""
+    problems: list[Problem] = []
+    real = cast(Callable[..., Problem], getattr(optimize_module, "_problem_of"))  # noqa: B009
+
+    def build(*args: object, **kwargs: object) -> Problem:
+        problem = real(*args, **kwargs)
+        problems.append(problem)
+        return problem
+
+    setattr(optimize_module, "_problem_of", build)  # noqa: B010
+    try:
+        yield problems
+    finally:
+        setattr(optimize_module, "_problem_of", real)  # noqa: B010
+
+
+SAMPLE_STEP = 0.01
+"""The longest piece of a track between the points its gaps are sampled
+at, mm."""
+QUANTILES = (0.1, 0.5, 0.9)
+
+
+@dataclass(frozen=True)
+class Gaps:
+    """The gaps past clearance along a run's moving tracks, as the optimizer
+    takes them: each point's exact distance past the distance it keeps from
+    the nearest copper of its static field, of the other members and of
+    the moving vias."""
+
+    gaps: FloatArray
+    """At the points within the range of the energy's repulsion, mm."""
+    weights: FloatArray
+    """The length of centreline each of those points stands for, mm."""
+    near: float
+    """The length of centreline within the standoff, mm."""
+    within: float
+    """The length of centreline within the range, mm."""
+    sampled: float
+    """The length of centreline sampled, mm."""
+    length: float
+    """The tracks' length, a coupled section's as its two tracks, mm."""
+
+    @staticmethod
+    def pooled(parts: Sequence[Gaps]) -> Gaps:
+        return Gaps(
+            np.concatenate([p.gaps for p in parts]),
+            np.concatenate([p.weights for p in parts]),
+            sum(p.near for p in parts),
+            sum(p.within for p in parts),
+            sum(p.sampled for p in parts),
+            sum(p.length for p in parts),
+        )
+
+
+def samples(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """The middles of `points`' edges split evenly into pieces at most
+    SAMPLE_STEP long, and each piece's length."""
+    fine, _ = _core.resample(points, np.ones(len(points), dtype=bool), SAMPLE_STEP)
+    pieces = np.linalg.norm(np.diff(fine, axis=0), axis=1)
+    return (fine[:-1] + fine[1:]) / 2, pieces
+
+
+def weighted_quantiles(
+    values: FloatArray, weights: FloatArray, quantiles: Sequence[float]
+) -> list[float]:
+    """The `quantiles` of `values`, each value counting by its weight and
+    standing at the middle of its weight's span."""
+    order = np.argsort(values)
+    ordered, w = values[order], weights[order]
+    middles = np.cumsum(w) - w / 2
+    total = float(w.sum())
+    return [float(np.interp(q * total, middles, ordered)) for q in quantiles]
+
+
+def track_gaps(problem: Problem) -> Gaps:
+    """The gaps along the moving members of `problem` at its best state."""
+    params = problem.params
+    reach = params.falloff_range
+    count = len(problem.members)
+    polylines = [problem.state.member(k, True)[0] for k in range(count)]
+    positions = np.array(
+        [problem.state.via(k, True)[0] for k in range(len(problem.vias))], dtype=float
+    ).reshape(-1, 2)
+    free = set(problem.free)
+    pieces = [
+        samples(p) if k in free else (np.empty((0, 2)), np.empty(0))
+        for k, p in enumerate(polylines)
+    ]
+    seen = problem.core.seen(polylines)
+    flat = problem.core.shown_flat(polylines, positions)
+    by_members = seen.distances([at for at, _ in pieces], flat, reach)
+    gaps: list[FloatArray] = []
+    weights: list[FloatArray] = []
+    near = within = sampled = length = 0.0
+    for k in sorted(free):
+        at, w = pieces[k]
+        static, _ = problem.bodies[k].field.signed_distance(at, reach)
+        gap = np.minimum(static, by_members[k])
+        close = gap < reach
+        gaps.append(gap[close])
+        weights.append(w[close])
+        near += float(w[gap < params.standoff].sum())
+        within += float(w[close].sum())
+        sampled += float(w.sum())
+        length += sum(
+            float(np.linalg.norm(np.diff(t, axis=0), axis=1).sum())
+            for _, t in shown(problem.members[k], polylines[k])
+        )
+    return Gaps(
+        np.concatenate(gaps) if gaps else np.empty(0),
+        np.concatenate(weights) if weights else np.empty(0),
+        near,
+        within,
+        sampled,
+        length,
+    )
+
+
+def gap_cells(gaps: Gaps | None) -> str:
+    """A gap table row's cells after its case."""
+    if gaps is None or not gaps.sampled:
+        return "— | — | — | — | — | —"
+    if len(gaps.gaps):
+        quantiles = " | ".join(
+            f"{q:.4f}" for q in weighted_quantiles(gaps.gaps, gaps.weights, QUANTILES)
+        )
+    else:
+        quantiles = "— | — | —"
+    return (
+        f"{quantiles} | {100 * gaps.near / gaps.sampled:.1f} "
+        f"| {100 * gaps.within / gaps.sampled:.1f} | {gaps.length:.4f}"
+    )
+
+
+GAP_HEADER = (
+    "| case | gap p10 mm | gap p50 mm | gap p90 mm | within standoff % "
+    "| within range % | length mm |\n|---|---|---|---|---|---|---|"
+)
+
+
+def gap_table(rows: Sequence[tuple[str, Gaps | None]]) -> None:
+    """Each case's gaps past clearance along its moving tracks."""
+    print(
+        "\nGaps past clearance along the moving tracks, at points "
+        f"{SAMPLE_STEP:g} mm apart within the repulsion's range; the "
+        "percentiles weigh each point by its length of centreline, the shares "
+        "are of the centreline's length, and the length is the tracks'.\n"
+    )
+    print(GAP_HEADER)
+    for name, gaps in rows:
+        print(f"| {name} | {gap_cells(gaps)} |", flush=True)
+
+
+def measure_gaps(name: str, case: Case) -> Gaps | None:
+    """`measure` the case, then the gaps along its tracks at its result,
+    untimed; None if it built no problem."""
+    with built() as problems:
+        measure(name, case)
+    return track_gaps(problems[-1]) if problems else None
+
+
+def nearest(points: FloatArray) -> FloatArray:
+    """Each point's distance to the nearest other point."""
+    apart = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=2)
+    np.fill_diagonal(apart, math.inf)
+    return apart.min(axis=1)
+
+
+SPACING_HEADER = (
+    "| case | stitching vias | nearest median mm | nearest min mm "
+    "| start median mm | start min mm |\n|---|---|---|---|---|---|"
+)
+
+
+def spacing_table(rows: Sequence[tuple[str, FloatArray, FloatArray]]) -> None:
+    """Each case's stitching vias' centre distances to their nearest
+    stitching via, at the result and at the start."""
+    print("\nEach stitching via's centre distance to the nearest one of its net.\n")
+    print(SPACING_HEADER)
+    for name, end, start in rows:
+        if len(end) < 2:
+            print(f"| {name} | {len(end)} | — | — | — | — |")
+            continue
+        after, before = nearest(end), nearest(start)
+        print(
+            f"| {name} | {len(end)} | {float(np.median(after)):.4f} "
+            f"| {float(after.min()):.4f} | {float(np.median(before)):.4f} "
+            f"| {float(before.min()):.4f} |",
+            flush=True,
+        )
+
 
 ROUTE_KEEPOUT = 0.7
 """How near a route's track no stitching via is placed, mm."""
@@ -538,12 +770,28 @@ def smooth_board(
     return report
 
 
-def plane_run(plane: Plane) -> Callable[[], tuple[int, str]]:
+def stitching_starts(board: CommitBoard) -> dict[str, Point2]:
+    """The board's stitching vias' centres, by id, mm."""
+    return {
+        v.id.value: (v.position.x / NM_PER_MM, v.position.y / NM_PER_MM)
+        for v in board.vias
+        if v.id.value.startswith("g")
+    }
+
+
+def plane_run(plane: Plane) -> tuple[Case, tuple[FloatArray, FloatArray]]:
+    """The run of `plane`, and its stitching vias' centres at the end and
+    at the start, (n, 2) each, the first filled as it runs."""
     board = plane.board()
     options = replace(smooth_options(), dry_run=True)
+    starts = stitching_starts(board)
+    start = np.array(list(starts.values()), dtype=float).reshape(-1, 2)
+    end = start.copy()
 
     def go() -> tuple[int, str]:
         report = smooth_board(board, options)
+        ends = {v.id: v.end for v in report.vias}
+        end[:] = [ends.get(k, at) for k, at in starts.items()]
         moves = {v.id: math.dist(v.start, v.end) for v in report.vias}
         rows = {
             "outer row": [m for k, m in moves.items() if plane.on_edge(k)],
@@ -562,14 +810,18 @@ def plane_run(plane: Plane) -> Callable[[], tuple[int, str]]:
             f"chains {length:.3f} mm"
         )
 
-    return go
+    return go, (end, start)
 
 
 def grid() -> None:
     print(HEADER)
+    spacings: list[tuple[str, FloatArray, FloatArray]] = []
     for name, plane in PLANES.items():
         if ARGS.case in name:
-            measure(name, plane_run(plane))
+            run, (end, start) = plane_run(plane)
+            measure(name, run)
+            spacings.append((name, end, start))
+    spacing_table(spacings)
 
 
 Case = Callable[[], tuple[int, str]]
@@ -833,8 +1085,11 @@ def scenarios_table() -> None:
     total = Count()
     wall = cpu = setup = outside = 0.0
     iterations = 0
+    gaps: list[tuple[str, Gaps | None]] = []
     for name, case in scenario_cases().items():
-        m = measure(name, case)
+        with built() as problems:
+            m = measure(name, case)
+        gaps.append((name, track_gaps(problems[-1]) if problems else None))
         wall, cpu, iterations = wall + m.wall, cpu + m.cpu, iterations + m.iterations
         setup, outside = setup + m.setup, outside + m.outside
         total.bursts += m.count.bursts
@@ -850,6 +1105,8 @@ def scenarios_table() -> None:
         f"| {total.searches} | {total.step:.2f} | {total.abnormal} "
         f"| {total.failed_searches} | {total.rejected} | |"
     )
+    every = [g for _, g in gaps if g is not None]
+    gap_table([*gaps, (f"**all {len(gaps)}**", Gaps.pooled(every))])
 
 
 CROSSED = {
@@ -916,13 +1173,21 @@ def smooth_options() -> pipeline.SmoothOptions:
     return cli.smooth_options(cli.parse_args(args))
 
 
-def crossed_run(scenario: ViasScenario) -> Case:
+def crossed_run(scenario: ViasScenario) -> tuple[Case, tuple[FloatArray, FloatArray]]:
+    """The run of `scenario`, and its stitching vias' centres at the end and
+    at the start, (n, 2) each, the first filled as it runs."""
     settings = smooth_options().settings
+    stitching = [k for k, v in enumerate(scenario.vias) if v.via.net == "GND"]
+    start = np.array(
+        [scenario.vias[k].via.position for k in stitching], dtype=float
+    ).reshape(-1, 2)
+    end = start.copy()
 
     def go() -> tuple[int, str]:
         result = optimize_chains(
             scenario.chains, scenario.params, settings, scenario.vias, pair_gaps={}
         )
+        end[:] = [result.vias[k].position for k in stitching]
         total = sum(length(c.polyline) for c in result.chains)
         moved = max(
             math.dist(v.position, given.via.position)
@@ -934,14 +1199,18 @@ def crossed_run(scenario: ViasScenario) -> Case:
             f"moved up to {moved:.2f} mm; chains {total:.3f} mm"
         )
 
-    return go
+    return go, (end, start)
 
 
 def crossed() -> None:
     print(HEADER)
+    spacings: list[tuple[str, FloatArray, FloatArray]] = []
     for name, (count, pitch, routes) in CROSSED.items():
         if ARGS.case in name:
-            measure(name, crossed_run(crossed_grid(count, pitch, routes)))
+            run, (end, start) = crossed_run(crossed_grid(count, pitch, routes))
+            measure(name, run)
+            spacings.append((name, end, start))
+    spacing_table(spacings)
 
 
 BUS_TRACKS = 10
@@ -1129,9 +1398,12 @@ def bus_cases() -> dict[str, Case]:
 
 def bus() -> None:
     print(HEADER)
-    for name, case in bus_cases().items():
-        if ARGS.case in name:
-            measure(name, case)
+    gaps = [
+        (name, measure_gaps(name, case))
+        for name, case in bus_cases().items()
+        if ARGS.case in name
+    ]
+    gap_table(gaps)
 
 
 LONE = "lone"
@@ -1389,6 +1661,286 @@ def return_vias() -> None:
             )
 
 
+REST_SIZES = ((0.4, 0.2), (0.6, 0.3), (0.8, 0.4))
+"""The return sweep's via diameters and drills, mm."""
+REST_CLEARANCES = (0.127, 0.2)
+"""The return sweep's netclass clearances, mm."""
+REST_NEAR = 0.03
+"""How far past the distance it keeps a pair starts from near, mm."""
+REST_FAR_SHORT = 0.1
+"""How far short of the repulsion's range a pair starts from far, mm."""
+REST_ZONE_CLEARANCES = (0.2, 0.5)
+"""The GND zone's clearances in the return sweep, mm: one that adds
+nothing to what the netclass keeps for these vias, since the zone keeps it
+from the other via's ring to its fill, which reaches within its margin of
+the via's centre, and KiCad's default, which adds to it."""
+REST_ZONE_MIN_WIDTH = 0.25
+"""The GND zone's minimum width in the return sweep, mm: KiCad's default."""
+REST_ZONE = box(-5.0, -5.0, 5.0, 5.0)
+"""The GND zone's region on each layer the return sweep's vias span."""
+REST_ACROSS = 1.5
+"""How far across the route the return via stands, mm, as in the first of
+RETURN_CASES."""
+REST_SIGNAL = "SIG"
+SPAN = ("F.Cu", "B.Cu")
+
+
+@dataclass(frozen=True)
+class Rest:
+    """Where a return sweep case ended: the distance its pair keeps and the
+    gap past it, mm, and how the run ended."""
+
+    kept: float
+    """Between the vias' centres, or from the via's centre to a pad, mm."""
+    gap: float
+    termination: str
+    vias: bool = True
+    """Whether `kept` is between two vias' centres."""
+
+
+def rest_options() -> pipeline.SmoothOptions:
+    """`kibends smooth`'s defaults, which the return sweep runs at."""
+    return cli.smooth_options(cli.parse_args(["smooth"]))
+
+
+def sized_via(
+    via_id: str, net: str, at: Point2, size: tuple[float, float]
+) -> snapshot.Via:
+    diameter, drill = size
+    return snapshot.Via(via_id, net, at, diameter, drill, SPAN)
+
+
+def far_pinned_chain() -> ChainInput:
+    """A pinned chain of another net out of every via's reach, which gives
+    the vias' layers a problem."""
+    chain = scenarios.selected("far", "FAR", FreeSpace(), (-5.0, FAR), (5.0, FAR))
+    return replace(chain, fixed=np.ones(2, dtype=bool))
+
+
+def free_via(
+    via: snapshot.Via, clearance: float, zones: tuple[ViaZone, ...] = ()
+) -> ViaInput:
+    """`via` moving in free space, a ground via if it is on GND."""
+    ground = via.net == "GND"
+    return ViaInput(
+        via,
+        (),
+        FreeSpace(),
+        clearance,
+        zones=zones,
+        ground=ground,
+        spreads=ground,
+        own_vias=(),
+    )
+
+
+def run_vias(vias: Sequence[ViaInput], pads: Sequence[StaticPad] = ()) -> RunResult:
+    options = rest_options()
+    return optimize_chains(
+        (far_pinned_chain(),),
+        options.params,
+        options.settings,
+        vias,
+        static_pads=pads,
+        pair_gaps={},
+    )
+
+
+def kept_apart(signal: ViaInput, ground: ViaInput) -> float:
+    """The distance the two vias' centres keep, their zones included."""
+    kept = via_via_inflation(
+        signal.via,
+        ground.via,
+        lambda _: signal.clearance,
+        zones=signal.zones,
+        other_zones=ground.zones,
+        pair_gaps={},
+    )
+    assert kept is not None
+    return kept
+
+
+def pair_rest(
+    size: tuple[float, float],
+    clearance: float,
+    start_gap: float,
+    zone_clearance: float | None = None,
+) -> Rest:
+    """A signal via and a GND via, both moving, alone, the GND via inside a
+    GND zone of `zone_clearance` if given, starting `start_gap` past the
+    distance they keep."""
+    zones = (
+        ()
+        if zone_clearance is None
+        else (
+            ViaZone(
+                "GND",
+                dict.fromkeys(SPAN, REST_ZONE),
+                REST_ZONE_MIN_WIDTH,
+                zone_clearance,
+            ),
+        )
+    )
+    signal = free_via(sized_via("s", REST_SIGNAL, (0.0, 0.0), size), clearance)
+    ground = free_via(sized_via("g", "GND", (0.0, 0.0), size), clearance, zones)
+    kept = kept_apart(signal, ground)
+    ground = replace(ground, via=replace(ground.via, position=(0.0, kept + start_gap)))
+    result = run_vias([signal, ground])
+    ends = [v.position for v in result.vias]
+    return Rest(kept, math.dist(*ends) - kept, result.termination.value)
+
+
+def pad_rest(size: tuple[float, float], clearance: float, start_gap: float) -> Rest:
+    """A signal via moving beside a GND plated through-hole pad, PROTO_PAD
+    across with a PROTO_DRILL hole, starting `start_gap` past the distance
+    its field keeps it from the pad."""
+    at = (0.0, 0.0)
+    pad = snapshot.Pad(
+        "p", "1", "GND", PadKind.PTH, at, PROTO_DRILL, Point(at).buffer(PROTO_PAD / 2)
+    )
+    layers = [
+        LayerSnapshot(
+            layer=name,
+            pads=(pad,),
+            tracks=(),
+            vias=(),
+            graphics=(),
+            track_keepouts=(),
+            via_keepouts=(),
+            edge_paths=(),
+            clearances={},
+            default_clearance=clearance,
+            pair_gaps={},
+        )
+        for name in SPAN
+    ]
+    probe = PROTO_PAD + size[0]
+    via = sized_via("s", REST_SIGNAL, (0.0, probe), size)
+    field, _ = split_via_obstacles(layers, via, ())
+
+    def gap(centre: Point2) -> float:
+        return float(field.signed_distance(np.array([centre], dtype=float))[0][0])
+
+    kept = probe - gap(via.position)
+    signal = replace(
+        free_via(replace(via, position=(0.0, kept + start_gap)), clearance),
+        field=field,
+    )
+    standing = StaticPad(pad.position, pad.drill, pad.net, True, clearance)
+    result = run_vias([signal], [standing])
+    (end,) = result.vias
+    return Rest(kept, gap(end.position), result.termination.value, vias=False)
+
+
+def route_board(size: tuple[float, float], clearance: float) -> CommitBoard:
+    """`conftest.return_via_board`'s route through its selected signal via,
+    with an unselected GND via REST_ACROSS across it, both vias of `size`,
+    at a netclass clearance of `clearance`."""
+    signal = conftest.RETURN_SIGNAL_VIA
+    route = [
+        kipy_track("a", REST_SIGNAL, (0, 0), (2.5, -1.0)),
+        kipy_track("b", REST_SIGNAL, (2.5, -1.0), signal),
+        kipy_track("c", REST_SIGNAL, signal, (7.5, 1.0), layer=B_CU),
+        kipy_track("d", REST_SIGNAL, (7.5, 1.0), (10, 0), layer=B_CU),
+    ]
+    vias = [
+        kipy_via("v", REST_SIGNAL, *signal, *size),
+        kipy_via("g", "GND", signal[0], signal[1] + REST_ACROSS, *size),
+    ]
+    return CommitBoard(
+        selection=[*route, vias[0]],
+        tracks=list(route),
+        vias=vias,
+        default_clearance=clearance,
+    )
+
+
+def route_rest(size: tuple[float, float], clearance: float) -> Rest:
+    """The signal via of `route_board` through `kibends smooth`, against
+    the GND via standing still."""
+    connect(route_board(size, clearance))
+    options = cli.smooth_options(cli.parse_args(["smooth", "--dry-run"]))
+    reports: list[pipeline.OptimizerReport] = []
+    with built() as problems:
+        pipeline.run_smooth(options, reports.append)
+    (report,) = reports
+    problem = problems[-1]
+    (moving,) = problem.vias
+    (ground,) = problem.static_vias
+    kept = via_via_inflation(
+        moving.given.via,
+        ground.via,
+        {REST_SIGNAL: moving.given.clearance, "GND": ground.clearance}.__getitem__,
+        hole_clearance=problem.hole_clearance,
+        hole_to_hole=problem.hole_to_hole,
+        zones=moving.given.zones,
+        pair_gaps=problem.pair_gaps,
+    )
+    assert kept is not None
+    (end,) = (v.end for v in report.vias if v.id == "v")
+    gap = math.dist(end, ground.via.position) - kept
+    return Rest(kept, gap, report.termination.value)
+
+
+def rest_cases() -> dict[str, Callable[[], Rest]]:
+    """The return sweep's cases by name, each through the optimizer at
+    `kibends smooth`'s defaults."""
+    far = rest_options().params.falloff_range - REST_FAR_SHORT
+    starts = {"near": REST_NEAR, "far": far}
+    cases: dict[str, Callable[[], Rest]] = {}
+    for (diameter, drill), clearance in itertools.product(REST_SIZES, REST_CLEARANCES):
+        size = (diameter, drill)
+        vias = f"{diameter:g}/{drill:g} mm at {clearance:g} mm"
+        for start, gap in starts.items():
+            cases[f"free {vias}, {start} start"] = partial(
+                pair_rest, size, clearance, gap
+            )
+        cases[f"on a route {vias}"] = partial(route_rest, size, clearance)
+        for zone, (start, gap) in itertools.product(
+            REST_ZONE_CLEARANCES, starts.items()
+        ):
+            cases[f"GND in a {zone:g} mm zone {vias}, {start} start"] = partial(
+                pair_rest, size, clearance, gap, zone
+            )
+        for start, gap in starts.items():
+            cases[f"beside a GND pad {vias}, {start} start"] = partial(
+                pad_rest, size, clearance, gap
+            )
+    return cases
+
+
+def rest_sweep() -> None:
+    """Where a signal via rests against its return via or a GND pad: the
+    gap past the distance they keep, against the gap at which a free pair's
+    push and pull cancel (`conftest.neutral_distance`)."""
+    params = rest_options().params
+    print(
+        f"Return vias at `kibends smooth`'s defaults; a GND zone has "
+        f"{REST_ZONE_MIN_WIDTH:g} mm minimum width; a GND pad is "
+        f"{PROTO_PAD:g} mm across with a {PROTO_DRILL:g} mm hole; a near start "
+        f"is {REST_NEAR:g} mm past the distance kept, a far one "
+        f"{REST_FAR_SHORT:g} mm short of the range.\n"
+    )
+    print(
+        "| case | kept mm | rest gap mm | free pair's neutral gap mm | result |"
+        "\n|---|---|---|---|---|"
+    )
+    for name, case in rest_cases().items():
+        if ARGS.case not in name:
+            continue
+        rest = case()
+        neutral = (
+            f"{conftest.neutral_distance(params, rest.kept) - rest.kept:.4f}"
+            if rest.vias
+            else "—"
+        )
+        print(
+            f"| {name} | {rest.kept:.4f} | {rest.gap:.4f} | {neutral} "
+            f"| {rest.termination} |",
+            flush=True,
+        )
+
+
 def main() -> None:
     logger.remove()
     print(f"Source: {ROOT}\n")
@@ -1412,6 +1964,9 @@ def main() -> None:
         print()
     if ARGS.only in (None, "return"):
         return_vias()
+        print()
+    if ARGS.only in (None, "rest"):
+        rest_sweep()
 
 
 if __name__ == "__main__":
