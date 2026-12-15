@@ -46,9 +46,11 @@ TREE has none and building TREE's Rust extension if it has one; runs
 TREE's own `scripts/benchmark.py` with TREE's interpreter, then this
 checkout's, each with the other arguments; and after both outputs prints
 every table row of this checkout's, with the row of the same case from
-TREE's above it where TREE has one. Each runs in its own interpreter, so TREE may be
-of any era, scipy's or Rust's. With `--plot`, TREE's plots go to DIR's
-`before` and this checkout's to its `after`.
+TREE's above it where TREE has one with as many cells, so that a table
+TREE lacks or whose columns differ shows this checkout's rows alone. Each
+runs in its own interpreter, so TREE may be of any era, scipy's or Rust's.
+With `--plot`, TREE's plots go to DIR's `before` and this checkout's to its
+`after`.
 
 Setup ends when the optimizer logs that its problems are built; in a run
 through a fake KiCad it holds reading the board and building the obstacle
@@ -195,13 +197,16 @@ def cells(line: str) -> Row:
     return tuple(c.strip() for c in line.strip("|").split("|"))
 
 
-def keyed(rows: Sequence[Row]) -> Iterator[tuple[tuple[str, int], Row]]:
-    """Each row by its case and how many rows of that case came before it,
-    the scenarios' total under one case whatever its count."""
+def keyed(table: Table) -> Iterator[tuple[tuple[int, str, int], Row]]:
+    """Each row of a table by the table's number of columns, which tells
+    apart tables that name the same cases, its case and how many rows of
+    that case came before it in the table, the scenarios' total under one
+    case whatever its count."""
+    header, rows = table
     seen: Counter[str] = Counter()
     for row in rows:
         case = "**all**" if row[0].startswith("**all ") else row[0]
-        yield (case, seen[case]), row
+        yield (len(header), case, seen[case]), row
         seen[case] += 1
 
 
@@ -219,12 +224,12 @@ def compare_trees(tree: Path) -> None:
     before = run_tree(tree, python, "before")
     print()
     after = run_tree(ROOT, Path(sys.executable), "after")
-    earlier = dict(keyed([row for _, rows in tables(before) for row in rows]))
+    earlier = dict(item for table in tables(before) for item in keyed(table))
     print(f"\nBefore: {tree}\nAfter: {ROOT}")
     for header, rows in tables(after):
         print(f"\n| {header[0]} | tree | {' | '.join(header[1:])} |")
         print(f"|{'---|' * (len(header) + 1)}")
-        for key, row in keyed(rows):
+        for key, row in keyed((header, rows)):
             old = earlier.get(key)
             if old is not None and len(old) == len(row):
                 print(f"| {old[0]} | before | {' | '.join(old[1:])} |")
