@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_at_constant_distance_integrates_the_falloff() {
+    fn an_edge_at_constant_distance_integrates_the_barrier() {
         let p = EnergyParams {
             repulsion: 1.0,
             clearance_weight: 0.0,
@@ -311,7 +311,8 @@ mod tests {
             &Integrand::obstacle(&p),
             p.points_per_edge,
         );
-        assert!((value - 2.0 * 0.5f64.powi(3)).abs() < 1e-12);
+        let barrier = -libm::log(0.5) + 0.5 - 1.0;
+        assert!((value - 2.0 * barrier).abs() < 1e-12);
     }
 
     #[test]

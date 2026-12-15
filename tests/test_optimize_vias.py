@@ -2933,8 +2933,8 @@ line toward a pad, against the route's length and the pad's repulsion."""
 PULLED_NEARER = 0.2
 """mm by which a pad's pull must bring a via nearer than it ends without,
 to tell the pull from settling noise. A measured margin: the route's via
-ends 0.38 mm nearer under PAD_PULL, and a ground via under RETURN_PARAMS
-0.98 mm nearer."""
+ends 0.32 mm nearer under PAD_PULL, and a ground via under RETURN_PARAMS
+0.87 mm nearer."""
 
 
 def pth(pad_id: str, net: str, at: tuple[float, float]) -> Pad:

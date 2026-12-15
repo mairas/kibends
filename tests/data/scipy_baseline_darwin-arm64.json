@@ -28,10 +28,10 @@
     "channel-1": {
       "termination": "converged",
       "iterations": 3,
-      "evaluations": 125,
+      "evaluations": 163,
       "chains": [
         {
-          "length": 20.43895343378012,
+          "length": 20.507384927760523,
           "clearance": 0.19999999999999996
         }
       ]
@@ -50,11 +50,11 @@
     "pad-row": {
       "termination": "converged",
       "iterations": 3,
-      "evaluations": 159,
+      "evaluations": 158,
       "chains": [
         {
-          "length": 10.238477957051012,
-          "clearance": 0.5938137184850875
+          "length": 10.29329103018552,
+          "clearance": 0.656724828056901
         }
       ]
     },
@@ -83,34 +83,34 @@
     "channel-pair": {
       "termination": "converged",
       "iterations": 2,
-      "evaluations": 91,
+      "evaluations": 114,
       "chains": [
         {
-          "length": 20.153853619034678,
+          "length": 20.187239625408818,
           "clearance": 0.19999999999999996
         },
         {
-          "length": 20.153853619034678,
+          "length": 20.187239625408818,
           "clearance": 0.19999999999999996
         }
       ],
-      "gap": 0.5356427534705046
+      "gap": 0.5356272943988973
     },
     "uneven-channel-pair": {
       "termination": "converged",
       "iterations": 2,
-      "evaluations": 110,
+      "evaluations": 108,
       "chains": [
         {
-          "length": 20.098937376048085,
+          "length": 20.128958801201907,
           "clearance": 0.19999999999999996
         },
         {
-          "length": 20.029768080133415,
-          "clearance": 0.5321600858596143
+          "length": 20.038476914108053,
+          "clearance": 0.5321345925966274
         }
       ],
-      "gap": 0.5356425924332275
+      "gap": 0.5356387185693616
     },
     "tent": {
       "termination": "converged",
@@ -609,130 +609,130 @@
     "via-grid-3x4": {
       "termination": "converged",
       "iterations": 6,
-      "evaluations": 811,
+      "evaluations": 743,
       "chains": [
         {
-          "length": 5.31703869830966,
+          "length": 5.387437332760825,
           "clearance": null
         },
         {
-          "length": 5.699772966367133,
+          "length": 5.642504432924652,
           "clearance": null
         },
         {
-          "length": 6.007455826071357,
+          "length": 6.019392731619161,
           "clearance": null
         },
         {
-          "length": 5.005026434146212,
+          "length": 5.014236085872656,
           "clearance": null
         },
         {
-          "length": 5.31600474541109,
+          "length": 5.3892129409244,
           "clearance": null
         },
         {
-          "length": 5.700821126618837,
+          "length": 5.640652267554808,
           "clearance": null
         },
         {
-          "length": 6.007455826071354,
+          "length": 6.019392731619527,
           "clearance": null
         },
         {
-          "length": 5.005026434146227,
+          "length": 5.014236085872837,
           "clearance": null
         },
         {
-          "length": 5.994378708564011,
+          "length": 6.00014332020138,
           "clearance": null
         },
         {
-          "length": 5.0057845399589365,
+          "length": 5.000027020979049,
           "clearance": null
         },
         {
-          "length": 6.000088389303513,
+          "length": 6.00011838698006,
           "clearance": null
         },
         {
-          "length": 5.000029046028281,
+          "length": 5.00002321552138,
           "clearance": null
         },
         {
-          "length": 5.994574079609165,
+          "length": 6.000481283506629,
           "clearance": null
         },
         {
-          "length": 5.0055878473291715,
+          "length": 4.999689645390906,
           "clearance": null
         },
         {
-          "length": 6.000088389303513,
+          "length": 6.00011838698007,
           "clearance": null
         },
         {
-          "length": 5.000029046028283,
+          "length": 5.000023215521382,
           "clearance": null
         },
         {
-          "length": 6.695025846156195,
+          "length": 6.693418749462355,
           "clearance": null
         },
         {
-          "length": 4.3207856415447035,
+          "length": 4.33470591683258,
           "clearance": null
         },
         {
-          "length": 6.005184480129221,
+          "length": 6.013996406273335,
           "clearance": null
         },
         {
-          "length": 5.005992195824885,
+          "length": 5.016945643610469,
           "clearance": null
         },
         {
-          "length": 6.69439583833153,
+          "length": 6.694386304141247,
           "clearance": null
         },
         {
-          "length": 4.321397638865424,
+          "length": 4.333734631897747,
           "clearance": null
         },
         {
-          "length": 6.005184480129221,
+          "length": 6.013996406272884,
           "clearance": null
         },
         {
-          "length": 5.00599219582489,
+          "length": 5.01694564361067,
           "clearance": null
         }
       ],
-      "gap": 0.7999601674414156,
+      "gap": 0.7999811013541236,
       "vias": [
         [
-          5.308504640688112,
-          -0.28553923876289494
+          5.371934561864003,
+          -0.3644531700167776
         ],
         [
-          29.30747046763354,
-          -0.2855357276263574
+          29.373783283560023,
+          -0.36435275022529257
         ],
         [
-          5.99427831460824,
-          1.1946056620102474
+          6.000027822052627,
+          1.1997673203775905
         ],
         [
-          29.994473521462776,
-          1.1943365149815663
+          30.000365511862427,
+          1.1998485878345748
         ],
         [
-          6.688449177566024,
-          2.671022718721298
+          6.681510611063715,
+          2.7448733146581143
         ],
         [
-          30.687819653514453,
-          2.671026647256994
+          30.682480735304257,
+          2.744794837026933
         ]
       ]
     },
@@ -872,62 +872,62 @@
     "pair-turning-back-150": {
       "termination": "converged",
       "iterations": 3,
-      "evaluations": 201,
+      "evaluations": 185,
       "chains": [],
       "gap": null,
       "pairs": [
         {
           "lengths": [
-            4.638499843886884,
-            5.554235393625983
+            5.392736097801786,
+            6.301572648169273
           ],
-          "clearance": 0.019598897583229746
+          "clearance": 0.31000273248333354
         }
       ]
     },
     "10 tracks between pad rows at 1 mm": {
       "termination": "converged",
       "iterations": 2,
-      "evaluations": 170,
+      "evaluations": 222,
       "chains": [
         {
-          "length": 30.035366694751993,
+          "length": 30.040678613004825,
           "clearance": null
         },
         {
-          "length": 30.035366694751975,
+          "length": 30.040678615146575,
           "clearance": null
         },
         {
-          "length": 30.03536669475202,
+          "length": 30.040678611000313,
           "clearance": null
         },
         {
-          "length": 30.03536669475188,
+          "length": 30.040678614692045,
           "clearance": null
         },
         {
-          "length": 30.03536669475216,
+          "length": 30.04067861114609,
           "clearance": null
         },
         {
-          "length": 30.035366694751673,
+          "length": 30.040678610703438,
           "clearance": null
         },
         {
-          "length": 30.035366694752124,
+          "length": 30.040678617611636,
           "clearance": null
         },
         {
-          "length": 30.035366694751758,
+          "length": 30.040678611314252,
           "clearance": null
         },
         {
-          "length": 30.03536669475143,
+          "length": 30.040678620293424,
           "clearance": null
         },
         {
-          "length": 30.035366694751744,
+          "length": 30.0406786191083,
           "clearance": null
         }
       ]

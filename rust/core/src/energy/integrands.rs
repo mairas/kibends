@@ -1,5 +1,23 @@
 //! The functions of distance the energy integrates, their slopes and their
 //! curvatures.
+//!
+//! An obstacle repels by a log barrier, P·(-ln(d/F) + d/F - 1) at gap d
+//! past the clearance boundary, weight P = `repulsion` and range F =
+//! `falloff_range` (`barrier`), whose push P·(1/d - 1/F) grows as the gap
+//! closes: copper rests with margin beyond clearance and reaches it only
+//! where something presses harder than the push the barrier can give. Below
+//! the standoff d₀ the barrier is continued along its tangent at d₀, so it
+//! stays finite at and inside clearance and its push is capped at
+//! P·(1/d₀ - 1/F); there the clearance hinge, weighted far more, is the
+//! wall. Its own tension presses a lone track against a corner of radius R
+//! with about 1/R per mm, below that cap where R exceeds its inverse, 0.04
+//! mm at P 0.5 and F 1 mm, so that it keeps margin around any corner it
+//! keeps clearance from; only other copper or a via's pull presses it to
+//! clearance.
+//!
+//! Vias of one net that spread push each other by the capped cubic
+//! P·(1 - d/F)³ instead (`falloff`), which has no wall, so that stitching
+//! vias spread without blocking each other.
 
 use super::EnergyParams;
 use crate::numeric::{clip, cube, maximum, minimum};
@@ -7,7 +25,7 @@ use crate::numeric::{clip, cube, maximum, minimum};
 /// A function of the distance to an obstacle, giving its value and slope.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Integrand {
-    /// Repulsion plus clearance, weighted.
+    /// The log barrier plus the clearance hinge, weighted.
     Obstacle {
         repulsion: f64,
         falloff_range: f64,
@@ -17,8 +35,8 @@ pub enum Integrand {
     /// The clearance hinge alone, weighted: for what only limits where a
     /// thing may go and does not repel it.
     Hinge { weight: f64, standoff: f64 },
-    /// The repulsion alone, weighted: for what pushes away without being a
-    /// wall.
+    /// The cubic falloff alone, weighted: for what pushes away without
+    /// being a wall.
     Repulsion { weight: f64, falloff_range: f64 },
 }
 
@@ -55,11 +73,12 @@ impl Integrand {
                 clearance_weight,
                 standoff,
             } => {
-                let (falloff_value, falloff_slope) = falloff(falloff_range, distance);
+                let (barrier_value, barrier_slope) =
+                    barrier(repulsion, falloff_range, standoff, distance);
                 let (hinge_value, hinge_slope) = hinge(standoff, distance);
                 (
-                    repulsion * falloff_value + clearance_weight * hinge_value,
-                    repulsion * falloff_slope + clearance_weight * hinge_slope,
+                    barrier_value + clearance_weight * hinge_value,
+                    barrier_slope + clearance_weight * hinge_slope,
                 )
             }
             Self::Hinge { weight, standoff } => {
@@ -102,7 +121,7 @@ impl Curvature {
     /// The curvature at `distance`.
     pub fn at(&self, distance: f64) -> f64 {
         let outside = maximum(distance, 0.0);
-        self.repulsion * falloff_curvature(self.falloff_range, outside)
+        self.repulsion * barrier_curvature(self.falloff_range, self.standoff, outside)
             + self.clearance_weight * hinge_curvature(self.standoff, outside)
     }
 }
@@ -141,11 +160,30 @@ impl Attraction {
     }
 }
 
+/// The log barrier of weight `repulsion` and range F = `falloff_range`,
+/// P·(-ln(d/F) + d/F - 1) on [d₀, F) with d₀ = `standoff`, 0 from F on,
+/// +∞ included, and its tangent at d₀ below d₀; 0 everywhere when P is 0
+/// or F is not beyond d₀.
+///
+/// Zero value and slope at F, so farther copper has no effect; its
+/// curvature jumps from P/F² to 0 there. The tangent keeps it finite at and
+/// inside clearance, its slope continuous at d₀ and constant below.
+pub fn barrier(repulsion: f64, falloff_range: f64, standoff: f64, distance: f64) -> (f64, f64) {
+    if repulsion == 0.0 || falloff_range <= standoff || distance >= falloff_range {
+        return (0.0, 0.0);
+    }
+    let at = maximum(distance, standoff);
+    let ratio = at / falloff_range;
+    let value = repulsion * (-libm::log(ratio) + ratio - 1.0);
+    let slope = repulsion * (1.0 / falloff_range - 1.0 / at);
+    (value + slope * (distance - at), slope)
+}
+
 /// (1 - d/range)³ on [0, range), 0 beyond, linear continuation below 0.
 ///
 /// Zero value and slope at range, so farther copper has no effect. Inside
-/// an obstacle the clearance hinge dominates; the linear continuation keeps
-/// the repulsion bounded there instead of growing cubically.
+/// an obstacle the linear continuation keeps it bounded instead of growing
+/// cubically.
 pub fn falloff(falloff_range: f64, distance: f64) -> (f64, f64) {
     let remaining = 1.0 - clip(distance, 0.0, falloff_range) / falloff_range;
     let boundary_slope = -3.0 / falloff_range;
@@ -170,11 +208,11 @@ pub fn hinge(standoff: f64, distance: f64) -> (f64, f64) {
     }
 }
 
-/// The second derivative of `falloff`: 0 where it is linear or 0.
-pub fn falloff_curvature(falloff_range: f64, distance: f64) -> f64 {
-    if distance >= 0.0 && distance < falloff_range {
-        let remaining = 1.0 - clip(distance, 0.0, falloff_range) / falloff_range;
-        6.0 / falloff_range.powi(2) * remaining
+/// The second derivative of `barrier` per unit weight: 1/d² on [d₀, F),
+/// 0 where it is linear or 0.
+pub fn barrier_curvature(falloff_range: f64, standoff: f64, distance: f64) -> f64 {
+    if distance >= standoff && distance < falloff_range {
+        1.0 / (distance * distance)
     } else {
         0.0
     }
@@ -209,7 +247,20 @@ mod tests {
 
     /// Distances across every part of the integrands: inside, at the
     /// boundary, within the standoff and the falloff, and beyond.
-    const SWEEP: [f64; 9] = [-0.5, -1e-3, 0.0, 0.05, 0.1, 0.199, 0.7, 1.4, 3.0];
+    const SWEEP: [f64; 11] = [-0.5, -1e-3, 0.0, 0.05, 0.1, 0.199, 0.3, 0.7, 1.0, 1.4, 3.0];
+
+    /// The barrier P·(-ln(d/F) + d/F - 1) and its slope P·(1/F - 1/d).
+    fn log_barrier(p: &EnergyParams, d: f64) -> (f64, f64) {
+        let x = d / p.falloff_range;
+        (
+            p.repulsion * (-libm::log(x) + x - 1.0),
+            p.repulsion * (1.0 / p.falloff_range - 1.0 / d),
+        )
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-12 * b.abs().max(1.0)
+    }
 
     fn central_slope(f: impl Fn(f64) -> f64, d: f64) -> f64 {
         (f(d + STEP) - f(d - STEP)) / (2.0 * STEP)
@@ -262,6 +313,120 @@ mod tests {
         let p = params();
         assert_eq!(Integrand::obstacle(&p).at(p.falloff_range), (0.0, 0.0));
         assert_eq!(Integrand::hinge(&p).at(p.standoff + 0.01), (0.0, -0.0));
+    }
+
+    #[test]
+    fn between_the_standoff_and_the_range_the_obstacle_is_the_log_barrier() {
+        let p = params();
+        let integrand = Integrand::obstacle(&p);
+        for d in [p.standoff, 0.3, 0.7, 1.0, 1.4] {
+            let (value, slope) = integrand.at(d);
+            let (barrier, barrier_slope) = log_barrier(&p, d);
+            assert!(close(value, barrier), "at {d}: {value} against {barrier}");
+            assert!(close(slope, barrier_slope), "at {d}: {slope}");
+            let curvature = Curvature::obstacle(&p).at(d);
+            let barrier_curvature = p.repulsion / (d * d);
+            let hinge = if d < p.standoff {
+                p.clearance_weight / p.standoff
+            } else {
+                0.0
+            };
+            assert!(
+                close(curvature, barrier_curvature + hinge),
+                "at {d}: {curvature}"
+            );
+        }
+    }
+
+    #[test]
+    fn below_the_standoff_the_barrier_is_its_tangent_there() {
+        let p = params();
+        let integrand = Integrand::obstacle(&p);
+        let hinge = Integrand::hinge(&p);
+        let (at_standoff, standoff_slope) = log_barrier(&p, p.standoff);
+        for d in [0.1, 1e-3, 0.0, -0.1, -0.5] {
+            let (value, slope) = integrand.at(d);
+            let (hinge_value, hinge_slope) = hinge.at(d);
+            let tangent = at_standoff + standoff_slope * (d - p.standoff);
+            assert!(value.is_finite() && slope.is_finite());
+            assert!(close(value, tangent + hinge_value), "at {d}: {value}");
+            assert!(
+                close(slope, standoff_slope + hinge_slope),
+                "at {d}: {slope}"
+            );
+        }
+        let hinge_alone = p.clearance_weight * hinge_curvature(p.standoff, 0.1);
+        assert_eq!(Curvature::obstacle(&p).at(0.1), hinge_alone);
+    }
+
+    #[test]
+    fn from_its_range_on_the_obstacle_is_zero() {
+        let p = params();
+        let integrand = Integrand::obstacle(&p);
+        let curvature = Curvature::obstacle(&p);
+        for d in [p.falloff_range, 2.0 * p.falloff_range, f64::INFINITY] {
+            let (value, slope) = integrand.at(d);
+            assert_eq!((value, slope.abs()), (0.0, 0.0), "at {d}");
+            assert_eq!(curvature.at(d), 0.0, "at {d}");
+        }
+    }
+
+    #[test]
+    fn without_room_beyond_the_standoff_or_a_weight_the_obstacle_is_the_hinge() {
+        let p = params();
+        for without in [
+            EnergyParams {
+                falloff_range: p.standoff,
+                ..p
+            },
+            EnergyParams {
+                falloff_range: p.standoff / 2.0,
+                ..p
+            },
+            EnergyParams {
+                repulsion: 0.0,
+                ..p
+            },
+        ] {
+            let obstacle = Integrand::obstacle(&without);
+            let hinge = Integrand::hinge(&without);
+            let curvature = Curvature::obstacle(&without);
+            for d in SWEEP {
+                assert_eq!(obstacle.at(d), hinge.at(d), "{without:?} at {d}");
+                let outside = maximum(d, 0.0);
+                let hinge_curvature =
+                    without.clearance_weight * hinge_curvature(without.standoff, outside);
+                assert_eq!(curvature.at(d), hinge_curvature, "{without:?} at {d}");
+            }
+        }
+    }
+
+    /// `Integrand::repulsion` of `params()` at -0.5, -1e-3, 0, 0.05, 0.1,
+    /// 0.199, 0.7, 1.4, 3 and +∞, as the cubic falloff gave them.
+    const CUBIC_REPULSION: [(f64, f64, f64); 10] = [
+        (-0.5, 1.4, -1.4),
+        (-1e-3, 0.7013999999999999, -1.4),
+        (0.0, 0.7, -1.4),
+        (0.05, 0.6323074074074073, -1.3082222222222222),
+        (0.1, 0.5691259259259259, -1.2195555555555555),
+        (0.199, 0.45672643872592583, -1.0531739555555553),
+        (0.7, 0.10619259259259264, -0.39822222222222237),
+        (1.4, 0.0002074074074074083, -0.00622222222222224),
+        (3.0, 0.0, -0.0),
+        (f64::INFINITY, 0.0, -0.0),
+    ];
+
+    #[test]
+    fn the_same_net_spread_keeps_the_cubic_falloff_to_the_bit() {
+        let repulsion = Integrand::repulsion(&params());
+        for (d, value, slope) in CUBIC_REPULSION {
+            let (got, got_slope) = repulsion.at(d);
+            assert_eq!(
+                (got.to_bits(), got_slope.to_bits()),
+                (value.to_bits(), slope.to_bits()),
+                "at {d}: {got}, {got_slope}"
+            );
+        }
     }
 
     #[test]

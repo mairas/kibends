@@ -185,15 +185,25 @@ class TestRepulsion:
 
     def test_value_and_slope_vanish_at_range(self) -> None:
         walls = Walls(half_gap=10.0)
-        just_inside = horizontal_edge(10.0 - FALLOFF_RANGE + 1e-4)
-        value, gradient = repulsion(walls)(just_inside, free(2))
-        assert value < 1e-10
-        assert np.abs(gradient).max() < 1e-6
+        at_range, at_range_gradient = repulsion(walls)(
+            horizontal_edge(10.0 - FALLOFF_RANGE), free(2)
+        )
+        assert at_range == 0.0
+        np.testing.assert_array_equal(at_range_gradient, 0.0)
+        # Just inside, the barrier's value on the 2 mm edge, (δ/F)² to
+        # leading order, falls off as the square of the depth δ, and its
+        # slope, δ/F² at each end, as δ.
+        depth = 1e-4
+        value, gradient = repulsion(walls)(
+            horizontal_edge(10.0 - FALLOFF_RANGE + depth), free(2)
+        )
+        assert value < 2 * (depth / FALLOFF_RANGE) ** 2
+        assert np.abs(gradient).max() < 2 * depth / FALLOFF_RANGE**2
 
-    def test_edge_at_constant_distance_integrates_falloff(self) -> None:
+    def test_edge_at_constant_distance_integrates_the_barrier(self) -> None:
         walls = Walls(half_gap=10.0)
         value, _ = repulsion(walls)(horizontal_edge(10.0 - FALLOFF_RANGE / 2), free(2))
-        assert value == pytest.approx(2.0 * (1 - 0.5) ** 3)
+        assert value == pytest.approx(2.0 * (-math.log(0.5) + 0.5 - 1))
 
     def test_continues_inside_obstacle(self) -> None:
         walls = Walls(half_gap=1.0)

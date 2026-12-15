@@ -96,7 +96,8 @@ pub struct EnergyParams {
     /// mm.
     pub falloff_range: f64,
     pub clearance_weight: f64,
-    /// Distance from the clearance boundary at which the hinge starts, mm.
+    /// Distance from the clearance boundary at which the hinge starts, and
+    /// below which the obstacle's log barrier is continued linearly, mm.
     pub standoff: f64,
     /// Interior quadrature points per edge, in addition to its endpoints.
     pub points_per_edge: usize,

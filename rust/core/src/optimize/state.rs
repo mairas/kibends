@@ -2252,9 +2252,9 @@ mod tests {
     const VIA_REACH: f64 = 0.5;
 
     /// Bursts that leave the problem, after its `k`th, `k` times `shorten`
-    /// shorter and `k` times `lower` lower in energy than the first burst
-    /// started: the members' free vertices drawn towards y = 0, then the
-    /// via moved along y. Each converges and reports `put_back` rejected
+    /// shorter and `drop` plus `k` times `lower` lower in energy than the
+    /// first burst started: the members' free vertices drawn towards y = 0,
+    /// then the via moved along y. Each converges and reports `put_back` rejected
     /// edges per member: with one or more, the moved-nothing rule never
     /// settles the problem, and the stall and level-off rules wait for
     /// `LEVEL_WINDOW` bursts. `moves` holds how far each burst moved the
@@ -2262,6 +2262,7 @@ mod tests {
     struct Aimed {
         shorten: f64,
         lower: f64,
+        drop: f64,
         put_back: usize,
         first: Option<(f64, f64)>,
         bursts: u32,
@@ -2273,6 +2274,7 @@ mod tests {
         Aimed {
             shorten,
             lower,
+            drop: 0.0,
             put_back: 1,
             first: None,
             bursts: 0,
@@ -2328,7 +2330,7 @@ mod tests {
                 x
             };
             let t = bisect(-VIA_REACH, VIA_REACH, |t| {
-                energy(&moved(t)) - (energy0 - k * self.lower)
+                energy(&moved(t)) - (energy0 - self.drop - k * self.lower)
             });
             self.moves.push(t.abs());
             Ok((
@@ -2350,13 +2352,14 @@ mod tests {
         }
     }
 
-    /// Copper of the via's own static field just below it, within the
-    /// repulsion's reach of its ring: the via's energy falls as it moves
-    /// up, and rises as it moves down.
+    /// Copper of the via's own static field below it, 0.8 mm off, within
+    /// the repulsion's reach of its ring: the via's energy falls as it
+    /// moves up, and rises as it moves down, gently enough that each aimed
+    /// burst moves it by more than `settled_change`.
     fn under_the_via() -> Arc<dyn Field> {
         Arc::new(Disc {
             cx: VIA_AT.x,
-            cy: VIA_AT.y - 0.8,
+            cy: VIA_AT.y - 0.9,
             radius: 0.1,
         })
     }
@@ -2500,12 +2503,14 @@ mod tests {
         let tolerance = settings().stall_tolerance;
         let window = settings().stall_window as f64;
         let mut p = problem(Arc::new(FreeSpace), 1.0, Some(under_the_via()));
+        // One fall in the first burst, so that the run's decrease is not
+        // round-off.
+        let mut bursts = Aimed {
+            drop: tolerance,
+            ..aimed(SHORTENING * tolerance / window, 0.0)
+        };
 
-        let outcome = run(
-            &mut p,
-            &mut aimed(SHORTENING * tolerance / window, 0.0),
-            CAP,
-        );
+        let outcome = run(&mut p, &mut bursts, CAP);
 
         // The stall rule's length side would keep it running; the energy,
         // the run's one goal, has levelled off.

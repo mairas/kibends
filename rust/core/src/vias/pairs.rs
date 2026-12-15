@@ -15,12 +15,15 @@
 //! own.
 //!
 //! - A ground via and a regular one: the full obstacle term
-//!   (`Integrand::obstacle`), repulsion and clearance hinge, at the
+//!   (`Integrand::obstacle`), log barrier and clearance hinge, at the
 //!   distance by which their centres are farther apart than they keep,
 //!   plus the attraction (`Attraction`), continued linearly below that
-//!   distance. Together they give each pair a neutral distance.
+//!   distance. Together they give each pair a neutral distance: one rest
+//!   beyond the standoff while the pull there, A·(1/(a + d₀)² - 1/C²) at
+//!   kept distance a, stays below the barrier's capped push
+//!   P·(1/d₀ - 1/F), and the clearance hinge beyond that.
 //! - Ground vias of two ground nets: the full obstacle term alone.
-//! - Vias of one net that spreads: the repulsion alone
+//! - Vias of one net that spreads: the repulsion alone, the cubic falloff
 //!   (`Integrand::repulsion`), beyond their rings and the netclass
 //!   clearance, so that stitching vias drawn toward a signal via spread
 //!   around it. It has no clearance hinge: their only limit stays
@@ -37,8 +40,9 @@
 //!   linearly below the closest barrel distance the hole rules allow
 //!   (`barrel_limit`). There is no obstacle term: the pad stays in the
 //!   moving via's static field, which keeps clearance from its copper, so
-//!   a via drawn to a pad settles where the field's repulsion balances the
-//!   pull, or against its clearance hinge.
+//!   a via drawn to a pad settles where the field's barrier balances the
+//!   pull, beyond the standoff while the pull there stays below the
+//!   barrier's capped push, or against its clearance hinge.
 //! - A via that spreads and a pad of its net: the repulsion alone, beyond
 //!   the via's ring and the larger netclass clearance, as two vias of one
 //!   net spread, with the barrel in place of the pad's ring.
