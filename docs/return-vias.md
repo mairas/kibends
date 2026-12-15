@@ -50,7 +50,7 @@ keep, and the pull ends at Attraction's range, centre to centre. That
 one rest needs the distance they must keep plus Repulsion's range to
 stay below Attraction's range. Two 0.6/0.3 mm vias at 0.127 mm clearance
 must keep their centres 0.727 mm apart, so at the default Attraction's
-range of 3 mm they rest with Repulsion's range up to about 2.3 mm; a
+range of 3 mm they rest with Repulsion's range below about 2.27 mm; a
 zone clearance that asks for more (below) lowers that. Past it the push
 outlasts the pull: the vias can be pushed apart beyond the pull's reach,
 and nothing draws them back. The defaults, 1 mm and 3 mm, are well
