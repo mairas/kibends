@@ -85,8 +85,8 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   at default settings (`OptimizerSettings()`, coarse levels included).
 - bus: tracks of different nets side by side, each case stopped after
   TIME_LIMIT seconds at each spacing unless it ends first. Five go through the optimizer
-  in free space with the scenarios' energy parameters and a repulsion of
-  0.5: ten Z-shaped tracks at 0.6 mm pitch, each as far from one neighbour
+  in free space with the scenarios' energy parameters and the default
+  repulsion: ten Z-shaped tracks at 0.6 mm pitch, each as far from one neighbour
   as from the other; the same with each track up to 0.03 mm off its pitch;
   262 chains of 5 mm for one outer iteration at the final spacing alone,
   to time setup and the
@@ -323,6 +323,7 @@ from kibends.optimize import (  # noqa: E402
     optimize,
     optimize_chains,
 )
+from kibends.present import DEFAULT_REPULSION  # noqa: E402
 from kibends.simplify import simplify_chains  # noqa: E402
 from kibends.snapshot import LayerSnapshot, PadKind, ViaZone  # noqa: E402
 from kibends.vias import StaticPad, ViaInput  # noqa: E402
@@ -1220,7 +1221,6 @@ BUS_JITTER = 0.03
 """How far off its pitch an unevenly placed track lies at most, mm."""
 BUS_SEED = 1
 """Seeds the uneven tracks' offsets, so that every run places them alike."""
-BUS_REPULSION = 0.5
 SHORT_CHAINS = 262
 FAR_TRACK = 50.0
 """How far below the chains of one net the chain of another lies, mm."""
@@ -1341,7 +1341,7 @@ def bus_run(
 ) -> Case:
     """The chains through the optimizer, and, if `simplified`, through
     simplification after it, timed in the note."""
-    params = replace(scenarios.PARAMS, repulsion=BUS_REPULSION)
+    params = replace(scenarios.PARAMS, repulsion=DEFAULT_REPULSION)
 
     def go() -> tuple[int, str]:
         result = optimize_chains(chains, params, settings, pair_gaps={})
@@ -1490,7 +1490,7 @@ class JointCase:
     params: EnergyParams
 
 
-JOINT_PARAMS = replace(scenarios.PARAMS, repulsion=BUS_REPULSION)
+JOINT_PARAMS = replace(scenarios.PARAMS, repulsion=DEFAULT_REPULSION)
 
 
 def joint_cases() -> dict[str, JointCase]:
