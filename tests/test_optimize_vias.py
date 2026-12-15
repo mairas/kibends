@@ -3025,6 +3025,155 @@ class TestStaticPads:
         assert math.dist(via.position, pad.position) > math.dist(start, pad.position)
 
 
+BARRIER_PARAMS = replace(scenarios.PARAMS, repulsion=0.5)
+"""Repulsion 0.5 over a 1 mm range with a 0.02 mm standoff, the pull's
+range the default."""
+REFERENCE_SIZE = (0.6, 0.3)
+"""A return-via pair's via diameter and drill, mm."""
+REFERENCE_CLEARANCE = 0.127
+NEAR_START = 0.03
+"""How far past the distance it keeps a via starts from near, mm."""
+FAR_SHORT = 0.1
+"""How far short of the repulsion's range a via starts from far, mm."""
+ATTRACTIONS = [0.25, 1.15, 3.0]
+"""Pulls from one that balances far out to one that, under a cubic
+repulsion, held the pair at its clearance."""
+SQUEEZED_ROOM = 0.4
+"""mm past their clearances a signal via has to share between its return
+via and a track, and between the track's sides."""
+
+
+def sized(
+    via_id: str, net: str, at: tuple[float, float], size: tuple[float, float]
+) -> Via:
+    return Via(via_id, net, at, *size, ("F.Cu", "B.Cu"))
+
+
+def free_via(via: Via, clearance: float) -> ViaInput:
+    """`via` moving in free space, a ground via if it is on GND."""
+    ground = via.net == "GND"
+    return ViaInput(
+        via, (), FreeSpace(), clearance, ground=ground, spreads=ground, own_vias=()
+    )
+
+
+def free_pair(
+    size: tuple[float, float], params: EnergyParams, gap: float
+) -> tuple[float, float]:
+    """A signal via and a GND via of `size` at REFERENCE_CLEARANCE, both
+    moving, started `gap` past the distance they keep: that distance, and
+    the one between their centres where they end."""
+    signal = free_via(sized("s", "SIG", (0.0, 0.0), size), REFERENCE_CLEARANCE)
+    ground = free_via(sized("g", "GND", (0.0, 0.0), size), REFERENCE_CLEARANCE)
+    kept = via_via_inflation(
+        signal.via, ground.via, lambda _: REFERENCE_CLEARANCE, pair_gaps={}
+    )
+    assert kept is not None
+    ground = replace(ground, via=replace(ground.via, position=(0.0, kept + gap)))
+    result = optimize_chains(
+        (far_chain(),), params, COARSE, [signal, ground], pair_gaps={}
+    )
+    a, b = (v.position for v in result.vias)
+    return kept, math.dist(a, b)
+
+
+def starts(params: EnergyParams) -> list[float]:
+    return [NEAR_START, params.falloff_range - FAR_SHORT]
+
+
+class TestBarrier:
+    """Copper rests with margin beyond what it keeps, and reaches it only
+    when pressed harder than the barrier's capped push."""
+
+    @pytest.mark.parametrize("attraction", ATTRACTIONS)
+    @pytest.mark.parametrize("start", [0, 1], ids=["near", "far"])
+    def test_a_free_return_pair_settles_at_its_neutral_distance(
+        self, attraction: float, start: int
+    ) -> None:
+        params = replace(BARRIER_PARAMS, attraction=attraction)
+
+        kept, distance = free_pair(REFERENCE_SIZE, params, starts(params)[start])
+
+        assert distance == pytest.approx(neutral_distance(params, kept), abs=SETTLED)
+        assert distance > kept + params.standoff
+
+    def test_pulled_past_the_barrier_s_cap_a_pair_rests_within_the_standoff(
+        self,
+    ) -> None:
+        size = (0.4, 0.2)
+        p = BARRIER_PARAMS
+        kept, _ = free_pair(size, p, NEAR_START)
+        cap = p.repulsion * (1 / p.standoff - 1 / p.falloff_range)
+        pull = 1 / (kept + p.standoff) ** 2 - 1 / p.attraction_range**2
+        params = replace(p, attraction=1.05 * cap / pull)
+
+        _, distance = free_pair(size, params, NEAR_START)
+
+        assert kept - INSIDE_TOLERANCE <= distance <= kept + params.standoff
+
+    def test_a_regular_via_drawn_to_a_ground_pad_rests_with_margin(self) -> None:
+        params = replace(BARRIER_PARAMS, attraction=3.0)
+        pad = pth("p", "GND", (0.0, 0.0))
+        probe = sized("s", "SIG", (0.0, PTH_COPPER), REFERENCE_SIZE)
+        field = pad_field(probe, pad)
+
+        def gap(at: tuple[float, float]) -> float:
+            return float(field.signed_distance(np.array([at]))[0][0])
+
+        kept = PTH_COPPER - gap(probe.position)
+
+        def rest(start: float) -> float:
+            at = (0.0, kept + start)
+            given = replace(
+                free_via(replace(probe, position=at), scenarios.PAIR_CLEARANCE),
+                field=field,
+            )
+            result = optimize_chains(
+                (far_chain(),),
+                params,
+                COARSE,
+                [given],
+                static_pads=[standing(pad, True)],
+                pair_gaps={},
+            )
+            (via,) = result.vias
+            return gap(via.position)
+
+        near, far = (rest(start) for start in starts(params))
+
+        assert near > params.standoff
+        assert far == pytest.approx(near, abs=SETTLED)
+
+    def test_a_signal_via_squeezed_by_a_track_keeps_margin_on_both_sides(
+        self,
+    ) -> None:
+        params = replace(BARRIER_PARAMS, attraction=1.15)
+        ground = static_ground("g", (0.0, 0.0))
+        # A pinned track around the signal via's way: its top presses the
+        # via toward its return via, and its sides keep it from sliding off
+        # to rest beside the return via where the top does not reach.
+        top = scenarios.VIA_TO_VIA + scenarios.VIA_TO_CHAIN + SQUEEZED_ROOM
+        side = scenarios.VIA_TO_CHAIN + SQUEEZED_ROOM
+        pocket = [(-side, -1.0), (-side, top), (side, top), (side, -1.0)]
+        track = selected("T", "T", FreeSpace(), *pocket)
+        track = replace(track, fixed=np.ones(len(pocket), dtype=bool))
+        at = (0.0, scenarios.VIA_TO_VIA + SQUEEZED_ROOM / 2)
+        signal = free_via(
+            scenarios.through_via("s", "SIG", at), scenarios.PAIR_CLEARANCE
+        )
+
+        result = optimize_chains(
+            (track,), params, COARSE, [signal], static_vias=[ground], pair_gaps={}
+        )
+
+        (via,) = result.vias
+        apart = math.dist(via.position, ground.via.position)
+        to_track = to_polyline(via.position, np.array(pocket))
+        assert apart < neutral_distance(params, scenarios.VIA_TO_VIA) - SETTLED
+        assert apart - scenarios.VIA_TO_VIA > params.standoff
+        assert to_track - scenarios.VIA_TO_CHAIN > params.standoff
+
+
 STITCHING_PITCH = 1.27
 STITCHING_COUNT = 3
 SIGNAL_KEEPOUT = 0.85

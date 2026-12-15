@@ -806,6 +806,60 @@ mod tests {
         }
     }
 
+    /// Where along r the energy of a 0.6/0.3 mm ground via moving at
+    /// (r, 0) beside a regular one standing at the origin, both at 0.127 mm
+    /// clearance, has a local minimum, sampled every 0.1 µm from the
+    /// distance they keep to it plus the range; and that distance. P 0.5,
+    /// F 1.0, a 0.02 mm standoff and attraction weight `attraction`.
+    fn reference_rests(attraction: f64) -> (Vec<f64>, f64) {
+        let params = EnergyParams {
+            repulsion: 0.5,
+            falloff_range: 1.0,
+            clearance_weight: 50.0,
+            standoff: 0.02,
+            points_per_edge: 3,
+            attraction,
+            attraction_range: DEFAULT_ATTRACTION_RANGE,
+        };
+        let at_clearance = |given: PairVia| PairVia {
+            clearance: 0.127,
+            ..given
+        };
+        let signal = at_clearance(via("s", "SIG", false, 0.0));
+        let pairs = ViaPairs::new(
+            vec![at_clearance(via("g", "GND", true, 0.0))],
+            &[HashMap::new()],
+            vec![signal.clone()],
+            Vec::new(),
+            &params,
+            HOLES,
+        );
+        let apart = pairs.kept(0, &signal.via, signal.clearance).expect("kept");
+        let steps = 10_000;
+        let r = |i: usize| apart + params.falloff_range * i as f64 / steps as f64;
+        let energy: Vec<f64> = (0..=steps)
+            .map(|i| pairs.energy(&[V2::new(r(i), 0.0)]).0)
+            .collect();
+        let rests = (1..steps)
+            .filter(|&i| energy[i] < energy[i - 1] && energy[i] <= energy[i + 1])
+            .map(r)
+            .collect();
+        (rests, apart)
+    }
+
+    #[test]
+    fn a_return_pair_has_one_rest_beyond_the_standoff() {
+        for attraction in [0.25, 1.15, 3.0] {
+            let (rests, apart) = reference_rests(attraction);
+            assert_eq!(rests.len(), 1, "attraction {attraction}: {rests:?}");
+            assert!(
+                rests[0] > apart + 0.02,
+                "attraction {attraction}: {} past {apart}",
+                rests[0] - apart
+            );
+        }
+    }
+
     /// A pad of `net` with its centre at (x, 0) and a hole of `drill` mm.
     fn pad(net: &str, ground: bool, x: f64, drill: f64) -> PairPad {
         PairPad {
