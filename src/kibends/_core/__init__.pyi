@@ -1526,7 +1526,8 @@ def obstacle_curvature(params: energy.EnergyParams) -> Curvature:
 
 def obstacle_integrand(params: energy.EnergyParams) -> Integrand:
     r"""
-    Repulsion plus clearance, weighted, and its slope, at given distances.
+    The log barrier plus the clearance hinge, weighted, and its slope, at
+    given distances.
     """
 
 def obstacle_reach(params: energy.EnergyParams) -> builtins.float:
@@ -1571,8 +1572,8 @@ def quadrature_points(points: numpy.typing.NDArray[numpy.float64], points_per_ed
 
 def repulsion_integrand(params: energy.EnergyParams) -> Integrand:
     r"""
-    The repulsion of `obstacle_integrand` alone, weighted: for what pushes
-    away without being a wall.
+    The cubic falloff alone, weighted: for what pushes away without being a
+    wall (vias of one net that spread).
     """
 
 def resample(points: numpy.typing.NDArray[numpy.float64], fixed: numpy.typing.NDArray[numpy.bool_], spacing: builtins.float) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.bool_]]:

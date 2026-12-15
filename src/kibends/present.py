@@ -58,14 +58,14 @@ from kibends.unhop import UnhopReport
 
 # Keeps the track gaps that the capped cubic gave at 0.5: on the buses of
 # scripts/benchmark.py the median gap past clearance is within 3 % of it and
-# the Z buses within 0.02 mm of its length.
+# the Z buses within 0.025 mm of its length.
 DEFAULT_REPULSION = 0.3
 DEFAULT_RANGE = 1.0
 # With nothing else near, a ground via and a signal via of 0.6/0.3 mm at
 # 0.127 mm clearance rest 0.30 mm past the distance they keep, a pair of
 # 0.4/0.2 mm 0.16 mm and one of 0.8/0.4 mm 0.47 mm past it. A via's tracks
 # hold it farther: a signal via on a straight route with a return via 1.5 mm
-# across it ends 1.43 mm from it, 0.61 mm beyond the clearance, the route
+# across it ends 1.43 mm from it, 0.63 mm beyond the clearance, the route
 # 0.0015 mm shorter than without attraction. Stitching grids that routes
 # cross settled in 11 to 16 iterations, as scripts/benchmark.py measured.
 DEFAULT_ATTRACTION = 0.84
