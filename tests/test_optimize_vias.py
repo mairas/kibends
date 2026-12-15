@@ -3028,9 +3028,16 @@ class TestStaticPads:
 BARRIER_PARAMS = replace(scenarios.PARAMS, repulsion=0.5)
 """Repulsion 0.5 over a 1 mm range with a 0.02 mm standoff, the pull's
 range the default."""
+DEFAULT_PARAMS = cli.smooth_options(cli.parse_args(["smooth"])).params
 REFERENCE_SIZE = (0.6, 0.3)
 """A return-via pair's via diameter and drill, mm."""
 REFERENCE_CLEARANCE = 0.127
+REFERENCE_MARGIN = 0.3
+"""mm past the distance it keeps at which the defaults rest a free
+REFERENCE_SIZE pair at REFERENCE_CLEARANCE."""
+MARGIN_TOLERANCE = 0.01
+"""mm either side of REFERENCE_MARGIN that the defaults' rounded weights
+may leave it."""
 NEAR_START = 0.03
 """How far past the distance it keeps a via starts from near, mm."""
 FAR_SHORT = 0.1
@@ -3097,6 +3104,18 @@ class TestBarrier:
         assert distance == pytest.approx(neutral_distance(params, kept), abs=SETTLED)
         assert distance > kept + params.standoff
 
+    @pytest.mark.parametrize("start", [0, 1], ids=["near", "far"])
+    def test_at_the_defaults_a_free_return_pair_rests_at_the_reference_margin(
+        self, start: int
+    ) -> None:
+        params = DEFAULT_PARAMS
+
+        kept, distance = free_pair(REFERENCE_SIZE, params, starts(params)[start])
+
+        neutral = neutral_distance(params, kept)
+        assert distance == pytest.approx(neutral, abs=SETTLED)
+        assert neutral - kept == pytest.approx(REFERENCE_MARGIN, abs=MARGIN_TOLERANCE)
+
     def test_pulled_past_the_barrier_s_cap_a_pair_rests_within_the_standoff(
         self,
     ) -> None:
@@ -3111,8 +3130,14 @@ class TestBarrier:
 
         assert kept - INSIDE_TOLERANCE <= distance <= kept + params.standoff
 
-    def test_a_regular_via_drawn_to_a_ground_pad_rests_with_margin(self) -> None:
-        params = replace(BARRIER_PARAMS, attraction=3.0)
+    @pytest.mark.parametrize(
+        "params",
+        [replace(BARRIER_PARAMS, attraction=3.0), DEFAULT_PARAMS],
+        ids=["pulled hard", "defaults"],
+    )
+    def test_a_regular_via_drawn_to_a_ground_pad_rests_with_margin(
+        self, params: EnergyParams
+    ) -> None:
         pad = pth("p", "GND", (0.0, 0.0))
         probe = sized("s", "SIG", (0.0, PTH_COPPER), REFERENCE_SIZE)
         field = pad_field(probe, pad)
@@ -3221,7 +3246,6 @@ def crossed_stitching() -> tuple[list[ChainInput], list[ViaInput]]:
     return chains, vias
 
 
-DEFAULT_PARAMS = cli.smooth_options(cli.parse_args(["smooth"])).params
 STITCHED_SETTINGS = replace(
     DEFAULT_SETTINGS, burst_maxiter=20, max_iterations=12, settled_change=0.0
 )

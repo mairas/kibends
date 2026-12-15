@@ -191,12 +191,12 @@ RETURN_SETTLED = 0.01
 return via settle, and by more than which the default's pull must bring
 them nearer for "nearer" to be told apart from where they settle. A
 measured margin, not a placement a user needs: on `return_via_board` they
-settle within 0.005 mm of the balance, and the default brings them over
-0.2 mm nearer."""
+settle within 0.005 mm of the balance, and the default brings them 0.18
+mm nearer or more."""
 BALANCED = "--attraction=0.25"
 """The argument for a weight whose pull stays below the push beyond the
 clearance and standoff of `return_via_board`'s vias, so that they balance
-about 1.69 mm apart; the default pulls harder."""
+about 1.62 mm apart; the default pulls harder."""
 RETURN_TRADED = 0.01
 """mm the default's pull may lengthen a route by to bring its via nearer a
 return via, against the run without attraction: a length no signal on a

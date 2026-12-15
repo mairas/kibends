@@ -10,10 +10,10 @@
 //! stays finite at and inside clearance and its push is capped at
 //! P·(1/d₀ - 1/F); there the clearance hinge, weighted far more, is the
 //! wall. Its own tension presses a lone track against a corner of radius R
-//! with about 1/R per mm, below that cap where R exceeds its inverse, 0.04
-//! mm at P 0.5 and F 1 mm, so that it keeps margin around any corner it
-//! keeps clearance from; only other copper or a via's pull presses it to
-//! clearance.
+//! with about 1/R per mm, below that cap where R exceeds its inverse, 0.07
+//! mm at the default P 0.3 and F 1 mm, so that it keeps margin around any
+//! corner it keeps clearance from; only other copper or a via's pull
+//! presses it to clearance.
 //!
 //! Vias of one net that spread push each other by the capped cubic
 //! P·(1 - d/F)³ instead (`falloff`), which has no wall, so that stitching

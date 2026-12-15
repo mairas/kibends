@@ -660,7 +660,7 @@ class TestEditing:
 
         w.restore.click()
 
-        assert w.edits[Field.REPULSION].text() == "0.5"
+        assert w.edits[Field.REPULSION].text() == PanelFields().repulsion
         assert w.edits[Field.TIME_LIMIT].text() == "5"
         assert w.edits[Field.MAX_ITERATIONS].text() == "350"
         assert not w.weight_by_width.isChecked()
