@@ -371,15 +371,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--repulsion",
         type=_non_negative,
         metavar="WEIGHT",
-        help="Weight of keeping away from other copper, relative to length; "
-        f"0 disables it (default: {_FROM_FILE}{DEFAULT_REPULSION:g})",
+        help="Weight of keeping away from other nets' copper, relative to "
+        "length: copper rests with a margin beyond its clearance, which more "
+        f"repulsion widens; 0 disables it (default: {_FROM_FILE}"
+        f"{DEFAULT_REPULSION:g})",
     )
     smooth_parser.add_argument(
         "--range",
         type=_positive,
         metavar="MM",
         help="Distance beyond the required clearance at which repulsion fades "
-        f"to zero (default: {_FROM_FILE}{DEFAULT_RANGE:g})",
+        f"to zero, and so the widest margin it keeps (default: {_FROM_FILE}"
+        f"{DEFAULT_RANGE:g})",
     )
     smooth_parser.add_argument(
         "--attraction",
