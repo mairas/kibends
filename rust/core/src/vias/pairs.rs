@@ -21,7 +21,10 @@
 //!   distance. Together they give each pair a neutral distance: one rest
 //!   beyond the standoff while the pull there, A·(1/(a + d₀)² - 1/C²) at
 //!   kept distance a, stays below the barrier's capped push
-//!   P·(1/d₀ - 1/F), and the clearance hinge beyond that.
+//!   P·(1/d₀ - 1/F), and the clearance hinge beyond that. The one rest
+//!   also needs a + F below C: the pull ends at centre distance C, the
+//!   barrier only at gap F, so past that the push outlasts the pull and
+//!   can drive the pair apart, out of the pull's reach.
 //! - Ground vias of two ground nets: the full obstacle term alone.
 //! - Vias of one net that spreads: the repulsion alone, the cubic falloff
 //!   (`Integrand::repulsion`), beyond their rings and the netclass

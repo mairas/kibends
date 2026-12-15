@@ -39,10 +39,22 @@ centre to centre, pull each other (3 mm by default). Each still keeps its
 clearance from the other, and the push that keeps all copper away from
 other nets' copper (Repulsion) holds them apart before that: it grows as
 the gap closes, so two vias with nothing else near rest at one distance
-beyond their clearance, wherever they start. The gap they keep past the
-distance they must keep grows with the via size, since the pull acts
-between their centres and the push on the gap between their copper. The
-gap is always less than Repulsion's range.
+beyond their clearance, wherever they start, as long as the push ends
+before the pull does (below). The gap they keep past the distance they
+must keep grows with the via size, since the pull acts between their
+centres and the push on the gap between their copper, and stays less
+than Repulsion's range.
+
+The push reaches Repulsion's range beyond the distance the vias must
+keep, and the pull ends at Attraction's range, centre to centre. That
+one rest needs the distance they must keep plus Repulsion's range to
+stay below Attraction's range. Two 0.6/0.3 mm vias at 0.127 mm clearance
+must keep their centres 0.727 mm apart, so at the default Attraction's
+range of 3 mm they rest with Repulsion's range up to about 2.3 mm; a
+zone clearance that asks for more (below) lowers that. Past it the push
+outlasts the pull: the vias can be pushed apart beyond the pull's reach,
+and nothing draws them back. The defaults, 1 mm and 3 mm, are well
+inside.
 
 A pad pulls a via of the other kind in the same way, but the distance runs
 from the via's centre to the wall of the pad's hole, so a large pin
