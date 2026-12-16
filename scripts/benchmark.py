@@ -84,10 +84,11 @@ around each burst, the guard and, through a fake KiCad, simplifying.
 - scenarios: the cases of `tests/scenarios.py`, each through the optimizer
   at default settings (`OptimizerSettings()`, coarse levels included).
 - bus: tracks of different nets side by side, each case stopped after
-  TIME_LIMIT seconds at each spacing unless it ends first. Five go through the optimizer
-  in free space with the scenarios' energy parameters and the default
-  repulsion: ten Z-shaped tracks at 0.6 mm pitch, each as far from one neighbour
-  as from the other; the same with each track up to 0.03 mm off its pitch;
+  TIME_LIMIT seconds at each spacing unless it ends first. Five go through
+  the optimizer in free space with the scenarios' energy parameters and the
+  default repulsion and range: ten Z-shaped tracks at 0.6 mm pitch, each as
+  far from one neighbour as from the other; the same with each track up to
+  0.03 mm off its pitch;
   262 chains of 5 mm for one outer iteration at the final spacing alone,
   to time setup and the
   work around a burst among many chains; the same, then simplified, the
@@ -323,7 +324,7 @@ from kibends.optimize import (  # noqa: E402
     optimize,
     optimize_chains,
 )
-from kibends.present import DEFAULT_REPULSION  # noqa: E402
+from kibends.present import DEFAULT_RANGE, DEFAULT_REPULSION  # noqa: E402
 from kibends.simplify import simplify_chains  # noqa: E402
 from kibends.snapshot import LayerSnapshot, PadKind, ViaZone  # noqa: E402
 from kibends.vias import StaticPad, ViaInput  # noqa: E402
@@ -1341,7 +1342,9 @@ def bus_run(
 ) -> Case:
     """The chains through the optimizer, and, if `simplified`, through
     simplification after it, timed in the note."""
-    params = replace(scenarios.PARAMS, repulsion=DEFAULT_REPULSION)
+    params = replace(
+        scenarios.PARAMS, repulsion=DEFAULT_REPULSION, falloff_range=DEFAULT_RANGE
+    )
 
     def go() -> tuple[int, str]:
         result = optimize_chains(chains, params, settings, pair_gaps={})
@@ -1490,7 +1493,9 @@ class JointCase:
     params: EnergyParams
 
 
-JOINT_PARAMS = replace(scenarios.PARAMS, repulsion=DEFAULT_REPULSION)
+JOINT_PARAMS = replace(
+    scenarios.PARAMS, repulsion=DEFAULT_REPULSION, falloff_range=DEFAULT_RANGE
+)
 
 
 def joint_cases() -> dict[str, JointCase]:
