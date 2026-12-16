@@ -56,20 +56,22 @@ from kibends.settings import FileSettings, Settings, SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import UnhopReport
 
-# Keeps the track gaps that the capped cubic gave at 0.5: on the buses of
-# scripts/benchmark.py the median gap past clearance is within 3 % of it and
-# the Z buses within 0.025 mm of its length.
-DEFAULT_REPULSION = 0.3
-DEFAULT_RANGE = 1.0
-# With nothing else near, a ground via and a signal via of 0.6/0.3 mm at
-# 0.127 mm clearance rest 0.30 mm past the distance they keep, a pair of
-# 0.4/0.2 mm 0.16 mm and one of 0.8/0.4 mm 0.47 mm past it. A via's tracks
-# hold it farther: at 0.2 mm clearance a signal via on a straight route with
-# a return via 1.5 mm across it ends 1.43 mm from it, 0.63 mm beyond the
-# clearance, the route 0.0015 mm shorter than without attraction. Stitching
-# grids that routes cross settled in 11 to 16 iterations, as
-# scripts/benchmark.py measured.
-DEFAULT_ATTRACTION = 0.84
+# Chosen on real boards: they spread tracks so that copper fills reach
+# between them. On the Z buses of scripts/benchmark.py, at 0.6 mm pitch, the
+# median gap past clearance is 1.32 mm and the tracks shorten by 0.2 %; a
+# 90° corner around a pad bends at about 2.05 mm.
+DEFAULT_REPULSION = 1.0
+DEFAULT_RANGE = 1.5
+# Chosen on real boards, with the repulsion above. With nothing else near, a
+# ground via and a signal via of 0.6/0.3 mm at 0.127 mm clearance rest
+# 0.21 mm past the distance they keep, a pair of 0.4/0.2 mm 0.10 mm and one
+# of 0.8/0.4 mm 0.40 mm past it. A via's tracks hold it farther: at 0.2 mm
+# clearance a signal via on a straight route with a return via 1.5 mm
+# across it ends 1.66 mm from it, 0.86 mm past the distance they keep, the
+# route 0.019 mm shorter than without attraction. Stitching grids that
+# routes cross settled in 11 to 19 iterations, as scripts/benchmark.py
+# measured.
+DEFAULT_ATTRACTION = 4.0
 # Not user-facing: the clearance hinge only shapes the approach to the
 # clearance boundary, which the burst's edge check keeps edges from newly
 # crossing.

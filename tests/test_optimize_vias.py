@@ -3032,12 +3032,12 @@ DEFAULT_PARAMS = cli.smooth_options(cli.parse_args(["smooth"])).params
 REFERENCE_SIZE = (0.6, 0.3)
 """A return-via pair's via diameter and drill, mm."""
 REFERENCE_CLEARANCE = 0.127
-REFERENCE_MARGIN = 0.3
+REFERENCE_MARGIN = 0.21
 """mm past the distance it keeps at which the defaults rest a free
-REFERENCE_SIZE pair at REFERENCE_CLEARANCE."""
+REFERENCE_SIZE pair at REFERENCE_CLEARANCE, rounded."""
 MARGIN_TOLERANCE = 0.01
-"""mm either side of REFERENCE_MARGIN that the defaults' rounded weights
-may leave it."""
+"""mm either side of REFERENCE_MARGIN that the rest may lie, for its
+rounding."""
 NEAR_START = 0.03
 """How far past the distance it keeps a via starts from near, mm."""
 FAR_SHORT = 0.1
