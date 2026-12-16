@@ -36,28 +36,71 @@ and pads with no net take no part.
 
 A ground via and a signal via within the attraction range of each other,
 centre to centre, pull each other (3 mm by default). Each still keeps its
-clearance from the other. The tracks and copper around a via hold it well
-beyond its clearance: with the defaults, a signal via on a straight route
-with a return via 1.5 mm across moves about 0.13 mm toward it, and the
-route grows by a few micrometres. Two vias with nothing else near settle
-just beyond their clearance.
+clearance from the other, and the push that keeps all copper away from
+other nets' copper (Repulsion) holds them apart before that: it grows as
+the gap closes, so two vias with nothing else near rest at one distance
+beyond their clearance, wherever they start, as long as the push ends
+before the pull does (below). The gap they keep past the distance they
+must keep grows with the via size, since the pull acts between their
+centres and the push on the gap between their copper, and stays less
+than Repulsion's range.
+
+The push reaches Repulsion's range beyond the distance the vias must
+keep, and the pull ends at Attraction's range, centre to centre. That
+one rest needs the distance they must keep plus Repulsion's range to
+stay below Attraction's range. Two 0.6/0.3 mm vias at 0.127 mm clearance
+must keep their centres 0.727 mm apart, so at the default Attraction's
+range of 3 mm they rest with Repulsion's range below about 2.27 mm; a
+zone clearance that asks for more (below) lowers that. Past it the push
+outlasts the pull: the vias can be pushed apart beyond the pull's reach,
+and nothing draws them back. The defaults, 1 mm and 3 mm, are well
+inside.
 
 A pad pulls a via of the other kind in the same way, but the distance runs
 from the via's centre to the wall of the pad's hole, so a large pin
 reaches as far beyond its hole as a via does beyond its centre. A pad only
-pulls: the via keeps its clearance from the pad's copper as from any other
-copper, and one drawn toward a pad may settle pressed against that
-clearance instead of at a balance.
+pulls: the via keeps its clearance from the pad's copper and hole as from
+any other copper, and rests where that push balances the pull.
+
+Where the ground via stays in a zone of its net
+([Vias in zones](selection.md#vias-in-zones)), the zone's fill must keep
+its clearance from the signal via, and the gap is measured from the
+distance that asks for, where it is more than the netclass and hole rules
+ask. For the vias below, KiCad's default zone clearance of 0.5 mm asks for
+more; a zone clearance of 0.2 mm does not, and changes nothing.
+
+With the defaults, a signal via and a ground via with nothing else near,
+or a signal via beside a ground pad 1.7 mm across with a 1 mm hole, rest
+this far past the distance they must keep, in mm:
+
+| Vias, diameter/drill | Netclass clearance | Two vias | Ground via in a 0.5 mm zone | Signal via beside a ground pad |
+|---|---|---|---|---|
+| 0.4/0.2 mm | 0.127 mm | 0.16 | 0.39 | 0.28 |
+| 0.4/0.2 mm | 0.2 mm | 0.20 | 0.39 | 0.32 |
+| 0.6/0.3 mm | 0.127 mm | 0.30 | 0.47 | 0.34 |
+| 0.6/0.3 mm | 0.2 mm | 0.36 | 0.47 | 0.41 |
+| 0.8/0.4 mm | 0.127 mm | 0.47 | 0.55 | 0.43 |
+| 0.8/0.4 mm | 0.2 mm | 0.53 | 0.55 | 0.49 |
+
+The tracks and copper around a via move it from there. A signal via on a
+straight route with a return via 1.5 mm across moves about 0.07 mm toward
+it, to 1.43 mm, where the two vias alone would rest 1.16 mm apart, and the
+route ends about 1.5 µm shorter than with Attraction 0.
+Copper or tracks that press a via toward the other shorten the gap, down
+to the clearance where space is tight.
 
 Raise Attraction to draw vias closer against the copper and tracks around
-them, or lower it to let them balance farther apart.
+them, or lower it to let them balance farther apart. More Repulsion or a
+longer range holds them farther apart too, along with all other copper.
 
 ## Stitching vias spread apart
 
 Ground vias of one net push each other apart, within the repulsion range
-beyond their rings and clearance. So do the vias of any other net with a
-copper zone, such as a power plane on one inner layer; toward vias of
-other nets they stay signal vias. Stitching vias drawn toward a signal via
+beyond their rings and clearance, as hard as Repulsion sets. So do the
+vias of any other net with a copper zone, such as a power plane on one
+inner layer; toward vias of other nets they stay signal vias. Unlike the
+push from other nets' copper, this one stays bounded as the vias close
+in, so they spread without walling each other off. Stitching vias drawn toward a signal via
 then spread around it instead of bunching up. A selected grid of ground
 stitching vias that is denser than that spreads, as far as the zones it
 connects to allow, and moves out of the way of signal routes that pass

@@ -56,17 +56,20 @@ from kibends.settings import FileSettings, Settings, SettingsError
 from kibends.snapshot import SelectionError
 from kibends.unhop import UnhopReport
 
-DEFAULT_REPULSION = 0.5
+# Keeps the track gaps that the capped cubic gave at 0.5: on the buses of
+# scripts/benchmark.py the median gap past clearance is within 3 % of it and
+# the Z buses within 0.025 mm of its length.
+DEFAULT_REPULSION = 0.3
 DEFAULT_RANGE = 1.0
-# Chosen from runs on real boards. A via's tracks hold it well beyond its
-# clearance: a signal via on a straight route with a return via 1.5 mm
-# across it ends 1.37 mm from it, 0.57 mm beyond the clearance, the route
-# 0.0033 mm longer than without attraction. With nothing else near, a pair
-# of 0.4 mm or 0.6 mm vias settles about 0.02 mm beyond its clearance,
-# since the pull beats the repulsion's push at every distance past it. Stitching
-# grids that routes cross settled in 11 to 51 iterations, against 16 to 32
-# at 0.25, as scripts/benchmark.py measured.
-DEFAULT_ATTRACTION = 1.15
+# With nothing else near, a ground via and a signal via of 0.6/0.3 mm at
+# 0.127 mm clearance rest 0.30 mm past the distance they keep, a pair of
+# 0.4/0.2 mm 0.16 mm and one of 0.8/0.4 mm 0.47 mm past it. A via's tracks
+# hold it farther: at 0.2 mm clearance a signal via on a straight route with
+# a return via 1.5 mm across it ends 1.43 mm from it, 0.63 mm beyond the
+# clearance, the route 0.0015 mm shorter than without attraction. Stitching
+# grids that routes cross settled in 11 to 16 iterations, as
+# scripts/benchmark.py measured.
+DEFAULT_ATTRACTION = 0.84
 # Not user-facing: the clearance hinge only shapes the approach to the
 # clearance boundary, which the burst's edge check keeps edges from newly
 # crossing.

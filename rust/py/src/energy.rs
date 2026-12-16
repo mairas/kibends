@@ -133,7 +133,8 @@ impl PairIntegrand {
     }
 }
 
-/// Repulsion plus clearance, weighted, and its slope, at given distances.
+/// The log barrier plus the clearance hinge, weighted, and its slope, at
+/// given distances.
 #[gen_stub_pyfunction]
 #[pyfunction]
 fn obstacle_integrand(params: Params) -> Integrand {
@@ -152,8 +153,8 @@ fn hinge_integrand(params: Params) -> Integrand {
     }
 }
 
-/// The repulsion of `obstacle_integrand` alone, weighted: for what pushes
-/// away without being a wall.
+/// The cubic falloff alone, weighted: for what pushes away without being a
+/// wall (vias of one net that spread).
 #[gen_stub_pyfunction]
 #[pyfunction]
 fn repulsion_integrand(params: Params) -> Integrand {

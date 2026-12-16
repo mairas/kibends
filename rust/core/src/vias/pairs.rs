@@ -15,12 +15,18 @@
 //! own.
 //!
 //! - A ground via and a regular one: the full obstacle term
-//!   (`Integrand::obstacle`), repulsion and clearance hinge, at the
+//!   (`Integrand::obstacle`), log barrier and clearance hinge, at the
 //!   distance by which their centres are farther apart than they keep,
 //!   plus the attraction (`Attraction`), continued linearly below that
-//!   distance. Together they give each pair a neutral distance.
+//!   distance. Together they give each pair a neutral distance: one rest
+//!   beyond the standoff while the pull there, A·(1/(a + d₀)² - 1/C²) at
+//!   kept distance a, stays below the barrier's capped push
+//!   P·(1/d₀ - 1/F), and the clearance hinge beyond that. The one rest
+//!   also needs a + F below C: the pull ends at centre distance C, the
+//!   barrier only at gap F, so past that the push outlasts the pull and
+//!   can drive the pair apart, out of the pull's reach.
 //! - Ground vias of two ground nets: the full obstacle term alone.
-//! - Vias of one net that spreads: the repulsion alone
+//! - Vias of one net that spreads: the repulsion alone, the cubic falloff
 //!   (`Integrand::repulsion`), beyond their rings and the netclass
 //!   clearance, so that stitching vias drawn toward a signal via spread
 //!   around it. It has no clearance hinge: their only limit stays
@@ -37,8 +43,9 @@
 //!   linearly below the closest barrel distance the hole rules allow
 //!   (`barrel_limit`). There is no obstacle term: the pad stays in the
 //!   moving via's static field, which keeps clearance from its copper, so
-//!   a via drawn to a pad settles where the field's repulsion balances the
-//!   pull, or against its clearance hinge.
+//!   a via drawn to a pad settles where the field's barrier balances the
+//!   pull, beyond the standoff while the pull there stays below the
+//!   barrier's capped push, or against its clearance hinge.
 //! - A via that spreads and a pad of its net: the repulsion alone, beyond
 //!   the via's ring and the larger netclass clearance, as two vias of one
 //!   net spread, with the barrel in place of the pad's ring.
@@ -799,6 +806,60 @@ mod tests {
                     "{k} {axis}"
                 );
             }
+        }
+    }
+
+    /// Where along r the energy of a 0.6/0.3 mm ground via moving at
+    /// (r, 0) beside a regular one standing at the origin, both at 0.127 mm
+    /// clearance, has a local minimum, sampled every 0.1 µm from the
+    /// distance they keep to it plus the range; and that distance. P 0.5,
+    /// F 1.0, a 0.02 mm standoff and attraction weight `attraction`.
+    fn reference_rests(attraction: f64) -> (Vec<f64>, f64) {
+        let params = EnergyParams {
+            repulsion: 0.5,
+            falloff_range: 1.0,
+            clearance_weight: 50.0,
+            standoff: 0.02,
+            points_per_edge: 3,
+            attraction,
+            attraction_range: DEFAULT_ATTRACTION_RANGE,
+        };
+        let at_clearance = |given: PairVia| PairVia {
+            clearance: 0.127,
+            ..given
+        };
+        let signal = at_clearance(via("s", "SIG", false, 0.0));
+        let pairs = ViaPairs::new(
+            vec![at_clearance(via("g", "GND", true, 0.0))],
+            &[HashMap::new()],
+            vec![signal.clone()],
+            Vec::new(),
+            &params,
+            HOLES,
+        );
+        let apart = pairs.kept(0, &signal.via, signal.clearance).expect("kept");
+        let steps = 10_000;
+        let r = |i: usize| apart + params.falloff_range * i as f64 / steps as f64;
+        let energy: Vec<f64> = (0..=steps)
+            .map(|i| pairs.energy(&[V2::new(r(i), 0.0)]).0)
+            .collect();
+        let rests = (1..steps)
+            .filter(|&i| energy[i] < energy[i - 1] && energy[i] <= energy[i + 1])
+            .map(r)
+            .collect();
+        (rests, apart)
+    }
+
+    #[test]
+    fn a_return_pair_has_one_rest_beyond_the_standoff() {
+        for attraction in [0.25, 1.15, 3.0] {
+            let (rests, apart) = reference_rests(attraction);
+            assert_eq!(rests.len(), 1, "attraction {attraction}: {rests:?}");
+            assert!(
+                rests[0] > apart + 0.02,
+                "attraction {attraction}: {} past {apart}",
+                rests[0] - apart
+            );
         }
     }
 

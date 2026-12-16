@@ -43,7 +43,10 @@ of the project's `.kicad_pro` ([Settings file](panel.md#settings-file)
 lists its keys). It gives the options under [Shape](#shape) and
 `--max-iterations` their values: a flag given wins, else the file's value,
 else the built-in default. A key the file lacks takes the command line's
-default. The command never writes the file.
+default. The command never writes the file. A file holding
+`repulsion = 0.5` and `attraction = 1.15` keeps copper farther apart than
+the defaults ([Writing](panel.md#writing)); `--repulsion` and
+`--attraction` override it for one run.
 
 Before the run, the command reads the board's name and project from KiCad
 through a connection of its own, and reads the file. One line at info
@@ -141,9 +144,9 @@ gives under its key, else the default below.
 | Option | Default | Panel field | Key |
 |---|---|---|---|
 | `--ground-nets NET ...` | detected | Ground nets | `ground_nets` |
-| `--repulsion WEIGHT` | 0.5 | Repulsion | `repulsion` |
+| `--repulsion WEIGHT` | 0.3 | Repulsion | `repulsion` |
 | `--range MM` | 1 | Repulsion's range | `range` |
-| `--attraction WEIGHT` | 1.15 | Attraction | `attraction` |
+| `--attraction WEIGHT` | 0.84 | Attraction | `attraction` |
 | `--attraction-range MM` | 3 | Attraction's range | `attraction_range` |
 | `--spacing MM ...` | 1.6 0.4 0.1 | Spacing | `spacing` |
 | `--time-limit SECONDS` | none | Time limit | `time_limit` |

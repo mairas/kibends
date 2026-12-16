@@ -92,7 +92,8 @@ class EnergyParams:
     """Distance beyond the clearance boundary at which repulsion reaches 0, mm."""
     clearance_weight: float
     standoff: float
-    """Distance from the clearance boundary at which the hinge starts, mm."""
+    """Distance from the clearance boundary at which the hinge starts, and
+    below which the obstacle's log barrier is continued linearly, mm."""
     points_per_edge: int
     """Interior quadrature points per edge, in addition to its endpoints."""
     attraction: float = 0.0

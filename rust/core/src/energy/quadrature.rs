@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_at_constant_distance_integrates_the_falloff() {
+    fn an_edge_at_constant_distance_integrates_the_barrier() {
         let p = EnergyParams {
             repulsion: 1.0,
             clearance_weight: 0.0,
@@ -311,7 +311,8 @@ mod tests {
             &Integrand::obstacle(&p),
             p.points_per_edge,
         );
-        assert!((value - 2.0 * 0.5f64.powi(3)).abs() < 1e-12);
+        let barrier = -libm::log(0.5) + 0.5 - 1.0;
+        assert!((value - 2.0 * barrier).abs() < 1e-12);
     }
 
     #[test]
@@ -330,6 +331,66 @@ mod tests {
             };
             let numeric = (shifted(1e-6) - shifted(-1e-6)) / 2e-6;
             assert!((numeric - slopes[k]).abs() <= 1e-5 * slopes[k].abs().max(1.0));
+        }
+    }
+
+    /// How far the obstacle term of an edge 0.05 mm past clearance may lie
+    /// from its value sampled ten times finer, relative to it, at the
+    /// coarsest spacing of the default schedule, whose level only places
+    /// the route for the next; measured 0.16 beside a point.
+    const COARSE_QUADRATURE: f64 = 0.2;
+    /// The same at the finer spacings, whose levels place the route the
+    /// run commits; measured 3.4e-3 at 0.4 mm beside a point.
+    const FINE_QUADRATURE: f64 = 0.01;
+
+    #[test]
+    fn near_clearance_the_quadrature_agrees_with_ten_times_finer_at_each_spacing() {
+        let coarse = EnergyParams {
+            repulsion: 0.5,
+            falloff_range: 1.0,
+            clearance_weight: 50.0,
+            standoff: 0.02,
+            ..params()
+        };
+        let finer = EnergyParams {
+            points_per_edge: 10 * (coarse.points_per_edge + 1) - 1,
+            ..coarse
+        };
+        let integral = |points: &[V2], radius: f64, p: &EnergyParams| {
+            let at = quadrature_points(points, p.points_per_edge);
+            let (distance, direction): (Vec<f64>, Vec<V2>) = at
+                .iter()
+                .map(|q| {
+                    let r = q.norm();
+                    (r - radius, V2::new(q.x / r, q.y / r))
+                })
+                .unzip();
+            let integrand = Integrand::obstacle(p);
+            edge_integral(points, &distance, &direction, &integrand, p.points_per_edge).0
+        };
+        // A pad's side and a point, with each edge's ends at every tenth of
+        // the spacing from the point nearest the obstacle.
+        for radius in [1.0, 0.01] {
+            for (spacing, tolerance) in [
+                (1.6, COARSE_QUADRATURE),
+                (0.4, FINE_QUADRATURE),
+                (0.1, FINE_QUADRATURE),
+            ] {
+                for shift in 0..10 {
+                    let start = -3.0 + spacing * f64::from(shift) / 10.0;
+                    let points: Vec<V2> = (0..)
+                        .map(|k| start + spacing * f64::from(k))
+                        .take_while(|&x| x <= 3.0)
+                        .map(|x| V2::new(x, radius + 0.05))
+                        .collect();
+                    let sampled = integral(&points, radius, &coarse);
+                    let fine = integral(&points, radius, &finer);
+                    assert!(
+                        (sampled - fine).abs() <= tolerance * fine,
+                        "radius {radius}, spacing {spacing}, shift {shift}: {sampled} against {fine}"
+                    );
+                }
+            }
         }
     }
 

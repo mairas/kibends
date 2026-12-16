@@ -33,7 +33,7 @@ from conftest import (
     refused,
     total_energy,
 )
-from distance_fields import Disc, FloatArray, FreeSpace
+from distance_fields import Box, Disc, FloatArray, FreeSpace
 from reference_fields import chain_field, neighbour_field
 from scenarios import ChainsScenario, selected
 from shapely.geometry import LineString
@@ -1513,6 +1513,66 @@ class TestChannelPair:
             between = a - b - scenarios.PAIR_INFLATION
             assert to_wall[0] == pytest.approx(between, abs=EQUAL_MARGINS)
             assert to_wall[1] == pytest.approx(between, abs=EQUAL_MARGINS)
+
+
+CORNER_PARAMS = replace(scenarios.PARAMS, repulsion=0.5)
+SQUEEZED_WIDTH = 0.2
+SQUEEZED_OFF = 0.6
+"""How far outside the pad's corner the pressed track is drawn, mm."""
+PRESSING_GAP = 0.4
+"""How far past their clearance the pressing track is drawn outside it, mm."""
+
+
+def around_the_corner(name: str, width: float, off: float) -> ChainInput:
+    """A track `width` wide, pinned at both ends, drawn around the top right
+    corner of a 2 mm pad at (1, 0), `off` mm outside it."""
+    inflation = scenarios.PAIR_CLEARANCE + width / 2
+    pad = Box(0.0, -1.0, 1.0 + inflation, 1.0 + inflation, corner_radius=inflation)
+    corner = (1.0 + off, off)
+    return selected(
+        name, name, pad, (-3.0, off), corner, (corner[0], -4.0), width=width
+    )
+
+
+def corner_gap(*pressing: float) -> float:
+    """The least gap past its clearance between the pad and a track around
+    its corner, pressed by a track of each width in `pressing` outside it."""
+    squeezed = around_the_corner("A", SQUEEZED_WIDTH, SQUEEZED_OFF)
+    others = [
+        around_the_corner(
+            "B",
+            width,
+            SQUEEZED_OFF
+            + (SQUEEZED_WIDTH + width) / 2
+            + scenarios.PAIR_CLEARANCE
+            + PRESSING_GAP,
+        )
+        for width in pressing
+    ]
+
+    result = optimize_chains(
+        (squeezed, *others), CORNER_PARAMS, COARSE, (), pair_gaps={}
+    )
+
+    assert result.termination is Termination.CONVERGED
+    gap = float(clearances(result.chains[0].polyline, squeezed.field).min())
+    assert gap >= -INSIDE_TOLERANCE
+    return gap
+
+
+def test_a_track_around_a_pad_corner_keeps_margin_alone_and_lightly_pressed() -> None:
+    alone = corner_gap()
+    pressed = corner_gap(SQUEEZED_WIDTH)
+
+    assert alone > pressed > CORNER_PARAMS.standoff
+
+
+def test_a_track_around_a_pad_corner_gives_way_to_heavier_tracks_to_clearance() -> None:
+    # Each wider pressing track weighs more by its width.
+    gaps = [corner_gap(width) for width in (SQUEEZED_WIDTH, 1.0, 3.0)]
+
+    assert gaps == sorted(gaps, reverse=True)
+    assert gaps[-1] <= CORNER_PARAMS.standoff
 
 
 WIDTH_CHANGE_LENGTH = math.dist((0.0, 0.0), scenarios.WIDTH_CHANGE_END)

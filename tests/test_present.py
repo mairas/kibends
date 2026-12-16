@@ -509,8 +509,8 @@ class TestSameValues:
         "texts",
         [
             {},
-            {"repulsion": "0.50"},
-            {"repulsion": " 0.5"},
+            {"repulsion": f"{present.DEFAULT_REPULSION:.2f}"},
+            {"repulsion": f" {present.DEFAULT_REPULSION:g}"},
             {"spacing": "1.6 0.4  0.1"},
             {"ground_nets": "GND"},
             {"max_iterations": "0200"},

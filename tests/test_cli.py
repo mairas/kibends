@@ -191,12 +191,12 @@ RETURN_SETTLED = 0.01
 return via settle, and by more than which the default's pull must bring
 them nearer for "nearer" to be told apart from where they settle. A
 measured margin, not a placement a user needs: on `return_via_board` they
-settle within 0.005 mm of the balance, and the default brings them over
-0.2 mm nearer."""
+settle within 0.005 mm of the balance, and the default brings them 0.18
+mm nearer or more."""
 BALANCED = "--attraction=0.25"
 """The argument for a weight whose pull stays below the push beyond the
 clearance and standoff of `return_via_board`'s vias, so that they balance
-about 1.58 mm apart; the default pulls harder."""
+about 1.62 mm apart; the default pulls harder."""
 RETURN_TRADED = 0.01
 """mm the default's pull may lengthen a route by to bring its via nearer a
 return via, against the run without attraction: a length no signal on a
@@ -4322,6 +4322,8 @@ class TestMovingVias:
     ) -> None:
         # The OTHER track across the via's way up crosses the plane, whose
         # refill keeps 0.5 mm from it, more than the netclass clearance.
+        # Without repulsion only the hinge stops the via, at that distance;
+        # the repulsion's margin would clear the netclass distance by more.
         board = moving_via_board()
         other = kipy_track("o", "OTHER", (0, 1), (10, 1), layer=BL.BL_In1_Cu)
         board.tracks = [*board.tracks, other]
@@ -4333,7 +4335,7 @@ class TestMovingVias:
         board.enabled_layers = [BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_B_Cu]
         connect.to(board)
 
-        run()
+        run("--repulsion", "0")
 
         assert "stays fixed" not in "".join(log)
         (via,) = created_vias(board)
@@ -6052,10 +6054,8 @@ class TestViaClasses:
         # An unselected GND via 1.5 mm across the route from the via or
         # diagonally beside it, or a stitching via 2.5 mm across it, which
         # moves too. The default pulls the vias nearer than the balance,
-        # trading some chain length for it. At one spacing: the chain's
-        # length outweighs the vias' terms so far that, with coarse levels,
-        # the first burst's relative-reduction stop leaves the via about
-        # 0.04 mm short of the balance, and each finer level settles at once.
+        # trading some chain length for it. At one spacing, where they
+        # settle as with coarse levels.
         monkeypatch.setattr(
             pipeline, "optimize_chains", at(replace(COARSE, coarse_spacings=()))
         )
