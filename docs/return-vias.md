@@ -53,8 +53,8 @@ must keep their centres 0.727 mm apart, so at the default Attraction's
 range of 3 mm they rest with Repulsion's range below about 2.27 mm; a
 zone clearance that asks for more (below) lowers that. Past it the push
 outlasts the pull: the vias can be pushed apart beyond the pull's reach,
-and nothing draws them back. The defaults, 1 mm and 3 mm, are well
-inside.
+and nothing draws them back. The defaults, 1.5 mm and 3 mm, are inside
+for every pair that must keep its centres less than 1.5 mm apart.
 
 A pad pulls a via of the other kind in the same way, but the distance runs
 from the via's centre to the wall of the pad's hole, so a large pin
@@ -75,17 +75,18 @@ this far past the distance they must keep, in mm:
 
 | Vias, diameter/drill | Netclass clearance | Two vias | Ground via in a 0.5 mm zone | Signal via beside a ground pad |
 |---|---|---|---|---|
-| 0.4/0.2 mm | 0.127 mm | 0.16 | 0.39 | 0.28 |
-| 0.4/0.2 mm | 0.2 mm | 0.20 | 0.39 | 0.32 |
-| 0.6/0.3 mm | 0.127 mm | 0.30 | 0.47 | 0.34 |
-| 0.6/0.3 mm | 0.2 mm | 0.36 | 0.47 | 0.41 |
-| 0.8/0.4 mm | 0.127 mm | 0.47 | 0.55 | 0.43 |
-| 0.8/0.4 mm | 0.2 mm | 0.53 | 0.55 | 0.49 |
+| 0.4/0.2 mm | 0.127 mm | 0.10 | 0.30 | 0.19 |
+| 0.4/0.2 mm | 0.2 mm | 0.13 | 0.30 | 0.23 |
+| 0.6/0.3 mm | 0.127 mm | 0.21 | 0.41 | 0.25 |
+| 0.6/0.3 mm | 0.2 mm | 0.27 | 0.41 | 0.32 |
+| 0.8/0.4 mm | 0.127 mm | 0.40 | 0.55 | 0.34 |
+| 0.8/0.4 mm | 0.2 mm | 0.50 | 0.55 | 0.43 |
 
 The tracks and copper around a via move it from there. A signal via on a
-straight route with a return via 1.5 mm across moves about 0.07 mm toward
-it, to 1.43 mm, where the two vias alone would rest 1.16 mm apart, and the
-route ends about 1.5 µm shorter than with Attraction 0.
+straight route with a return via 1.5 mm across ends 1.66 mm from it, where
+the two vias alone would rest 1.07 mm apart, since its tracks keep their
+own margin from the return via; the route ends about 19 µm shorter than
+with Attraction 0.
 Copper or tracks that press a via toward the other shorten the gap, down
 to the clearance where space is tight.
 
@@ -104,7 +105,8 @@ in, so they spread without walling each other off. Stitching vias drawn toward a
 then spread around it instead of bunching up. A selected grid of ground
 stitching vias that is denser than that spreads, as far as the zones it
 connects to allow, and moves out of the way of signal routes that pass
-through it. Selecting the stitching vias lets the routes become shorter,
+through it. At the defaults, a grid of 0.6 mm vias at 0.2 mm clearance
+spreads when its pitch is below 2.3 mm. Selecting the stitching vias lets the routes become shorter,
 but the run takes longer, the more so the more vias move. Add free vias
 (`--add-free-vias`) selects the stitching vias near the selection for you
 ([Stitching vias](selection.md#stitching-vias)).
