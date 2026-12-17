@@ -91,9 +91,9 @@ Under Advanced:
 
 | Field | Default | What it does |
 |---|---|---|
-| Repulsion | 0.3 | How strongly tracks and vias keep away from other nets' copper, relative to length. Copper rests with a margin beyond its clearance and is pressed toward the clearance only where space is tight. It rounds bends, centres tracks in free space and sets how hard stitching vias spread ([Return vias](return-vias.md#stitching-vias-spread-apart)). 0 pulls tracks tight against obstacles at exactly the clearance. |
-| range | 1 mm | How far beyond the clearance that push reaches, and so the widest margin it keeps. |
-| Attraction | 0.84 | How strongly ground vias and signal vias, and the through-hole pads among them, pull each other ([Return vias](return-vias.md)). 0 turns it off. |
+| Repulsion | 1 | How strongly tracks and vias keep away from other nets' copper, relative to length. Copper rests with a margin beyond its clearance and is pressed toward the clearance only where space is tight. It rounds bends, centres tracks in free space and sets how hard stitching vias spread ([Return vias](return-vias.md#stitching-vias-spread-apart)). 0 pulls tracks tight against obstacles at exactly the clearance. |
+| range | 1.5 mm | How far beyond the clearance that push reaches, and so the widest margin it keeps. |
+| Attraction | 4 | How strongly ground vias and signal vias, and the through-hole pads among them, pull each other ([Return vias](return-vias.md)). 0 turns it off. |
 | range | 3 mm | Distance at which that pull fades out: centre to centre between two vias, from a pad's hole wall to a via's centre. |
 | Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. A coarse level hands over to the next when the tracks settle, the time limit runs out or it reaches Max iterations. One value runs at it alone, which rarely helps. |
 
@@ -105,7 +105,7 @@ that commits writes the new ones.
 The push from other nets' copper grows as a gap closes, so a track keeps
 a margin even where it bends around a pad's corner; only other copper
 pressing on it, or a via's pull, takes it to the clearance. With the
-defaults, a 90° corner around a pad gets a bend radius of about 1.3 mm.
+defaults, a 90° corner around a pad gets a bend radius of about 2.05 mm.
 More Repulsion or a longer range widens bends and spreads tracks further
 from their neighbours where there is room.
 
@@ -130,9 +130,9 @@ max_iterations = 200
 weight_by_width = true
 add_free_vias = true
 allow_via_in_pad = false
-repulsion = 0.3
-range = 1.0
-attraction = 0.84
+repulsion = 1.0
+range = 1.5
+attraction = 4.0
 attraction_range = 3.0
 spacing = [1.6, 0.4, 0.1]
 kibends_version = "0.4.0"
@@ -205,12 +205,14 @@ take up new defaults, press Restore defaults, reset the fields above
 Advanced by hand if wanted, and run a smooth that commits. Deleting a key
 from the file, with the panel closed, also gives its field the default.
 
-A file that holds `repulsion = 0.5` and `attraction = 1.15` was written by
-a build whose defaults those were. They keep copper farther apart than
-the defaults do: a 90° corner around a pad bends at about 1.45 mm instead
-of 1.3 mm, and a signal via and a ground via of 0.6/0.3 mm at 0.127 mm
-clearance rest 0.38 mm past the distance they must keep instead of
-0.30 mm. Restore the defaults as above to take them up.
+A file that holds `repulsion = 0.5`, `range = 1.0` and `attraction =
+1.15`, or `repulsion = 0.3`, `range = 1.0` and `attraction = 0.84`, was
+written by a build whose defaults those were. Both keep tracks nearer
+other copper than the defaults do, and return vias farther apart: a 90°
+corner around a pad bends at about 1.45 or 1.32 mm instead of 2.05 mm,
+and a signal via and a ground via of 0.6/0.3 mm at 0.127 mm clearance
+rest 0.38 or 0.30 mm past the distance they must keep instead of
+0.21 mm. Restore the defaults as above to take them up.
 
 ### The settings line
 

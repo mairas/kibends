@@ -129,6 +129,17 @@ STUB_TOUCH = (2, 0)
 """Where a same-net stub ends, mid-way along the L's first leg."""
 
 
+SHORTENING_REPULSION = 0.3
+SHORTENING_RANGE = 1.0
+"""Repulsion and range under which `l_board`'s L and `z_bus_board`'s
+tracks shorten: the defaults keep the L farther from its pad and spread
+the bus's tracks apart, at the cost of their length."""
+SHORTENING = (
+    f"--repulsion={SHORTENING_REPULSION:g}",
+    f"--range={SHORTENING_RANGE:g}",
+)
+
+
 def l_chain() -> list[kbt.Track]:
     return [
         kipy_track("a", "SIG", (0, 0), (4, 0), width=WIDTH),
@@ -191,12 +202,12 @@ RETURN_SETTLED = 0.01
 return via settle, and by more than which the default's pull must bring
 them nearer for "nearer" to be told apart from where they settle. A
 measured margin, not a placement a user needs: on `return_via_board` they
-settle within 0.005 mm of the balance, and the default brings them 0.18
+settle within 0.005 mm of the balance, and the default brings them 0.59
 mm nearer or more."""
 BALANCED = "--attraction=0.25"
 """The argument for a weight whose pull stays below the push beyond the
 clearance and standoff of `return_via_board`'s vias, so that they balance
-about 1.62 mm apart; the default pulls harder."""
+about 2.25 mm apart; the default pulls harder."""
 RETURN_TRADED = 0.01
 """mm the default's pull may lengthen a route by to bring its via nearer a
 return via, against the run without attraction: a length no signal on a
@@ -317,7 +328,7 @@ class TestSmooth:
     def test_commits_tracks_that_clear_the_pad(self, connect: Connector) -> None:
         board = connect.to(l_board())
 
-        run()
+        run(*SHORTENING)
 
         assert sorted(board.deleted) == ["a", "b"]
         assert "push_commit" in board.calls
@@ -3029,7 +3040,7 @@ def test_an_equally_spaced_bus_converges(
     )
     connect.to(z_bus_board())
 
-    run("--dry-run")
+    run("--dry-run", *SHORTENING)
 
     (outcome,) = capsys.readouterr().out.splitlines()
     assert outcome.startswith(f"Optimizer: {Termination.CONVERGED.value} ")
@@ -3679,10 +3690,11 @@ PUSHED_STITCHING = (2.0, 3.0)
 
 
 def pushed_stitching_board() -> CommitBoard:
-    """A selected straight SIG track along y = 0, far from the selected GND
-    stitching via `s` at `PUSHED_STITCHING` in a GND plane, and an
-    unselected PWR track within range above the via that pushes it down."""
-    straight = [kipy_track("a", "SIG", (0, 0), (4, 0), width=WIDTH)]
+    """A selected straight SIG track along y = -1.5, beyond the repulsion's
+    range of the selected GND stitching via `s` at `PUSHED_STITCHING` in a
+    GND plane wherever it is pushed, and an unselected PWR track within
+    range above the via that pushes it down."""
+    straight = [kipy_track("a", "SIG", (0, -1.5), (4, -1.5), width=WIDTH)]
     pwr = kipy_track("p", "PWR", (0, 3.8), (4, 3.8), width=WIDTH)
     stitching = kipy_via("s", "GND", *PUSHED_STITCHING)
     plane = kipy_rect(-2, -3, 10, 10)
@@ -6053,9 +6065,9 @@ class TestViaClasses:
     ) -> None:
         # An unselected GND via 1.5 mm across the route from the via or
         # diagonally beside it, or a stitching via 2.5 mm across it, which
-        # moves too. The default pulls the vias nearer than the balance,
-        # trading some chain length for it. At one spacing, where they
-        # settle as with coarse levels.
+        # moves too. The default pulls the vias nearer than the balance; in
+        # the stitching case that costs the route some length. At one
+        # spacing, where they settle as with coarse levels.
         monkeypatch.setattr(
             pipeline, "optimize_chains", at(replace(COARSE, coarse_spacings=()))
         )

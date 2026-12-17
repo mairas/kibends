@@ -28,6 +28,8 @@ from loguru import logger
 from test_cli import (
     COARSE,
     NO_OUTLINE,
+    SHORTENING_RANGE,
+    SHORTENING_REPULSION,
     UNHOP_BLOCKER,
     at,
     free_via_board,
@@ -2523,6 +2525,12 @@ class TestPipeline:
     ) -> None:
         board = l_board()
         p = connected(board)
+        p.controller.edit(
+            PanelFields(
+                repulsion=f"{SHORTENING_REPULSION:g}",
+                falloff_range=f"{SHORTENING_RANGE:g}",
+            )
+        )
 
         p.controller.smooth()
 

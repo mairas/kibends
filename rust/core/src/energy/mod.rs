@@ -63,14 +63,14 @@ use crate::geometry::V2;
 pub type TermValue = (f64, Vec<V2>);
 
 /// Centre distance at which a ground via and a regular one stop attracting
-/// each other, mm. Beyond the 1.8 mm over which two 0.6 mm ground vias of
+/// each other, mm. Beyond the 2.3 mm over which two 0.6 mm ground vias of
 /// one net with 0.2 mm clearance push each other at the default range, so
 /// that one pushed out by its neighbours is still drawn back. At the
-/// default weights, a pair keeping up to 1.5 mm between centres still rests
-/// within the repulsion's range, 2.5 mm and 4 mm move the rest of a free
-/// 0.6/0.3 mm pair at 0.127 mm clearance by 0.03 mm and 0.02 mm, and
-/// stitching grids that routes cross took about as many iterations to
-/// settle at ranges from 2 mm to 4 mm.
+/// defaults, a pair keeping less than 1.5 mm between centres, this range
+/// less the repulsion's, rests within the repulsion's range, 2.5 mm and
+/// 4 mm move the rest of a free 0.6/0.3 mm pair at 0.127 mm clearance by
+/// 0.02 mm and 0.01 mm, and stitching grids that routes cross took about as
+/// many iterations to settle at ranges from 2 mm to 4 mm.
 pub const DEFAULT_ATTRACTION_RANGE: f64 = 3.0;
 
 /// 1 nm, KiCad's coordinate resolution: shorter edges are treated as

@@ -887,47 +887,47 @@
     },
     "10 tracks between pad rows at 1 mm": {
       "termination": "converged",
-      "iterations": 2,
-      "evaluations": 113,
+      "iterations": 3,
+      "evaluations": 243,
       "chains": [
         {
-          "length": 30.03231147234272,
+          "length": 30.055183986602486,
           "clearance": null
         },
         {
-          "length": 30.032311472342755,
+          "length": 30.055163350171984,
           "clearance": null
         },
         {
-          "length": 30.032311472342858,
+          "length": 30.055170802062996,
           "clearance": null
         },
         {
-          "length": 30.032311472342975,
+          "length": 30.055171467110803,
           "clearance": null
         },
         {
-          "length": 30.03231147234236,
+          "length": 30.05518310167815,
           "clearance": null
         },
         {
-          "length": 30.032311472343167,
+          "length": 30.0551789032781,
           "clearance": null
         },
         {
-          "length": 30.03231147234309,
+          "length": 30.055179431481747,
           "clearance": null
         },
         {
-          "length": 30.032311472342172,
+          "length": 30.05516717159495,
           "clearance": null
         },
         {
-          "length": 30.032311472343505,
+          "length": 30.05517593781915,
           "clearance": null
         },
         {
-          "length": 30.03231147234169,
+          "length": 30.05523259810094,
           "clearance": null
         }
       ]
