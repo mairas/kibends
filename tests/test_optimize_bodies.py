@@ -12,12 +12,13 @@ import scenarios
 from conftest import NM_ROUNDING, POSITION_ROUND_OFF, STRAIGHT_TOLERANCE, off_straight
 from scenarios import BodiesScenario, BodyBoard, ChainEnd
 from shapely import affinity
-from shapely.geometry import LineString, Point
+from shapely.geometry import LinearRing, LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from kibends.bursts import OptimizerSettings
 from kibends.chain import NM_PER_MM
 from kibends.energy import EnergyParams
+from kibends.obstacles import EDGE_CLEARANCE, HOLE_CLEARANCE
 from kibends.optimize import (
     MIN_TRACK_LENGTH,
     BodyInput,
@@ -26,7 +27,7 @@ from kibends.optimize import (
 )
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, RunResult, Termination
-from kibends.snapshot import Pad, Via
+from kibends.snapshot import Pad, PadKind, Via
 from kibends.vias import ViaInput
 
 COARSE = OptimizerSettings(spacing=0.3, settled_change=0.003, burst_maxiter=30)
@@ -534,3 +535,130 @@ class TestBoundary:
     def test_an_end_of_no_chain_is_refused(self) -> None:
         with pytest.raises(ValueError, match="end of no chain 5"):
             self.two_bodies((ChainEnd(5, True),), ())
+
+
+VIA_KEEPS = scenarios.VIA_DIAMETER / 2 + scenarios.PAIR_CLEARANCE
+"""How far a via's centre keeps from a pad of another net, mm."""
+
+
+def pad_at_end(result: RunResult, scenario: BodiesScenario, b: int = 0) -> BaseGeometry:
+    """Body b's one pad's copper where the run leaves it."""
+    (pad,) = scenario.drawn[b]
+    return moved(result.bodies[b], copper(pad))
+
+
+def static_via(at: tuple[float, float]) -> Via:
+    """A blind via of net S on F.Cu and In1.Cu, which a B.Cu chain does not
+    see."""
+    return Via(
+        "s", "S", at, scenarios.VIA_DIAMETER, scenarios.VIA_DRILL, ("F.Cu", "In1.Cu")
+    )
+
+
+def square(at: tuple[float, float], side: float) -> Polygon:
+    return scenarios.rect(at, 0.0, (0.0, 0.0), (side, side))
+
+
+class TestContainment:
+    """No copper ends wholly inside a moving outline it started outside."""
+
+    def test_a_via_a_burst_would_carry_inside_a_pad_ends_outside(self) -> None:
+        scenario = scenarios.via_onto_pad()
+        result = run(scenario)
+        pad = pad_at_end(result, scenario)
+        (via,) = result.vias
+
+        assert pad.distance(Point(via.position)) >= VIA_KEEPS - NM_ROUNDING
+
+    def test_a_pad_slides_over_no_static_via(self) -> None:
+        scenario = scenarios.sliding_pad(vias=(static_via(scenarios.IN_THE_WAY),))
+        result = run(scenario)
+        pad = pad_at_end(result, scenario)
+
+        assert pad.distance(Point(scenarios.IN_THE_WAY)) >= VIA_KEEPS - NM_ROUNDING
+
+    @pytest.mark.parametrize(
+        ("what", "at", "keeps"),
+        [
+            ("round hole", scenarios.IN_THE_WAY, HOLE_CLEARANCE + 0.25),
+            ("slot", scenarios.SLIDE_TO, HOLE_CLEARANCE + 0.15),
+            ("cutout", scenarios.IN_THE_WAY, EDGE_CLEARANCE),
+        ],
+    )
+    def test_a_pad_slides_over_no_unplated_hole_nor_board_cutout(
+        self, what: str, at: tuple[float, float], keeps: float
+    ) -> None:
+        x, y = at
+        hole: BaseGeometry
+        if what == "cutout":
+            cutout = square(at, 0.4)
+            scenario = scenarios.sliding_pad(cutouts=(cutout,))
+            hole = cutout
+        else:
+            slot = (0.15, 0.0) if what == "slot" else (0.0, 0.0)
+            drill = 0.3 if what == "slot" else 0.5
+            npth = Pad("H1", "H1", "", PadKind.NPTH, (x, y), drill, None, slot=slot)
+            scenario = scenarios.sliding_pad(pads=(npth,))
+            ends = npth.hole_ends
+            hole = Point(ends[0]) if what != "slot" else LineString(ends)
+        result = run(scenario)
+        pad = pad_at_end(result, scenario)
+
+        assert pad.distance(hole) >= keeps - NM_ROUNDING
+
+    def test_a_small_pad_cannot_end_inside_a_large_pad_of_another_body(self) -> None:
+        scenario = scenarios.small_pad_into_big()
+        result = run(scenario)
+        big = pad_at_end(result, scenario, 0)
+        small = pad_at_end(result, scenario, 1)
+
+        assert big.distance(small) >= scenarios.PAIR_CLEARANCE - NM_ROUNDING
+
+    def test_a_via_inside_a_pad_s_interior_ring_stays_clear_of_its_edge(self) -> None:
+        # Both rings turn the same way, as a polygon may give them.
+        outer = square(scenarios.BIG_PAD_AT, 2.0)
+        inner = square(scenarios.BIG_PAD_AT, 1.4)
+        ring = Polygon(outer.exterior.coords, [inner.exterior.coords])
+        pad = scenarios.smd_pad(
+            "R1-1", "A", scenarios.BIG_PAD_AT, 0.0, (0.0, 0.0), ring
+        )
+        scenario = scenarios.via_onto_pad(pad, start=(5.0, 0.2))
+        result = run(scenario)
+        (via,) = result.vias
+
+        assert moved(result.bodies[0], ring).distance(Point(via.position)) >= (
+            VIA_KEEPS - NM_ROUNDING
+        )
+
+    def test_an_outline_s_rings_wind_once_around_its_copper(self) -> None:
+        # Both rings turn the same way, as a polygon may give them.
+        outer = square(scenarios.BIG_PAD_AT, 2.0)
+        inner = square(scenarios.BIG_PAD_AT, 1.4)
+        ring = Polygon(outer.exterior.coords, [inner.exterior.coords])
+        pad = scenarios.smd_pad(
+            "R1-1", "A", scenarios.BIG_PAD_AT, 0.0, (0.0, 0.0), ring
+        )
+        (outline,) = scenarios.via_onto_pad(pad).bodies[0].outlines
+
+        turns = [LinearRing(r).is_ccw for r in outline.rings]
+
+        assert turns == [True, False]
+
+    def test_a_chain_s_own_end_inside_its_pad_starts(self) -> None:
+        pad = scenarios.big_pad("R1-1", "A", scenarios.BIG_PAD_AT)
+        board = BodyBoard.of(scenarios.body_board((pad,)), [pad.id])
+        chain = board.chain("in", "A", (0.0, 0.0), (5.3, 0.2))
+        scenario = BodiesScenario("own-end", (chain,), (board.body("R1", (pad,)),))
+
+        # Refused, the run would raise; drawn straight, it has nothing to do.
+        assert run(scenario).termination is Termination.NOTHING_TO_DO
+
+    def test_a_pad_slides_over_another_net_s_pad_anchor_outside_its_copper(
+        self,
+    ) -> None:
+        far = square((scenarios.IN_THE_WAY[0], -3.0), 0.5)
+        anchored = Pad("U1-1", "1", "D", PadKind.SMD, scenarios.IN_THE_WAY, 0.0, far)
+        scenario = scenarios.sliding_pad(pads=(anchored,))
+        result = run(scenario)
+
+        assert pad_at_end(result, scenario).contains(Point(scenarios.IN_THE_WAY))

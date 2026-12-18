@@ -72,7 +72,9 @@
 //! The best state is limited to no more violations per member than the
 //! inputs (`polylines::count_violations`), and to no via newly or deeper
 //! inside its clearance of any obstacle, or its stops, than it started
-//! (`vias::free::newly_inside`), each obstacle judged apart. Each problem
+//! (`vias::free::newly_inside`), each obstacle judged apart; each point a
+//! moving outline holds whole (`outlines::holdings`) counts as one more
+//! violation of the outline's first ring. Each problem
 //! keeps its best state, taken only from a burst that does not raise its
 //! energy and passes that guard, at a coarse level unit by unit. Laying
 //! out renumbers the edges, so the guard compares counts, not edges.
@@ -84,7 +86,8 @@
 //! shape's or the board edge's, on its concave side within the arc's
 //! offset from them, and what is inside only the optimizer's own
 //! keep-outs: a section's widened stand-in, a via's zone clearance and
-//! margin. A run of vertices inside such chords and a run inside other
+//! margin. A point a moving outline holds whole is refused too, once for
+//! each member, via or static item and outline, at its deepest. A run of vertices inside such chords and a run inside other
 //! copper beside it are one run to `count_violations`, so the guard does
 //! not tell a burst that joins them, nor does the edge check, since the
 //! run's edges start across static copper: there only the energy's
@@ -169,6 +172,7 @@ use std::time::Instant;
 
 use super::checks::{Check, Round};
 use super::layout::{self, BodyParts, units};
+use super::outlines::{self, Held, Holding, Outline};
 use super::problem::{Layout, Lookups, Objective, Problem};
 use super::{
     BurstReport, Bursts, DEEPER_ROUND_OFF, End, Expired, INSIDE_TOLERANCE, MAX_ABNORMAL_BURSTS,
@@ -219,6 +223,12 @@ pub enum Against {
     /// What only stops a via: outside where its zones connect it, or its
     /// net's stops.
     Stops,
+    /// The copper of the outline of this rigid member
+    /// (`outlines::Outline`), which holds the place whole.
+    Outline(usize),
+    /// Static copper, a hole or a board cutout the subject's outline holds
+    /// a point of, the place.
+    Covered,
 }
 
 /// A place where copper is inside a clearance.
@@ -302,6 +312,8 @@ pub struct Shared {
     pub bodies: Vec<BodyParts>,
     /// Per member, its ends a body carries.
     pub body_ends: Vec<Vec<End>>,
+    /// The rigid members' outlines (`outlines`).
+    pub outlines: Vec<Outline>,
 }
 
 /// The members' shapes and the vias' centres of a problem.
@@ -382,6 +394,26 @@ impl Shared {
             }
         }
         (member, vertex)
+    }
+
+    /// Each point an outline holds deeper than `tolerance` with the members
+    /// at `polylines`, showing `flat`, and the vias at `positions`
+    /// (`outlines::holdings`).
+    pub fn holdings(
+        &self,
+        polylines: &[Vec<V2>],
+        flat: &[V2],
+        positions: &[V2],
+        tolerance: f64,
+    ) -> Vec<Holding> {
+        outlines::holdings(
+            &self.outlines,
+            &self.setup.energy.members.members,
+            &refs(polylines),
+            flat,
+            positions,
+            tolerance,
+        )
     }
 
     /// Each moving via's free distance to each obstacle of the copper of
@@ -653,7 +685,8 @@ impl Shared {
     /// (`polylines::count_violations`), every member's at once through
     /// `seen`, what they see there. A rigid member's vertices are pinned
     /// only against laying out: its body moves them, so a run of them
-    /// inside counts.
+    /// inside counts; and so does each point its outline holds
+    /// (`outlines`), counted as the outline's first ring's.
     pub fn violations(
         &self,
         polylines: &[Vec<V2>],
@@ -702,6 +735,9 @@ impl Shared {
             }
             counts.push(count_violations(&inside, &cut, mask));
         }
+        for h in self.holdings(polylines, &flat, positions, INSIDE_TOLERANCE) {
+            counts[self.outlines[h.outline].rings[0]] += 1;
+        }
         counts
     }
 
@@ -711,7 +747,10 @@ impl Shared {
     /// cutting in, one for each class of copper it enters, static copper and
     /// each member or via its edges enter, each with its own depth; then one
     /// for each obstacle a via is inside or each of its stops it is outside
-    /// of, a crossing of a member and a via, or of two vias, once. A run
+    /// of, a crossing of a member and a via, or of two vias, once; then,
+    /// at its deepest point, each member and via an outline holds a point
+    /// of, against the outline, and each static item it holds a point of,
+    /// the outline's first ring the subject (`outlines`). A run
     /// that holds a pinned vertex counts as any other, though `violations`
     /// lets it be in a burst: a run that starts inside a clearance would be
     /// free to move into another. A pin on copper of its own nets that its
@@ -887,12 +926,46 @@ impl Shared {
                 });
             }
         }
+        // Per (subject, against, static item), its deepest point held.
+        type Deepest = (Subject, Against, Option<(usize, usize)>, Holding);
+        let mut deepest: Vec<Deepest> = Vec::new();
+        for h in self.holdings(polylines, &flat, positions, tolerance) {
+            let ring = self.outlines[h.outline].rings[0];
+            let (subject, against, item) = match h.held {
+                Held::Shown(v) => (Subject::Member(member_of[v]), Against::Outline(ring), None),
+                Held::Via(k) => (Subject::Via(k), Against::Outline(ring), None),
+                Held::Static { part, item, .. } => {
+                    (Subject::Member(ring), Against::Covered, Some((part, item)))
+                }
+            };
+            match deepest
+                .iter_mut()
+                .find(|(s, a, i, _)| (*s, *a, *i) == (subject, against, item))
+            {
+                Some(entry) if h.depth < entry.3.depth => entry.3 = h,
+                Some(_) => {}
+                None => deepest.push((subject, against, item, h)),
+            }
+        }
+        for (subject, against, _, h) in deepest {
+            found.push(Inside {
+                subject,
+                from: h.at,
+                to: h.at,
+                run_from: h.at,
+                run_to: h.at,
+                depth: h.depth,
+                against,
+            });
+        }
         found
     }
 
     /// Each (member, member or via) whose clearance the member's edges at
     /// `polylines` enter, the vias at `positions`, numbered after the
-    /// members. `seen` is what the members see at `polylines`.
+    /// members, and each (rigid member, member or via) whose point its
+    /// outline holds, as the outline's first ring. `seen` is what the
+    /// members see at `polylines`.
     pub fn entered(
         &self,
         polylines: &[Vec<V2>],
@@ -915,6 +988,14 @@ impl Shared {
             for &v in &edges.vertex {
                 entered.insert((i, of[v]));
             }
+        }
+        for h in self.holdings(polylines, &flat, positions, INSIDE_TOLERANCE) {
+            let ring = self.outlines[h.outline].rings[0];
+            match h.held {
+                Held::Shown(v) => entered.insert((ring, of[v])),
+                Held::Via(k) => entered.insert((ring, count + k)),
+                Held::Static { .. } => false,
+            };
         }
         entered
     }
@@ -1100,6 +1181,7 @@ impl State {
             }
         }
         let spacing = setup.settings.spacing;
+        let outlines = outlines::outlines(&setup.energy.members.members, &setup.energy.rings);
         let shared = Arc::new(Shared {
             setup,
             loose,
@@ -1107,6 +1189,7 @@ impl State {
             carried,
             bodies,
             body_ends,
+            outlines,
         });
         // The guard is measured on the inputs at the final spacing.
         let input = shared.inputs(spacing);
@@ -4520,6 +4603,9 @@ mod tests {
         members: Vec<Member>,
         setups: Vec<MemberSetup>,
         bodies: Vec<BodySetup>,
+        /// Moving vias, each its start and the members whose rings it
+        /// reaches, and how far.
+        vias: Vec<(V2, Vec<(usize, f64)>)>,
     }
 
     impl Parts {
@@ -4550,11 +4636,29 @@ mod tests {
 
         fn state(self, settings: Settings) -> State {
             let count = self.members.len();
-            let none: Vec<Vec<(usize, f64)>> = Vec::new();
+            let none: Vec<Vec<(usize, f64)>> = self.vias.iter().map(|_| vec![]).collect();
+            let vias: Vec<ViaSetup> = self
+                .vias
+                .iter()
+                .map(|&(start, _)| ViaSetup {
+                    start,
+                    carried: vec![],
+                    copper: Arc::new(FreeSpace),
+                    stop_parts: vec![None, None],
+                })
+                .collect();
             let energy = Problem {
                 members: Members::new(self.members),
-                rings: vec![],
-                vias: vec![],
+                rings: self.vias.into_iter().map(|(_, rings)| rings).collect(),
+                vias: vias
+                    .iter()
+                    .map(|v| super::super::problem::ProblemVia {
+                        diameter: 0.6,
+                        field: v.copper.clone(),
+                        stops: None,
+                        weight: 1.0,
+                    })
+                    .collect(),
                 repel: ViaSight::new(&none, &none, count),
                 stop: ViaSight::new(&none, &none, count),
                 pairs: None,
@@ -4563,7 +4667,7 @@ mod tests {
             State::new(Setup {
                 energy: Arc::new(energy),
                 members: self.setups,
-                vias: vec![],
+                vias,
                 groups: vec![],
                 bodies: self.bodies,
                 sight: ViaSight::new(&none, &none, count),
@@ -4584,6 +4688,7 @@ mod tests {
                 carried: vec![],
                 turns,
             }],
+            vias: vec![],
         };
         parts.rigid("P", 0, outline(PAD_P, 0.6, 0.5), field.clone());
         parts.rigid("P", 0, outline(PAD_P, 0.2, 0.2), field.clone());
@@ -4794,6 +4899,7 @@ mod tests {
                 carried: vec![],
                 turns: true,
             }],
+            vias: vec![],
         };
         parts.rigid("P", 0, outline(PAD_P, 0.6, 0.5), disc.clone());
         parts.rigid("Q", 0, outline(PAD_Q, 0.6, 0.5), disc.clone());
@@ -4821,6 +4927,7 @@ mod tests {
                 members: vec![],
                 setups: vec![],
                 bodies: vec![BodySetup::default()],
+                vias: vec![],
             };
             parts.rigid(
                 "P",
@@ -4890,6 +4997,164 @@ mod tests {
         assert_eq!(moved, vec![body.translation, body.turn]);
         assert!(check.clearance_entered(&x).is_some());
     }
+
+    /// One body of a 2 × 2 mm pad of net P at the origin, in `field`.
+    fn big_pad(field: Arc<dyn Field>) -> Parts {
+        let mut parts = Parts {
+            members: vec![],
+            setups: vec![],
+            bodies: vec![BodySetup::default()],
+            vias: vec![],
+        };
+        parts.rigid("P", 0, outline(V2::default(), 2.0, 2.0), field);
+        parts
+    }
+
+    /// The variables the checks of a burst from `p`'s shapes move back at
+    /// a trial that moves body 0 by `by` and nothing else, and the layout.
+    fn moved_back(p: &State, by: V2) -> (Vec<usize>, Layout) {
+        let starts = p.now.points.clone();
+        let positions = p.now.positions.clone();
+        let layout = p.layout(starts.clone());
+        let seen = Arc::new(p.shared().seeing(&starts));
+        let start = layout::start_of(&layout, &positions);
+        let check = Check::new(
+            p.shared.clone(),
+            layout.clone(),
+            seen,
+            &starts,
+            &positions,
+            start.clone(),
+        );
+        let mut x = start;
+        let body = &layout.bodies[0];
+        x[2 * body.translation] = by.x;
+        x[2 * body.translation + 1] = by.y;
+        let (_, back) = check.crossings(&x, Judged::Clearances);
+        let moved = (0..layout.count).filter(|&v| back[2 * v]).collect();
+        (moved, layout)
+    }
+
+    /// A hole's centre at `at`, inflated by 0.3 mm, as a static field.
+    fn hole_at(at: V2) -> Arc<dyn Field> {
+        let hole = crate::field::obstacles::Item {
+            shape: crate::geometry::Shape::line(vec![at]),
+            inflation: 0.3,
+            net: None,
+            extent: 0.0,
+            layer: None,
+        };
+        Arc::new(crate::field::obstacles::Obstacles::new(
+            vec![hole],
+            None,
+            0.0,
+        ))
+    }
+
+    /// Three mm above the pad: far beyond its clearance until the pad
+    /// slides over it whole, where it lies 1 mm from every edge.
+    const ABOVE: V2 = V2 { x: 0.0, y: 3.0 };
+
+    #[test]
+    fn a_pad_that_newly_holds_a_moving_via_moves_back_with_the_via() {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.vias.push((ABOVE, vec![(0, 0.5)]));
+        let p = parts.state(settings());
+        let (moved, layout) = moved_back(&p, ABOVE);
+        let body = &layout.bodies[0];
+        let mut expected = vec![body.translation, body.turn, layout.via_index[0]];
+        expected.sort_unstable();
+        assert_eq!(moved, expected);
+        let (nearer, _) = moved_back(&p, V2::new(0.0, 0.2));
+        assert_eq!(nearer, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_pad_that_newly_holds_another_net_s_chain_moves_back_with_its_vertex() {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.chain(
+            "Z",
+            ABOVE - V2::new(0.3, 0.0),
+            ABOVE + V2::new(0.3, 0.0),
+            0.0,
+            None,
+        );
+        let p = parts.state(settings());
+        let (moved, layout) = moved_back(&p, ABOVE);
+        let body = &layout.bodies[0];
+        let middle = layout.index[1][1].expect("free");
+        let mut expected = vec![body.translation, body.turn, middle];
+        expected.sort_unstable();
+        assert_eq!(moved, expected);
+    }
+
+    #[test]
+    fn a_pad_that_newly_covers_a_static_hole_moves_back() {
+        let p = big_pad(hole_at(ABOVE)).state(settings());
+        let (moved, layout) = moved_back(&p, ABOVE);
+        let body = &layout.bodies[0];
+        assert_eq!(moved, vec![body.translation, body.turn]);
+    }
+
+    #[test]
+    fn a_pad_s_own_net_inside_it_is_not_held() {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.chain(
+            "P",
+            ABOVE - V2::new(0.3, 0.0),
+            ABOVE + V2::new(0.3, 0.0),
+            0.0,
+            None,
+        );
+        let p = parts.state(settings());
+        let (moved, _) = moved_back(&p, ABOVE);
+        assert_eq!(moved, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn the_start_names_what_a_pad_holds_once_each_at_its_deepest() {
+        let mut parts = big_pad(hole_at(V2::new(-0.4, 0.2)));
+        parts.vias.push((V2::new(0.3, 0.0), vec![(0, 0.5)]));
+        parts.chain("Z", V2::new(0.2, -0.5), V2::new(0.2, 0.3), 0.0, None);
+        parts.chain("P", V2::new(-0.2, -0.5), V2::new(-0.2, 0.3), 0.0, None);
+        let p = parts.state(settings());
+        let found = p.start_inside(INSIDE_TOLERANCE);
+        let place = |subject, at: V2, depth, against| Inside {
+            subject,
+            from: at,
+            to: at,
+            run_from: at,
+            run_to: at,
+            depth,
+            against,
+        };
+        assert_eq!(
+            found,
+            vec![
+                place(
+                    Subject::Member(1),
+                    V2::new(0.2, -0.1),
+                    -0.8,
+                    Against::Outline(0)
+                ),
+                place(
+                    Subject::Via(0),
+                    V2::new(0.3, 0.0),
+                    -0.7,
+                    Against::Outline(0)
+                ),
+                place(
+                    Subject::Member(0),
+                    V2::new(-0.4, 0.2),
+                    -0.6,
+                    Against::Covered
+                ),
+            ]
+        );
+        // The guard counts each point held as the pad's.
+        assert_eq!(p.allowed[0], 5);
+    }
+
     /// Bursts that move every free vertex of `member` to `to`, reporting a
     /// rejected edge per member, so that no burst settles the level.
     struct MoveFree {

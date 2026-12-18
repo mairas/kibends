@@ -322,6 +322,11 @@ impl StaticEdges {
         self.obstacle_count
     }
 
+    /// Its `Outside` items, which its trees do not hold.
+    pub fn outside(&self) -> &[usize] {
+        &self.outside
+    }
+
     /// Where each item comes from, None for a field of items without
     /// records.
     pub fn picked(&self) -> Option<Vec<Picked>> {
