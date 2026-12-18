@@ -53,6 +53,16 @@ farther. A slot is judged as the capsule the fields hold
 than KiCad's grid rounds copper at exactly a clearance
 (`START_TOLERANCE`).
 
+A moving footprint's ring of copper (`members.RigidOutline`) has no
+width, so its clearance sees only copper near its edge. The optimizer
+also names each point wholly inside a moving outline
+(`kibends_core::optimize::outlines`): a vertex of another net's member,
+a moving via's centre, or a point of static copper, a hole or a board
+cutout. Each is judged again by the outline's copper, its body's polygons
+of its net on its layer (`RigidOutline.copper`): a point inside it, by
+more than START_TOLERANCE, is as deep inside the clearance as the two
+keep plus its depth in the copper.
+
 `optimize.optimize_chains` raises `InsideClearanceError` naming each place
 (`Violation`); `run.run_smooth` gives it the run's frame, in which its
 message prints positions, and the free vias the run added, which its
@@ -77,6 +87,7 @@ from kibends import _core
 from kibends.chain import NM_PER_MM, Point2
 from kibends.coords import UserFrame
 from kibends.energy import BoolArray, FloatArray, ObstacleField
+from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
     ChainCentreline,
@@ -431,7 +442,8 @@ def violations(
     zones connect it and one inside its net's pads, which no clearance rule
     asks. A place on an arc's concave side is allowed the arc's offset
     from the chord it lies along (`Chord.allowance`), and one inside by no
-    more than START_TOLERANCE is left out."""
+    more than START_TOLERANCE is left out. A point a moving outline holds
+    whole is judged by the outline's copper (`_in_outline`, `_covered`)."""
     clearance_of = {v.via.net: v.clearance for v in vias}
     named = (
         _violation(i, members, vias, rules, clearance_of.__getitem__) for i in insides
@@ -456,6 +468,16 @@ def _violation(
     member = None if inside.member is None else members[inside.member]
     via = None if inside.via is None else vias[inside.via]
     other = inside.other
+    if inside.against is _core.InsideOf.OUTLINE:
+        assert other is not None
+        ring = members[other]
+        assert isinstance(ring, RigidOutline)
+        return _in_outline(
+            inside.start, member, via, ring, members, rules, clearance_of
+        )
+    if inside.against is _core.InsideOf.COVERED:
+        assert isinstance(member, RigidOutline)
+        return _covered(inside.start, member, members)
     other_member = None
     other_via = None
     if other is not None and inside.against is _core.InsideOf.MEMBER:
@@ -477,6 +499,129 @@ def _violation(
     if other_member is not None:
         return _two_members(member, other_member, run, rules)
     return _member_and_static(inside, member, rules)
+
+
+def _held_depth(
+    ring: RigidOutline, members: Sequence[Member], at: Point2
+) -> float | None:
+    """How far inside the copper of `ring`'s outline `at` lies, mm, its
+    body's polygons of its net on its layer together
+    (`RigidOutline.copper`); None where it lies outside or within
+    START_TOLERANCE of the edge."""
+    copper = shapely.union_all(
+        [
+            m.copper
+            for m in members
+            if isinstance(m, RigidOutline)
+            and m.copper is not None
+            and (m.body, m.layer, m.centreline.net)
+            == (ring.body, ring.layer, ring.centreline.net)
+        ]
+    )
+    point = Point(at)
+    if not copper.contains(point):
+        return None
+    depth = float(copper.boundary.distance(point))
+    return depth if depth > START_TOLERANCE else None
+
+
+def _rigid_keep(ring: RigidOutline, member: Member, track: ChainCentreline) -> float:
+    """The clearance between `ring`'s copper and `track`, one of `member`'s:
+    the diff-pair gap where either names the other's net as its pair's
+    (`RigidOutline.pair`), else the larger netclass clearance."""
+    for rigid, net in ((ring, track.net), (member, ring.centreline.net)):
+        if isinstance(rigid, RigidOutline) and rigid.pair is not None:
+            other, gap = rigid.pair
+            if other == net:
+                return gap
+    return max(track.clearance, ring.centreline.clearance)
+
+
+def _in_outline(
+    at: Point2,
+    member: Member | None,
+    via: ViaInput | None,
+    ring: RigidOutline,
+    members: Sequence[Member],
+    rules: Rules,
+    clearance_of: Callable[[str], float],
+) -> Violation | None:
+    """A point `at` of a member's or a via's copper that `ring`'s outline
+    holds whole, judged by the outline's copper (`_held_depth`): as deep
+    inside the clearance as the two keep, plus the point's depth in the
+    copper and how far the member's or via's copper reaches beyond it."""
+    depth = _held_depth(ring, members, at)
+    if depth is None:
+        return None
+    if via is not None:
+        keep = via_chain_inflation(
+            via.via,
+            ring.centreline,
+            clearance_of,
+            hole_clearance=rules.hole_clearance,
+            pair_gaps=rules.pair_gaps,
+        )
+        if keep is None:
+            return None
+        return Violation(
+            _via_name(via.via.id),
+            _member_name(ring),
+            at,
+            keep + depth,
+            keep - via.via.diameter / 2,
+        )
+    assert member is not None
+    track = min(
+        _tracks(member), key=lambda t: float(LineString(t.points).distance(Point(at)))
+    )
+    keep = _rigid_keep(ring, member, track)
+    return Violation(
+        _member_name(member),
+        _member_name(ring),
+        at,
+        keep + depth + track.width / 2,
+        keep,
+    )
+
+
+def _board_edges(field: ObstacleField | None) -> list[tuple[BaseGeometry, float]]:
+    """The board outline of each of `field`'s parts and its inflation."""
+    if isinstance(field, CompositeField):
+        return [e for f in field.fields for e in _board_edges(f)]
+    if isinstance(field, Obstacles) and field.edge is not None:
+        return [field.edge]
+    return []
+
+
+def _covered(
+    at: Point2, ring: RigidOutline, members: Sequence[Member]
+) -> Violation | None:
+    """A point `at` of static copper, a hole or a board cutout that `ring`'s
+    outline holds whole, judged by the outline's copper (`_held_depth`) and
+    named by what of its static field lies on the point: an item, or the
+    board edge. As deep inside the clearance as that keeps, plus the
+    point's depth in the copper."""
+    depth = _held_depth(ring, members, at)
+    if depth is None:
+        return None
+    point = Point(at)
+    # Each: how far it lies from the point, its name, its inflation and the
+    # copper clearance it keeps.
+    found: list[tuple[float, str, float, float | None]] = []
+    for static in _statics(ring.field):
+        distances = _distances(static, point)
+        k = int(np.argmin(distances))
+        item = static.items[k]
+        required = None if item.net is None else item.inflation - item.extent
+        found.append((float(distances[k]), item.description, item.inflation, required))
+    for outline, inflation in _board_edges(ring.field):
+        found.append(
+            (float(outline.boundary.distance(point)), BOARD_EDGE, inflation, None)
+        )
+    if not found:
+        return Violation(_member_name(ring), STATIC_COPPER, at, depth, None)
+    _, name, inflation, required = min(found, key=lambda f: f[0])
+    return Violation(_member_name(ring), name, at, inflation + depth, required)
 
 
 def _via_and_member(
