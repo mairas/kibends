@@ -5427,11 +5427,16 @@ class TestStubsToViaCentres:
         assert ends_at(board, [at]) == {at: (2, 1)}
         assert widths_ending_at(board, BL.BL_F_Cu, at) == [nm(RAIL)] * 2
 
+    @pytest.mark.parametrize(
+        "via_selected", [False, True], ids=["left-out", "selected"]
+    )
     def test_a_route_passing_nm_off_a_staying_via_connects_at_one_point(
-        self, connect: Connector
+        self, connect: Connector, via_selected: bool
     ) -> None:
         # 5 nm off its centre no stub fits: the route connects to the via at
-        # its point nearest the centre, and goes straight on each side.
+        # its point nearest the centre, and goes straight on each side. A
+        # selected via may move in the first extraction; the route touching
+        # it keeps it, and the second extraction gives the point.
         route = [(0, 0), (1, 1), (3, 1), (4, 0)]
         tracks = [
             kipy_track(f"t{k}", "SIG", a, b, width=WIDTH)
@@ -5439,7 +5444,11 @@ class TestStubsToViaCentres:
         ]
         via = kipy_via("v", "SIG", 2, 1.000005)
         board = connect.to(
-            CommitBoard(selection=list(tracks), tracks=list(tracks), vias=[via])
+            CommitBoard(
+                selection=[*tracks, via] if via_selected else [*tracks],
+                tracks=list(tracks),
+                vias=[via],
+            )
         )
 
         run()
@@ -5448,6 +5457,8 @@ class TestStubsToViaCentres:
         assert ends_at(board, [connection]) == {connection: (2, 0)}
         corners = {(nm(x), nm(y)) for x, y in route[1:-1]}
         assert not corners & ends(created_on(board, BL.BL_F_Cu))
+        assert created_vias(board) == []
+        assert "v" not in board.deleted
 
     def test_a_layer_swap_via_beside_the_rail_moves_keeping_it(
         self, connect: Connector, log: list[str]
