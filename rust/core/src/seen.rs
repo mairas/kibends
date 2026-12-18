@@ -5,10 +5,15 @@
 //! rule with sparse exceptions (`Seen`). By the rule it sees every edge, on
 //! its layer, of a track of a net it does not ignore, inflated by the
 //! distance the two kinds keep, a kind being a width and a clearance
-//! (`Seen::table`). A chain ignores its own net and the other net of its
-//! diff pair, a coupled section its two nets. The exceptions are edges,
-//! each inflated by its own amount (`Pieces`): a member sees the vias near
-//! it with their rings.
+//! (`Seen::table`), but none of a rigid member of its own body. A chain
+//! ignores its own net and the other net of its diff pair, a coupled
+//! section its two nets, and a rigid member whose diff pair keeps a gap
+//! narrower than the clearance (`members::Rigid::pair`) the other net of
+//! that diff pair, which it sees only by exceptions. The exceptions are
+//! edges, each inflated by its own amount (`Pieces`): a member sees the
+//! vias near it with their rings, the edges of rigid members the rule by
+//! net would not show it, and, for such a rigid member, the tracks of the
+//! other net of its diff pair at that gap (`members::Members::seen`).
 //!
 //! Every question about what the members see, the smooth distance from a
 //! point for the energy, each track and each via an obstacle
@@ -68,6 +73,9 @@ pub struct Track {
     pub net: usize,
     /// Its width and clearance, numbered as `Seen::table` takes them.
     pub kind: usize,
+    /// The body whose rigid member shows it, None for a chain's or a
+    /// section's.
+    pub body: Option<usize>,
 }
 
 /// A member as it sees the others.
@@ -76,10 +84,15 @@ pub struct Viewer {
     pub layer: String,
     pub net: usize,
     pub kind: usize,
-    /// The nets besides its own whose tracks it does not see: the other net
-    /// of a chain's diff pair, a section's two. Its own tracks are of its
+    /// The nets besides its own whose tracks the rule by net does not show
+    /// it: the other net of a chain's diff pair, a section's two, and the
+    /// other net of a rigid member's pair, whose tracks it sees only
+    /// through its exceptions, at the pair's gap. Its own tracks are of its
     /// net or of these.
     pub exempt: Vec<usize>,
+    /// The body it is a rigid member of, whose tracks it does not see;
+    /// None for a chain or a section.
+    pub body: Option<usize>,
 }
 
 /// Edges, each inflated by its own amount.
@@ -155,14 +168,16 @@ pub(crate) struct SeenLayer {
     pub(crate) edges: Vec<usize>,
     /// Each edge's piece covering all of it, by its index in `Seen`.
     whole: Vec<usize>,
-    /// Each edge's track's net and kind, None for a via.
+    /// Each edge's track's net, kind and body, None for a via.
     net: Vec<Option<usize>>,
     kind: Vec<Option<usize>>,
-    /// Per member, its net, its kind and the nets besides its own whose
-    /// tracks it does not see.
+    body: Vec<Option<usize>>,
+    /// Per member, its net, its kind, the nets besides its own whose
+    /// tracks it does not see, and its body.
     viewer_net: Vec<usize>,
     viewer_kind: Vec<usize>,
     exempt: Vec<Vec<usize>>,
+    viewer_body: Vec<Option<usize>>,
     /// The members' exceptions, each at member * edges + the position of
     /// its edge, ascending, each one's piece by its index in `Seen` and its
     /// inflation.
@@ -276,12 +291,14 @@ impl Seen {
             .unwrap_or(0);
         let mut net: Vec<Option<usize>> = vec![None; size];
         let mut kind: Vec<Option<usize>> = vec![None; size];
+        let mut body: Vec<Option<usize>> = vec![None; size];
         // A vertex of no track is a via's first, an obstacle of its own.
         let mut obstacle: Vec<usize> = (0..size).map(|v| tracks.len() + v).collect();
         for (k, t) in tracks.iter().enumerate() {
             let edges = t.first..t.first + t.vertices.saturating_sub(1);
             net[edges.clone()].fill(Some(t.net));
-            kind[edges].fill(Some(t.kind));
+            kind[edges.clone()].fill(Some(t.kind));
+            body[edges].fill(t.body);
             obstacle[t.first..t.first + t.vertices].fill(k);
         }
         let mut within = vec![0.0; viewers.len()];
@@ -363,9 +380,11 @@ impl Seen {
                 whole: (pieces..pieces + count).collect(),
                 net: edges.iter().map(|&e| net[e]).collect(),
                 kind: edges.iter().map(|&e| kind[e]).collect(),
+                body: edges.iter().map(|&e| body[e]).collect(),
                 viewer_net: members.iter().map(|&i| viewers[i].net).collect(),
                 viewer_kind: members.iter().map(|&i| viewers[i].kind).collect(),
                 exempt: members.iter().map(|&i| viewers[i].exempt.clone()).collect(),
+                viewer_body: members.iter().map(|&i| viewers[i].body).collect(),
                 slot: slots.iter().map(|s| s.0).collect(),
                 piece: slots.iter().map(|s| s.1).collect(),
                 inflation: slots.iter().map(|s| s.2).collect(),
@@ -523,9 +542,12 @@ impl Seen {
         e: usize,
         mut found: impl FnMut(usize, f64),
     ) {
+        let own_body = layer.body[e].is_some() && layer.body[e] == layer.viewer_body[member];
         let ruled = match (layer.kind[e], layer.net[e]) {
             (Some(kind), Some(net))
-                if net != layer.viewer_net[member] && !layer.exempt[member].contains(&net) =>
+                if net != layer.viewer_net[member]
+                    && !layer.exempt[member].contains(&net)
+                    && !own_body =>
             {
                 Some(kind)
             }
@@ -1013,6 +1035,7 @@ mod tests {
                 layer: "F".into(),
                 net: 0,
                 kind: 0,
+                body: None,
             },
             Track {
                 first: 3,
@@ -1020,6 +1043,7 @@ mod tests {
                 layer: "F".into(),
                 net: 1,
                 kind: 0,
+                body: None,
             },
         ];
         let viewers = [
@@ -1028,12 +1052,14 @@ mod tests {
                 net: 0,
                 kind: 0,
                 exempt: vec![],
+                body: None,
             },
             Viewer {
                 layer: "F".into(),
                 net: 1,
                 kind: 0,
                 exempt: vec![],
+                body: None,
             },
         ];
         let seen = Seen::new(
@@ -1070,6 +1096,7 @@ mod tests {
                 layer: "F".into(),
                 net: 0,
                 kind: 0,
+                body: None,
             },
             Track {
                 first: 2,
@@ -1077,6 +1104,7 @@ mod tests {
                 layer: "F".into(),
                 net: 0,
                 kind: 0,
+                body: None,
             },
         ];
         let viewer = Viewer {
@@ -1084,6 +1112,7 @@ mod tests {
             net: 0,
             kind: 0,
             exempt: vec![],
+            body: None,
         };
         let seen = Seen::new(
             &tracks,
@@ -1117,6 +1146,7 @@ mod tests {
                     layer: "F".into(),
                     net: 0,
                     kind: 0,
+                    body: None,
                 },
                 Track {
                     first: 3,
@@ -1124,6 +1154,7 @@ mod tests {
                     layer: "F".into(),
                     net: 1,
                     kind: 0,
+                    body: None,
                 },
             ],
             &[
@@ -1132,12 +1163,14 @@ mod tests {
                     net: 0,
                     kind: 0,
                     exempt: vec![1],
+                    body: None,
                 },
                 Viewer {
                     layer: "F".into(),
                     net: 1,
                     kind: 0,
                     exempt: vec![],
+                    body: None,
                 },
             ],
             vec![vec![0.3]],
@@ -1174,12 +1207,14 @@ mod tests {
             layer: "F".into(),
             net: 0,
             kind: 0,
+            body: None,
         }];
         let viewers = [Viewer {
             layer: "F".into(),
             net: 0,
             kind: 0,
             exempt: vec![],
+            body: None,
         }];
         let ring = Pieces {
             vertex: vec![2],
@@ -1215,12 +1250,14 @@ mod tests {
                 layer: "F".into(),
                 net,
                 kind,
+                body: None,
             });
             viewers.push(Viewer {
                 layer: "F".into(),
                 net,
                 kind,
                 exempt: vec![],
+                body: None,
             });
             flat.extend_from_slice(&segment);
         }
@@ -1292,6 +1329,7 @@ mod tests {
                 layer: "F".into(),
                 net: k,
                 kind: k % 2,
+                body: None,
             })
             .collect();
         let viewers: Vec<Viewer> = tracks
@@ -1301,6 +1339,7 @@ mod tests {
                 net: t.net,
                 kind: t.kind,
                 exempt: vec![],
+                body: None,
             })
             .collect();
         let seen = Seen::new(
@@ -1534,6 +1573,7 @@ mod tests {
                     layer: "F".into(),
                     net,
                     kind: 0,
+                    body: None,
                 }
             })
             .collect();
@@ -1544,6 +1584,7 @@ mod tests {
                 net: t.net,
                 kind: t.kind,
                 exempt: vec![],
+                body: None,
             })
             .collect();
         Seen::new(
@@ -1572,6 +1613,7 @@ mod tests {
                 layer: "F".into(),
                 net: k,
                 kind: k % 2,
+                body: None,
             })
             .collect();
         let viewers: Vec<Viewer> = tracks
@@ -1581,6 +1623,7 @@ mod tests {
                 net: t.net,
                 kind: t.kind,
                 exempt: vec![],
+                body: None,
             })
             .collect();
         let seen = Seen::new(

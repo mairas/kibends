@@ -57,6 +57,18 @@
 //! The shapes as a burst leaves them are what the energy, the guard and the
 //! best state see.
 //!
+//! A rigid member is never laid out: the inputs keep its drawn vertices,
+//! subdivided by the caller, every one pinned, and no level, simplification
+//! or hold changes them; only its body's pose moves them. A body, its rigid
+//! members and the chains whose ends it carries are one unit
+//! (`layout::units`), so that putting back, the best state and each level's
+//! start copy it whole and keep it rigid. A rigid member is not among the
+//! members that move (`State::free`), so its length counts in no reported
+//! or stall length; a body's farthest point's move counts in its burst's
+//! change, so that a body with no chain keeps its problem from settling
+//! while it moves. The guard counts a rigid member's runs inside a
+//! clearance though its vertices are pinned.
+//!
 //! The best state is limited to no more violations per member than the
 //! inputs (`polylines::count_violations`), and to no via newly or deeper
 //! inside its clearance of any obstacle, or its stops, than it started
@@ -156,7 +168,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::checks::{Check, Round};
-use super::layout::{self, units};
+use super::layout::{self, BodyParts, units};
 use super::problem::{Layout, Lookups, Objective, Problem};
 use super::{
     BurstReport, Bursts, DEEPER_ROUND_OFF, End, Expired, INSIDE_TOLERANCE, MAX_ABNORMAL_BURSTS,
@@ -253,6 +265,15 @@ pub struct ViaSetup {
     pub stop_parts: Vec<Option<Arc<dyn Field>>>,
 }
 
+/// A rigid body of a problem as the run takes it: the chain ends it
+/// carries and whether it turns. Its rigid members are those whose
+/// `members::Member::rigid` names it; it has at least one.
+#[derive(Clone, Debug, Default)]
+pub struct BodySetup {
+    pub carried: Vec<(usize, End)>,
+    pub turns: bool,
+}
+
 /// What a problem is built from.
 pub struct Setup {
     pub energy: Arc<Problem>,
@@ -260,6 +281,8 @@ pub struct Setup {
     pub vias: Vec<ViaSetup>,
     /// The loose chain ends that share a point, by member.
     pub groups: Vec<Vec<(usize, End)>>,
+    /// The rigid bodies (`problem::Body`).
+    pub bodies: Vec<BodySetup>,
     /// What the vias' clearance checks see of the members and of each
     /// other.
     pub sight: ViaSight,
@@ -275,6 +298,10 @@ pub struct Shared {
     pub carried_by: Vec<Vec<(usize, End)>>,
     /// Per via, the chain ends it carries.
     pub carried: Vec<Vec<(usize, End, V2)>>,
+    /// Per body, its rigid members and the chain ends it carries.
+    pub bodies: Vec<BodyParts>,
+    /// Per member, its ends a body carries.
+    pub body_ends: Vec<Vec<End>>,
 }
 
 /// The members' shapes and the vias' centres of a problem.
@@ -300,6 +327,16 @@ fn refs(polylines: &[Vec<V2>]) -> Vec<&[V2]> {
 impl Shared {
     fn count(&self) -> usize {
         self.setup.members.len()
+    }
+
+    /// Whether member `i` is rigid, carried whole by its body.
+    pub fn rigid(&self, i: usize) -> bool {
+        self.setup.energy.members.members[i].rigid.is_some()
+    }
+
+    /// Whether a via or a body carries an end of member `i`.
+    fn carried(&self, i: usize) -> bool {
+        !self.carried_by[i].is_empty() || !self.body_ends[i].is_empty()
     }
 
     pub fn settings(&self) -> &Settings {
@@ -422,11 +459,16 @@ impl Shared {
         )
     }
 
-    /// `masks` with the ends the moving vias carry loose.
+    /// `masks` with the ends the moving vias and the bodies carry loose,
+    /// and every vertex of a rigid member.
     pub fn energy_masks(&self, masks: &[Vec<bool>]) -> Vec<Vec<bool>> {
         let mut loose = masks.to_vec();
-        for (mask, carried) in loose.iter_mut().zip(&self.carried_by) {
-            for &(_, end) in carried {
+        for (i, mask) in loose.iter_mut().enumerate() {
+            if self.rigid(i) {
+                mask.fill(false);
+            }
+            let ends = self.carried_by[i].iter().map(|&(_, end)| end);
+            for end in ends.chain(self.body_ends[i].iter().copied()) {
                 let at = end.of(mask.len());
                 mask[at] = false;
             }
@@ -498,12 +540,18 @@ impl Shared {
     /// The inputs with the chains laid out at `spacing`: each member's
     /// drawn vertices, all kept, its long edges subdivided at its spacing
     /// (`Shared::lay_out`), and the vias at their starts. A member pinned
-    /// throughout stays as given.
+    /// throughout stays as given, and so does a rigid member, every vertex
+    /// pinned: only its body moves it.
     pub fn inputs(&self, spacing: f64) -> Shape {
         let count = self.count();
         let mut points = Vec::with_capacity(count);
         let mut masks = Vec::with_capacity(count);
         for (i, m) in self.setup.members.iter().enumerate() {
+            if self.rigid(i) {
+                points.push(m.original.clone());
+                masks.push(vec![true; m.original.len()]);
+                continue;
+            }
             let here = self.member_spacing(i, spacing);
             let (p, mask) = self.lay_out(i, &m.original, &m.anchors, here, MIN_COARSE_FREE);
             // Subdividing would put free vertices between a held member's
@@ -580,8 +628,8 @@ impl Shared {
     }
 
     /// The summed length of the selected tracks at `polylines`, each times
-    /// `factor` of its member, mm. A factor of 1 is exact, so it leaves
-    /// the plain length to the bit.
+    /// `factor` of its member, mm, rigid members left out. A factor of 1 is
+    /// exact, so it leaves the plain length to the bit.
     fn length_times(&self, polylines: &[Vec<V2>], factor: fn(&Member) -> f64) -> f64 {
         python_sum(
             self.setup
@@ -590,6 +638,7 @@ impl Shared {
                 .members
                 .iter()
                 .zip(polylines)
+                .filter(|(m, _)| m.rigid.is_none())
                 .flat_map(|(m, points)| {
                     m.shown(points)
                         .into_iter()
@@ -602,7 +651,9 @@ impl Shared {
     /// Per member at `polylines`, its violations of its static copper, the
     /// other members and the vias at `positions` together
     /// (`polylines::count_violations`), every member's at once through
-    /// `seen`, what they see there.
+    /// `seen`, what they see there. A rigid member's vertices are pinned
+    /// only against laying out: its body moves them, so a run of them
+    /// inside counts.
     pub fn violations(
         &self,
         polylines: &[Vec<V2>],
@@ -625,6 +676,13 @@ impl Shared {
             .zip(masks)
             .zip(near.iter().zip(&clear))
         {
+            let unpinned;
+            let mask = if member.rigid.is_some() {
+                unpinned = vec![false; mask.len()];
+                &unpinned
+            } else {
+                mask
+            };
             let field = &member.field;
             let (fixed, _) = field.signed_distance(points, f64::INFINITY);
             let inside: Vec<bool> = fixed
@@ -924,8 +982,8 @@ pub struct State {
     pub allowed: Vec<usize>,
     inside: FreeDistances,
     stopped: FreeDistances,
-    /// The members that move: those with a free vertex and those a via
-    /// carries.
+    /// The members that move, but for rigid ones: those with a free
+    /// vertex and those a via or a body carries.
     pub free: Vec<usize>,
     pub moving: bool,
     /// Whether some burst changed a shape by more than NOTHING_MOVED.
@@ -1021,19 +1079,43 @@ impl State {
             }
         }
         let carried = setup.vias.iter().map(|v| v.carried.clone()).collect();
+        let mut bodies: Vec<BodyParts> = setup
+            .bodies
+            .iter()
+            .map(|b| BodyParts {
+                members: Vec::new(),
+                ends: b.carried.clone(),
+                turns: b.turns,
+            })
+            .collect();
+        for (i, member) in setup.energy.members.members.iter().enumerate() {
+            if let Some(rigid) = &member.rigid {
+                bodies[rigid.body].members.push(i);
+            }
+        }
+        let mut body_ends = vec![Vec::new(); count];
+        for parts in &bodies {
+            for &(i, end) in &parts.ends {
+                body_ends[i].push(end);
+            }
+        }
         let spacing = setup.settings.spacing;
         let shared = Arc::new(Shared {
             setup,
             loose,
             carried_by,
             carried,
+            bodies,
+            body_ends,
         });
         // The guard is measured on the inputs at the final spacing.
         let input = shared.inputs(spacing);
         let free: Vec<usize> = (0..count)
-            .filter(|&i| !input.masks[i].iter().all(|&f| f) || !shared.carried_by[i].is_empty())
+            .filter(|&i| {
+                !shared.rigid(i) && (!input.masks[i].iter().all(|&f| f) || shared.carried(i))
+            })
             .collect();
-        let moving = !free.is_empty() || !shared.setup.vias.is_empty();
+        let moving = !free.is_empty() || !shared.setup.vias.is_empty() || !shared.bodies.is_empty();
         let seen = shared.seeing(&input.points);
         let allowed = shared.violations(&input.points, &input.masks, &input.positions, &seen);
         let inside = shared.via_distances(&input.points, &input.positions, -INSIDE_TOLERANCE);
@@ -1215,7 +1297,7 @@ impl State {
     ) -> (Shape, Seen, Vec<bool>) {
         let shared = &self.shared;
         let count = shared.count();
-        let unit = units(count, &shared.setup.groups, &shared.carried);
+        let unit = units(count, &shared.setup.groups, &shared.carried, &shared.bodies);
         let state = |back: &[bool]| -> Shape {
             let mut shape = candidate.clone();
             for i in 0..count {
@@ -1488,14 +1570,17 @@ impl State {
             &self.now.masks,
             &self.shared.setup.groups,
             &self.shared.carried,
+            &self.shared.bodies,
         )
     }
 
     /// Each of `layout`'s variables' stiffness at its start: that of the
     /// length term, of the members' obstacle terms and of the moving vias'
     /// (`problem::Problem::stiffness`), each weighed as the energy weighs
-    /// it, summed over the vertices it moves. `seen` and `lookups` are as
-    /// for the objective.
+    /// it, summed over the vertices it moves, a body's turn's each by the
+    /// square of its arm over the body's radius. A rigid member's length
+    /// does not change as its body moves, and adds none. `seen` and
+    /// `lookups` are as for the objective.
     pub fn stiffness(
         &self,
         layout: &Layout,
@@ -1515,7 +1600,7 @@ impl State {
             .members
             .members
             .iter()
-            .map(|m| m.weight)
+            .map(|m| if m.rigid.is_some() { 0.0 } else { m.weight })
             .collect();
         let mut stiffness = layout::length_stiffness(layout, &weights);
         for (per_vertex, index) in per_member.iter().zip(&layout.index) {
@@ -1528,6 +1613,20 @@ impl State {
         for (&v, &s) in layout.via_index.iter().zip(&per_via) {
             stiffness[v] += s;
         }
+        // A body's translation moves each of its points as far as itself,
+        // and its turn each by its arm over the body's radius.
+        for body in &layout.bodies {
+            let points = &stiffness[body.slots()];
+            let moved: f64 = points.iter().sum();
+            let turned: f64 = points
+                .iter()
+                .zip(&body.offsets)
+                .map(|(&s, o)| s * (o.dot(*o) / (body.radius * body.radius)))
+                .sum();
+            stiffness[body.translation] = moved;
+            stiffness[body.turn] = turned;
+        }
+        stiffness.truncate(layout.count);
         stiffness
     }
 
@@ -1599,7 +1698,7 @@ impl State {
             // the shared end it moves with stays a variable.
             let (now, seen, back) = self.merge_guarded(&self.now, &self.best);
             for &i in &self.free {
-                if back[i] && shared.loose[i].is_empty() && shared.carried_by[i].is_empty() {
+                if back[i] && shared.loose[i].is_empty() && !shared.carried(i) {
                     self.held[i] = true;
                 }
                 if back[i] {
@@ -1627,6 +1726,15 @@ impl State {
             .iter()
             .map(|&i| shape_change(&before[i], &self.now.points[i]))
             .collect();
+        // A body moves as far as its farthest point; its chain ends are
+        // in its chains' changes.
+        let rigid_moves = shared.bodies.iter().flat_map(|b| &b.members).map(|&i| {
+            before[i]
+                .iter()
+                .zip(&self.now.points[i])
+                .map(|(&b, &a)| (a - b).norm())
+                .fold(0.0, python_max)
+        });
         let change = changes
             .iter()
             .copied()
@@ -1637,6 +1745,7 @@ impl State {
                     .zip(&positions)
                     .map(|(&after, &before)| (after - before).norm()),
             )
+            .chain(rigid_moves)
             .reduce(python_max)
             .unwrap_or(f64::NAN);
         self.moved |= change > NOTHING_MOVED;
@@ -1711,9 +1820,12 @@ impl State {
                 .collect(),
             changes,
         }))?;
-        // With every member held and no via, a burst would have nothing to
-        // move.
-        if self.coarse() && shared.setup.vias.is_empty() && self.free.iter().all(|&i| self.held[i])
+        // With every member held and no via nor body, a burst would have
+        // nothing to move.
+        if self.coarse()
+            && shared.setup.vias.is_empty()
+            && shared.bodies.is_empty()
+            && self.free.iter().all(|&i| self.held[i])
         {
             self.settled = true;
         }
@@ -1739,7 +1851,13 @@ impl State {
         bursts: &mut dyn Bursts<E>,
     ) -> Result<Option<ProblemBurst>, E> {
         let shared = &self.shared;
-        let layout = layout::layout(starts.clone(), masks, &shared.setup.groups, &shared.carried);
+        let layout = layout::layout(
+            starts.clone(),
+            masks,
+            &shared.setup.groups,
+            &shared.carried,
+            &shared.bodies,
+        );
         let seen = Arc::new(shared.seeing(&starts));
         let mut lookups = shared.setup.energy.lookups(&seen);
         let stiffness = self.stiffness(&layout, &seen, Some(&mut lookups));
@@ -1880,6 +1998,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use super::super::checks::Judged;
     use super::*;
     use crate::burst;
     use crate::energy::EnergyParams;
@@ -1964,6 +2083,7 @@ mod tests {
                     section: None,
                     weighs_as: None,
                     weight: 1.0,
+                    rigid: None,
                 }
             })
             .collect();
@@ -2041,6 +2161,7 @@ mod tests {
             members: setups,
             vias,
             groups,
+            bodies: Vec::new(),
             sight: ViaSight::new(&none, &none, count),
             settings,
         })
@@ -2436,6 +2557,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight,
+            rigid: None,
         };
         let setup = MemberSetup {
             original: vec![V2::new(0.0, 0.0), V2::new(5.0, 0.0), V2::new(10.0, 0.0)],
@@ -3692,6 +3814,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         };
         let section = Member {
             layer: "L".to_string(),
@@ -3720,6 +3843,7 @@ mod tests {
             }),
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         };
         let setup = |original: Vec<V2>, held: bool| MemberSetup {
             anchors: (0..original.len())
@@ -3913,6 +4037,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         };
         let setup = MemberSetup {
             anchors: (0..original.len())
@@ -4303,5 +4428,529 @@ mod tests {
     fn a_run_whose_energy_has_not_fallen_never_levels_off() {
         assert!(!levelled_off(&level_gaining(100.0, 0.0), 100.0));
         assert!(!levelled_off(&level_gaining(100.0, 0.0), 90.0));
+    }
+    /// Bursts of L-BFGS, as the run's own: each line search takes no trial
+    /// that enters a clearance, and the check moves back what it rejects.
+    struct Lbfgs;
+
+    impl Bursts<NotFinite> for Lbfgs {
+        fn run(
+            &mut self,
+            objective: Objective,
+            mut lookups: Lookups,
+            start: Vec<f64>,
+            scale: Vec<f64>,
+            mut check: Check,
+        ) -> Result<(Ran, Option<Round>), NotFinite> {
+            let settings = check.settings().burst;
+            let mut evaluate =
+                |x: &[f64]| objective.evaluate(x, Some(&mut lookups)).map_err(NotFinite);
+            let mut stop = |_: bool| Ok(false);
+            let mut entered = |x: &[f64]| check.clearance_entered(x);
+            let ran = burst::run(
+                &mut evaluate,
+                &start,
+                Some(&scale),
+                &settings,
+                &mut stop,
+                Some(&mut entered),
+            )?;
+            let mut point = ran.point.clone();
+            check.revert(&mut point);
+            Ok((
+                Ran {
+                    point,
+                    abnormal: ran.abnormal(),
+                    iterations: ran.iterations,
+                    evaluations: ran.evaluations,
+                    message: String::new(),
+                    cut: ran.cut(),
+                    converged: ran.converged(),
+                    evaluating: 0.0,
+                },
+                check.found.clone(),
+            ))
+        }
+    }
+
+    /// A closed `w` by `h` rectangle centred on `at`.
+    fn outline(at: V2, w: f64, h: f64) -> Vec<V2> {
+        [
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ]
+        .iter()
+        .map(|&(x, y)| at + V2::new(x * w / 2.0, y * h / 2.0))
+        .collect()
+    }
+
+    /// A member of `net` on layer F in `field`: a chain 0.2 mm wide, or a
+    /// rigid outline of `body`, of no width.
+    fn on_f(net: &str, body: Option<usize>, field: Arc<dyn Field>) -> Member {
+        let width = if body.is_some() { 0.0 } else { 0.2 };
+        let trace = Trace {
+            net: net.into(),
+            width,
+            clearance: 0.2,
+        };
+        Member {
+            layer: "F".into(),
+            viewer: trace.clone(),
+            ignored: vec![trace.net.clone()],
+            shown: vec![trace],
+            field,
+            width,
+            section: None,
+            weighs_as: None,
+            weight: 1.0,
+            rigid: body.map(|body| crate::members::Rigid { body, pair: None }),
+        }
+    }
+
+    /// Where pad P's and pad Q's centres start.
+    const PAD_P: V2 = V2 { x: -0.8, y: 0.0 };
+    const PAD_Q: V2 = V2 { x: 0.8, y: 0.0 };
+
+    /// What `bodied` builds: the pads' outlines, the chains out of them,
+    /// and other members.
+    struct Parts {
+        members: Vec<Member>,
+        setups: Vec<MemberSetup>,
+        bodies: Vec<BodySetup>,
+    }
+
+    impl Parts {
+        fn rigid(&mut self, net: &str, body: usize, original: Vec<V2>, field: Arc<dyn Field>) {
+            self.members.push(on_f(net, Some(body), field));
+            self.setups.push(MemberSetup {
+                anchors: vec![true; original.len()],
+                original,
+                held: false,
+            });
+        }
+
+        /// A chain of `net` from `from` to `to`, bowed by `rise` at its
+        /// middle, its first end carried by `carried_by`, if given.
+        fn chain(&mut self, net: &str, from: V2, to: V2, rise: f64, carried_by: Option<usize>) {
+            let i = self.members.len();
+            self.members.push(on_f(net, None, Arc::new(FreeSpace)));
+            let middle = 0.5 * (from + to) + V2::new(0.0, rise);
+            self.setups.push(MemberSetup {
+                original: vec![from, middle, to],
+                anchors: vec![true, false, true],
+                held: false,
+            });
+            if let Some(b) = carried_by {
+                self.bodies[b].carried.push((i, End::First));
+            }
+        }
+
+        fn state(self, settings: Settings) -> State {
+            let count = self.members.len();
+            let none: Vec<Vec<(usize, f64)>> = Vec::new();
+            let energy = Problem {
+                members: Members::new(self.members),
+                rings: vec![],
+                vias: vec![],
+                repel: ViaSight::new(&none, &none, count),
+                stop: ViaSight::new(&none, &none, count),
+                pairs: None,
+                params: params(),
+            };
+            State::new(Setup {
+                energy: Arc::new(energy),
+                members: self.setups,
+                vias: vec![],
+                groups: vec![],
+                bodies: self.bodies,
+                sight: ViaSight::new(&none, &none, count),
+                settings,
+            })
+            .expect("finite")
+        }
+    }
+
+    /// One body of two pads, P with an interior ring, Q beside it, in
+    /// `field`, each carrying the first end of a chain of its net out to
+    /// (∓5, 2): members 0 to 2 the rings, 3 and 4 the chains.
+    fn two_pads(turns: bool, field: Arc<dyn Field>) -> Parts {
+        let mut parts = Parts {
+            members: vec![],
+            setups: vec![],
+            bodies: vec![BodySetup {
+                carried: vec![],
+                turns,
+            }],
+        };
+        parts.rigid("P", 0, outline(PAD_P, 0.6, 0.5), field.clone());
+        parts.rigid("P", 0, outline(PAD_P, 0.2, 0.2), field.clone());
+        parts.rigid("Q", 0, outline(PAD_Q, 0.6, 0.5), field);
+        parts.chain("P", PAD_P, V2::new(-5.0, 2.0), -1.0, Some(0));
+        parts.chain("Q", PAD_Q, V2::new(5.0, 2.0), -1.0, Some(0));
+        parts
+    }
+
+    /// Every point of body `b` at `points`: its rigid members' vertices,
+    /// then the chain ends it carries.
+    fn body_points(p: &State, points: &[Vec<V2>], b: usize) -> Vec<V2> {
+        let parts = &p.shared().bodies[b];
+        let mut out: Vec<V2> = parts
+            .members
+            .iter()
+            .flat_map(|&i| points[i].iter().copied())
+            .collect();
+        out.extend(
+            parts
+                .ends
+                .iter()
+                .map(|&(i, end)| points[i][end.of(points[i].len())]),
+        );
+        out
+    }
+
+    /// How far a body's points may drift apart in a run, mm: float
+    /// round-off, far below KiCad's 1 nm grid.
+    const RIGID: f64 = 1e-9;
+
+    /// Asserts that `after` is a rigid motion of `before`: every distance
+    /// between two of its points stays within RIGID, and the turn keeps
+    /// the order of the points around.
+    fn assert_rigid(before: &[V2], after: &[V2]) {
+        assert_eq!(before.len(), after.len());
+        for a in 0..before.len() {
+            for b in a + 1..before.len() {
+                let drift = (after[a] - after[b]).norm() - (before[a] - before[b]).norm();
+                assert!(drift.abs() < RIGID, "points {a} and {b} drift by {drift}");
+            }
+        }
+    }
+
+    /// The largest move of any of `before` to `after`.
+    fn farthest(before: &[V2], after: &[V2]) -> f64 {
+        before
+            .iter()
+            .zip(after)
+            .map(|(&b, &a)| (a - b).norm())
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_run_moves_a_body_of_two_pads_rigidly() {
+        let mut p = two_pads(true, Arc::new(FreeSpace)).state(settings());
+        let drawn = body_points(&p, &p.now.points, 0);
+        run(&mut p, &mut Lbfgs, 10);
+        let after = body_points(&p, &p.best.points, 0);
+        assert!(farthest(&drawn, &after) > 0.5, "{drawn:?} {after:?}");
+        assert_rigid(&drawn, &after);
+        // The interior ring stays where it was in its pad.
+        let centre = |ring: &[V2]| 0.25 * ring[..4].iter().fold(V2::default(), |s, &v| s + v);
+        let (outer, inner) = (&p.best.points[0], &p.best.points[1]);
+        assert!((centre(outer) - centre(inner)).norm() < RIGID);
+    }
+
+    #[test]
+    fn a_body_whose_turn_is_held_keeps_every_direction() {
+        let mut p = two_pads(false, Arc::new(FreeSpace)).state(settings());
+        let drawn = body_points(&p, &p.now.points, 0);
+        run(&mut p, &mut Lbfgs, 10);
+        let after = body_points(&p, &p.best.points, 0);
+        assert!(farthest(&drawn, &after) > 0.5);
+        let angle = |v: V2| libm::atan2(v.y, v.x);
+        for a in 0..drawn.len() {
+            for b in a + 1..drawn.len() {
+                let (was, is) = (drawn[b] - drawn[a], after[b] - after[a]);
+                if was.norm() > 0.0 {
+                    let turned = angle(is) - angle(was);
+                    assert!(turned.abs() < 1e-12, "{a}, {b} turned {turned}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rigid_members_are_never_laid_out_again_at_any_level() {
+        let mut p = two_pads(true, Arc::new(FreeSpace)).state(coarse_settings(&[2.0, 1.0]));
+        let drawn: Vec<Vec<V2>> = p.shared().bodies[0]
+            .members
+            .iter()
+            .map(|&i| p.shared().setup.members[i].original.clone())
+            .collect();
+        let mut levels = Vec::new();
+        let mut report = |n: Notice| {
+            if let Notice::Stage { level } = n {
+                levels.push(level);
+            }
+            Ok(())
+        };
+        let mut iteration = 0;
+        advance(
+            &mut p,
+            &mut iteration,
+            20,
+            false,
+            None,
+            &mut Lbfgs,
+            &mut report,
+        )
+        .expect("finite");
+        assert_eq!(levels, vec![0, 1, 2]);
+        for (k, &i) in p.shared().bodies[0].members.iter().enumerate() {
+            assert_eq!(p.best.points[i].len(), drawn[k].len());
+            assert_eq!(p.best.masks[i], vec![true; drawn[k].len()]);
+            assert!(!p.free.contains(&i));
+        }
+        let before: Vec<V2> = drawn.iter().flatten().copied().collect();
+        let after: Vec<V2> = p.shared().bodies[0]
+            .members
+            .iter()
+            .flat_map(|&i| p.best.points[i].iter().copied())
+            .collect();
+        assert!(farthest(&before, &after) > 0.5);
+        assert_rigid(&before, &after);
+    }
+
+    #[test]
+    fn entering_each_level_keeps_every_body_rigid() {
+        let mut p = two_pads(true, Arc::new(FreeSpace)).state(coarse_settings(&[2.0, 1.0]));
+        let drawn = body_points(&p, &p.now.points, 0);
+        p.enter(0).expect("finite");
+        for _ in 0..3 {
+            p.step(None, &mut Lbfgs, &mut |_| Ok(())).expect("finite");
+            assert_rigid(&drawn, &body_points(&p, &p.now.points, 0));
+        }
+        let level = p.level + 1;
+        p.enter(level).expect("finite");
+        assert_rigid(&drawn, &body_points(&p, &p.now.points, 0));
+        p.coarse_descended = true;
+        let (last, _) = p.final_state();
+        assert_rigid(&drawn, &body_points(&p, &last.points, 0));
+    }
+
+    #[test]
+    fn putting_a_pad_back_puts_its_whole_body_back_with_its_chains() {
+        let mut earlier = two_pads(true, Arc::new(FreeSpace)).state(settings());
+        run(&mut earlier, &mut Lbfgs, 10);
+        let moved = body_points(&earlier, &earlier.best.points, 0);
+        let mut again = two_pads(true, Arc::new(FreeSpace)).state(settings());
+        let drawn = body_points(&again, &again.input.points, 0);
+        assert!(farthest(&drawn, &moved) > 0.5);
+        // Only pad Q fails.
+        let pad_q = |p: &State,
+                     _: &[Vec<V2>],
+                     _: &[Vec<bool>],
+                     _: &[V2],
+                     _: &Seen,
+                     _: &BTreeSet<(usize, usize)>| {
+            let mut failing = vec![false; p.shared.count()];
+            failing[2] = true;
+            failing
+        };
+        let (members, _) = again.put_back(&earlier, pad_q).expect("finite");
+        assert_eq!(members, 2);
+        assert_eq!(body_points(&again, &again.now.points, 0), drawn);
+        assert_eq!(again.now.points, again.input.points);
+    }
+
+    #[test]
+    fn two_bodies_a_chain_joins_go_back_as_one() {
+        let mut parts = two_pads(true, Arc::new(FreeSpace));
+        parts.bodies.push(BodySetup {
+            carried: vec![],
+            turns: true,
+        });
+        let far = V2::new(0.0, 4.0);
+        parts.rigid("R", 1, outline(far, 0.6, 0.5), Arc::new(FreeSpace));
+        // A chain of net R from the second body's pad to the first's pad
+        // Q... of its own net R, carried at both ends.
+        let i = parts.members.len();
+        parts.chain("R", far, V2::new(3.0, 4.0), 0.5, Some(1));
+        parts.bodies[0].carried.push((i, End::Last));
+        let p = parts.state(settings());
+        let unit = units(
+            p.shared.count(),
+            &p.shared.setup.groups,
+            &p.shared.carried,
+            &p.shared.bodies,
+        );
+        assert!(unit.iter().all(|&u| u == unit[0]), "{unit:?}");
+    }
+
+    #[test]
+    fn a_body_with_no_chain_pushed_by_a_disc_moves_until_it_stops_and_ends_clear() {
+        // Pad Q's right edge 0.25 mm from a disc, inside its 0.2 mm
+        // clearance's repulsion.
+        let disc: Arc<dyn Field> = Arc::new(Disc {
+            cx: 1.65,
+            cy: 0.0,
+            radius: 0.2,
+        });
+        let mut parts = Parts {
+            members: vec![],
+            setups: vec![],
+            bodies: vec![BodySetup {
+                carried: vec![],
+                turns: true,
+            }],
+        };
+        parts.rigid("P", 0, outline(PAD_P, 0.6, 0.5), disc.clone());
+        parts.rigid("Q", 0, outline(PAD_Q, 0.6, 0.5), disc.clone());
+        let mut p = parts.state(unstalling());
+        assert!(p.moving && !p.settled);
+        let drawn = body_points(&p, &p.now.points, 0);
+        let first = p
+            .step(None, &mut Lbfgs, &mut |_| Ok(()))
+            .expect("finite")
+            .expect("ran");
+        assert!(first > settings().settled_change, "{first}");
+        assert!(!p.settled);
+        run(&mut p, &mut Lbfgs, 30);
+        assert!(p.settled);
+        let after = body_points(&p, &p.best.points, 0);
+        assert_rigid(&drawn, &after);
+        let (distances, _) = disc.signed_distance(&after, f64::INFINITY);
+        assert!(distances.iter().all(|&d| d > 0.2), "{distances:?}");
+    }
+
+    #[test]
+    fn two_pads_of_one_body_closer_than_their_clearance_start_clean_and_add_no_energy() {
+        let close = |gap: f64| {
+            let mut parts = Parts {
+                members: vec![],
+                setups: vec![],
+                bodies: vec![BodySetup::default()],
+            };
+            parts.rigid(
+                "P",
+                0,
+                outline(V2::default(), 0.6, 0.5),
+                Arc::new(FreeSpace),
+            );
+            let beside = V2::new(0.6 + gap, 0.0);
+            parts.rigid("Q", 0, outline(beside, 0.6, 0.5), Arc::new(FreeSpace));
+            parts.state(settings())
+        };
+        // 0.1 mm apart under a 0.2 mm clearance.
+        let p = close(0.1);
+        assert_eq!(p.start_inside(INSIDE_TOLERANCE), vec![]);
+        assert_eq!(p.allowed, vec![0, 0]);
+        let apart = close(10.0).energy;
+        assert!(
+            (p.energy - apart).abs() <= 1e-12 * apart,
+            "{} {apart}",
+            p.energy
+        );
+    }
+
+    #[test]
+    fn a_rigid_member_inside_a_clearance_counts_as_a_violation() {
+        // Over pad Q's upper right corner only.
+        let disc: Arc<dyn Field> = Arc::new(Disc {
+            cx: 1.15,
+            cy: 0.3,
+            radius: 0.1,
+        });
+        let mut parts = two_pads(true, disc);
+        parts.bodies[0].carried.clear();
+        let p = parts.state(settings());
+        assert_eq!(p.allowed[2], 1);
+    }
+
+    #[test]
+    fn a_check_moving_one_pad_vertex_back_moves_the_whole_body_back() {
+        // Static copper just right of pad Q, whose right edge is at 1.1.
+        let wall: Arc<dyn Field> = Arc::new(Disc {
+            cx: 1.6,
+            cy: 0.0,
+            radius: 0.05,
+        });
+        let p = two_pads(true, wall).state(settings());
+        let starts = p.now.points.clone();
+        let layout = p.layout(starts.clone());
+        let seen = Arc::new(p.shared().seeing(&starts));
+        let start = layout::start_of(&layout, &[]);
+        let check = Check::new(
+            p.shared.clone(),
+            layout.clone(),
+            seen,
+            &starts,
+            &[],
+            start.clone(),
+        );
+        let body = &layout.bodies[0];
+        let mut x = start.clone();
+        // Pad Q's right edge onto the copper, the chains' free vertices
+        // where they are.
+        x[2 * body.translation] = 0.5;
+        x[2 * body.turn] = 0.05;
+        let (_, back) = check.crossings(&x, Judged::Clearances);
+        let moved: Vec<usize> = (0..layout.count).filter(|&v| back[2 * v]).collect();
+        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert!(check.clearance_entered(&x).is_some());
+    }
+    /// Bursts that move every free vertex of `member` to `to`, reporting a
+    /// rejected edge per member, so that no burst settles the level.
+    struct MoveFree {
+        member: usize,
+        to: V2,
+    }
+
+    impl Bursts<NotFinite> for MoveFree {
+        fn run(
+            &mut self,
+            objective: Objective,
+            _lookups: Lookups,
+            start: Vec<f64>,
+            _scale: Vec<f64>,
+            _check: Check,
+        ) -> Result<(Ran, Option<Round>), NotFinite> {
+            let layout = &objective.layout;
+            let mut point = start;
+            for &v in layout.index[self.member].iter().flatten() {
+                if v < layout.count {
+                    point[2 * v] = self.to.x;
+                    point[2 * v + 1] = self.to.y;
+                }
+            }
+            Ok((
+                Ran {
+                    point,
+                    abnormal: false,
+                    iterations: 1,
+                    evaluations: 1,
+                    message: String::new(),
+                    cut: false,
+                    converged: true,
+                    evaluating: 0.0,
+                },
+                Some(Round {
+                    members: vec![1; layout.starts.len()],
+                    vias: vec![],
+                }),
+            ))
+        }
+    }
+
+    #[test]
+    fn a_chain_a_body_carries_put_back_at_a_coarse_level_is_not_held() {
+        // Below the drawn chain, clear of it.
+        let post: Arc<dyn Field> = Arc::new(Disc {
+            cx: -2.0,
+            cy: -1.5,
+            radius: 0.3,
+        });
+        let mut parts = two_pads(true, Arc::new(FreeSpace));
+        parts.members[3].field = post;
+        let mut p = parts.state(coarse_settings(&[2.0]));
+        let mut into = MoveFree {
+            member: 3,
+            to: V2::new(-2.0, -1.5),
+        };
+        p.step(None, &mut into, &mut |_| Ok(())).expect("finite");
+        assert!(p.coarse() && !p.settled);
+        assert_eq!(p.now.points[3], p.best.points[3]);
+        assert!(!p.held[3]);
     }
 }

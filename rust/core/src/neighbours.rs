@@ -287,6 +287,7 @@ mod tests {
             layer: "F".into(),
             net,
             kind: 0,
+            body: None,
         }
     }
 
@@ -296,6 +297,7 @@ mod tests {
             net,
             kind: 0,
             exempt: vec![],
+            body: None,
         }
     }
 
