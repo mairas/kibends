@@ -1291,7 +1291,7 @@ class TestViaContacts:
         assert snap.via_contacts == {
             "v": (
                 ViaContact("copper shape shape on B.Cu", "B.Cu"),
-                ViaContact("pad back", "B.Cu"),
+                ViaContact("pad back", "B.Cu", pad_id="back"),
                 ViaContact("track front on F.Cu", "F.Cu", "front"),
                 ViaContact("track inner on In1.Cu", "In1.Cu", "inner"),
                 ViaContact("via w", "B.Cu", via_id="w"),

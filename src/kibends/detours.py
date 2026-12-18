@@ -37,13 +37,14 @@ after the run, and `judge` does not list it.
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`); the branched hops
 need no read. It first drops what is not a detour after all
 (`_is_detour`): a via that same-net copper other than the detour's own
-tracks, the paths of detours sharing it, and its partner via touches, or
-a path whose copper touches same-net copper on B other than its own
-tracks, those paths and the two vias, since moving it would drop that
-connection. Then it leaves, with a reason, what may not move
-(`_reason`): a partly selected detour, a path holding an arc, a grouped or
-locked item, a diff-pair net, a via a zone of its net reaches or a path
-such a zone meets on B ("zone"). Then comes
+tracks, the paths of detours sharing it, and its partner via touches,
+unless that copper, a track or a pad, meets one of the via's A tracks on A
+and so stays connected once the via goes; or a path whose copper touches
+same-net copper on B other than its own tracks, those paths and the two
+vias, since moving it would drop that connection. Then it leaves, with a
+reason, what may not move (`_reason`): a partly selected detour, a path
+holding an arc, a grouped or locked item, a diff-pair net, a via a zone of
+its net reaches or a path such a zone meets on B ("zone"). Then comes
 clearance on A (`_MovedTo`): a path whose copper there would come inside a
 clearance of the static field by more than the start check allows
 (`inside.START_TOLERANCE`) is left, and so are both of two moved paths of
@@ -438,30 +439,40 @@ def _is_detour(
     """Whether nothing else of its net needs either via or touches the
     path on B.
 
-    A via's contacts count every same-net track whose copper reaches its
-    ring, so every track of the detour and the partner via are exempt, and
-    so is a track on A whose copper meets one of that via's A tracks, which
-    keeps it connected once the via goes. So are the paths of the found
+    A via's contacts count every same-net track and pad whose copper
+    reaches its ring, so every track of the detour and the partner via are
+    exempt, and so is a track or a pad whose copper on A meets one of that
+    via's A tracks, which keeps it connected once the via goes: a pad on
+    every layer it touches the via on. So are the paths of the found
     detours that share a via with it (`sharing`, the path ids by via id),
     since overlap is judged apart."""
     others = {i for v in detour.vias for i in sharing[v.id]} - detour.path_ids
     on_a = {t.id: t for t in snapshot.tracks[detour.to_layer]}
+    pads_on_a = {
+        p.id: p.shape for p in snapshot.pads[detour.to_layer] if p.shape is not None
+    }
     for k, via in enumerate(detour.vias):
         partner = detour.vias[1 - k].id
         joins = [on_a[j.id] for j in detour.joins[k]]
         for contact in snapshot.via_contacts[via.id]:
-            track = contact.track_id
+            track, pad = contact.track_id, contact.pad_id
             if contact.via_id == partner or track in detour.track_ids | others:
                 continue
-            if track not in on_a or not any(_meet(on_a[track], j) for j in joins):
+            if track in on_a:
+                copper = touching_line(on_a[track].centreline), on_a[track].width / 2
+            elif pad in pads_on_a:
+                copper = pads_on_a[pad], 0.0
+            else:
+                return False
+            if not any(_meet(*copper, j) for j in joins):
                 return False
     return not _path_touched(detour, snapshot, others)
 
 
-def _meet(a: Track, b: Track) -> bool:
-    """Whether the copper of `a` and `b` meets."""
-    gap = touching_line(a.centreline).distance(touching_line(b.centreline))
-    return gap <= (a.width + b.width) / 2
+def _meet(geometry: BaseGeometry, reach: float, track: Track) -> bool:
+    """Whether copper reaching `reach` beyond `geometry` meets `track`'s."""
+    gap = geometry.distance(touching_line(track.centreline))
+    return gap <= reach + track.width / 2
 
 
 def _path_touched(
