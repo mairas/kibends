@@ -653,6 +653,26 @@ class TestHopsInARow:
     ) -> None:
         assert outcome(judge(board_of(in_a_row(*xs)))) == ([moves], [])
 
+    def test_of_two_the_shorter_by_path_length_moves(self) -> None:
+        """v0 and v1 are 5 mm apart and v1 and v2 6 mm, but p0 bends
+        down to y = 10 and back, about 11.2 mm, so v1 to v2 moves."""
+        fake = board_of(
+            tracks=[
+                kipy_track("in", "SIG", (0, 5), (5, 5)),
+                kipy_track("p0a", "SIG", (5, 5), (7.5, 10), layer=B),
+                kipy_track("p0b", "SIG", (7.5, 10), (10, 5), layer=B),
+                kipy_track("p1", "SIG", (10, 5), (16, 5)),
+                kipy_track("out", "SIG", (16, 5), (21, 5), layer=B),
+            ],
+            vias=[
+                kipy_via("v0", "SIG", 5, 5),
+                kipy_via("v1", "SIG", 10, 5),
+                kipy_via("v2", "SIG", 16, 5),
+            ],
+        )
+
+        assert outcome(judge(fake)) == ([("v1", "v2")], [])
+
     def test_of_two_of_one_length_the_first_by_via_ids_moves(self) -> None:
         assert outcome(judge(board_of(in_a_row(5, 10, 15)))) == ([("v0", "v1")], [])
 
