@@ -20,7 +20,9 @@ between two vias of one net, where:
   one the path moves to, the same at both vias, and to nothing else: a T,
   a cross or any star of tracks meeting exactly on a via's centre counts;
 - nothing else of the net touches either via, on any layer: no other
-  track, pad, copper shape or via;
+  track, pad, copper shape or via, but for a track or a pad whose copper
+  on the shared layer meets one of the tracks the via joins there, such as
+  a pad the via sits in, which stays connected through that track;
 - every track at a via ends exactly on its centre;
 - each joint of the path is two tracks meeting end to end, and nothing
   else of the net touches the path between the vias.

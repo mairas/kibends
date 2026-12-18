@@ -177,6 +177,19 @@ class TestRunUnhop:
         [moved] = [t for t in after if t in board.created]
         assert (moved.end.x, moved.end.y) == centre
 
+    def test_a_via_inside_a_pad_on_a_is_removed(self, connect: Connect) -> None:
+        h = bent("h", 5)
+        pad = kipy_pad("pad", "SIG", 10, 5, pad_type=PadType.PT_SMD)
+        board = connect(detour_board(h, pads=[pad]))
+
+        report = unhop.run_unhop()
+
+        assert removed_pairs(report) == [("SIG", (5.0, 5.0))]
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        moved = [cast(kbt.Track, t) for t in board.created]
+        assert {t.layer for t in moved} == {BL.BL_F_Cu}
+        assert (moved[-1].end.x, moved[-1].end.y) == (nm(10), nm(5))
+
     def test_a_branched_hop_is_left_without_reading_the_board(
         self, connect: Connect, log: list[str]
     ) -> None:

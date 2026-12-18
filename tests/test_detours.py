@@ -537,9 +537,34 @@ class TestJudge:
 
         assert outcome(judge(board_of(straight(), tracks=[near]))) == NOTHING
 
-    def test_a_pad_at_a_via_makes_it_none(self) -> None:
-        pad = kipy_pad("pad", "SIG", 10, 5, layers=(F,), pad_type=PadType.PT_SMD)
+    @pytest.mark.parametrize(
+        "pads",
+        [
+            [kipy_pad("pad", "SIG", 10, 5)],
+            [kipy_pad("pad1", "SIG", 5, 5), kipy_pad("pad2", "SIG", 10, 5)],
+            # Off the path on B, it reaches h.v2's ring there and h.a2 on F.
+            [kipy_pad("pad", "SIG", 10.5, 5, (F, B), pad_type=PadType.PT_PTH)],
+        ],
+        ids=["smd at a via", "smd at each via", "through hole beside a via"],
+    )
+    def test_a_pad_meeting_a_vias_a_track_does_not_keep_it(
+        self, pads: list[kbt.Pad]
+    ) -> None:
+        assert outcome(judge(board_of(straight(), pads=pads))) == ([HOP], [])
 
+    @pytest.mark.parametrize(
+        "pad",
+        [
+            # It reaches h.v2's ring on B, beyond the path's end.
+            kipy_pad("pad", "SIG", 10.5, 5, (B,)),
+            # It reaches h.v2's ring on F, but not h.a2 along y = 5.
+            kipy_pad("pad", "SIG", 10, 5.5),
+        ],
+        ids=["on the path's layer only", "on a beside its a track"],
+    )
+    def test_a_pad_at_a_via_meeting_none_of_its_a_tracks_makes_it_none(
+        self, pad: kbt.Pad
+    ) -> None:
         assert outcome(judge(board_of(straight(), pads=[pad]))) == NOTHING
 
     def test_a_zone_of_its_net_reaching_a_via_leaves_it(self) -> None:
