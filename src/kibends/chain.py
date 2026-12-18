@@ -3,7 +3,8 @@
 A chain is one connected piece of one layer, net and width
 (`split_chains`). Same-net copper holds it where it touches: unselected
 tracks and copper shapes pin it, and a pad or a via that stays pins only
-a vertex on its anchor, the pad's position or the via's centre
+a vertex on its anchor, the pad's position or the via's centre, or on a
+point where selected copper connects to it off the anchor
 (`AnchoredCopper`). Where three or more selected tracks of one net end, or
 tracks of more than one width (`_width_change`), the selection splits into
 chains that end there, loose unless copper pins them; an end that reaches
@@ -43,39 +44,47 @@ one that gives the widest stub of those tried on the tracks (`_feet`):
 the point nearest the anchor and, for a pad, the middle of each stretch
 of a centreline inside it and each track end inside it. Against a via's
 ring the width has a closed form (`stub_width`); against a pad, of any
-shape, it is measured on the pad's copper (`widest_stub`). Where none of
-the feet gives a stub, as where a custom pad's anchor lies outside its
-copper or an L-shaped pad turns away from the track, the pad holds the
-track as copper with no stub does. A pad anchored outside its copper
-holds so a track with a vertex on its anchor too, where the track's
-copper there does not reach the pad's. Weighed by width, a stub weighs
-as the track it hangs off (`Chain.weighs_as`), whose current it carries.
-A stub foot inside a track splits it, and becomes a junction. Anchors,
-stub feet and the points where stubs of the selection join a track are
-all found on the tracks as drawn, and each track is split once at all of
-them; a point within `JUNCTION_TOLERANCE_NM` of an earlier one on the same
-track is that one.
+shape, it is measured on the pad's copper (`widest_stub`). Weighed by
+width, a stub weighs as the track it hangs off (`Chain.weighs_as`), whose
+current it carries. A stub foot inside a track splits it, and becomes a
+junction. Where none of the feet gives a stub, as where a custom pad's
+anchor lies outside its copper, an L-shaped pad turns away from the track
+or the stub would have no width, the copper connects to the pad or the
+via that stays at one point instead, its connection point: the foot
+nearest the anchor whose copper reaches the item's (`_connection`). The
+track is split there, and its chains end there, pinned. A via that may
+move gets none, since it owns only the chain ends on its centre
+(`vias`); a track that touches it so keeps it from moving, unless the
+selection joins the track to it otherwise, and the extraction that holds
+it fixed gives the point. A vertex on a pad's
+anchor outside its copper, whose copper there misses the pad, connects
+nothing, so it is neither split there nor pinned. Anchors, stub feet,
+connection points and the points where stubs of the selection join a
+track are all found on the tracks as drawn, and each track is split once
+at all of them; a point within `JUNCTION_TOLERANCE_NM` of an earlier one
+on the same track is that one.
 Every connection between a selected track and a via or a pad so becomes a
-chain end on its anchor, which KiCad's drag of the via or the footprint
-carries.
+chain vertex on its anchor, which KiCad's drag of the via or the footprint
+carries, or a chain end on a connection point.
 
 A selected via that may move cuts the chains with a vertex on its centre
 into chains that end there, pinned, and an end on its centre joins no
 track. Neither its copper nor the chain ends it carries (`Cuts.carried`)
 pin, so that they do not tether the chains it carries. A pad or a via
-that stays pins a vertex on its anchor, and holds no chain whose selected
-copper, stubs included, reaches its anchor otherwise: they are connected
-to it through that copper. A chain end on an anchor whose copper reaches
-the pad's or the via's, a stub's end included, is part of that copper: it
-holds no chain of the selected copper it ends, and pins any other where it
-touches (`_CopperIndex`). A chain end off the anchor inside a via's ring
-or a pad whose anchor its own selected copper reaches, and whose copper
-nothing else but pads and vias reaches, is loose, like a junction's end
-(`_inside_reached_copper`, `Chain.loose_inside`): it pins no other chain,
-and is pinned only by other copper, so that a dead end there shrinks into
-the via or the pad. `vias` decides which ends each via owns, those on its
-centre, and which vias move, and `run` extracts the chains again with the
-fixed ones whole.
+that stays pins a vertex on its anchor or a connection point, where the
+vertex's copper reaches the item's, and holds no chain whose selected
+copper, stubs included, reaches one of them otherwise: they are connected
+to it through that copper. A chain end on an anchor or a connection point
+whose copper reaches the pad's or the via's, a stub's end included, is
+part of that copper: it holds no chain of the selected copper it ends,
+and pins any other where it touches (`_CopperIndex`). A chain end off
+them inside a via's ring or a pad whose anchor or connection point its
+own selected copper reaches, and whose copper nothing else but pads and
+vias reaches, is loose, like a junction's end (`_inside_reached_copper`,
+`Chain.loose_inside`): it pins no other chain, and is pinned only by other
+copper, so that a dead end there shrinks into the via or the pad. `vias`
+decides which ends each via owns, those on its centre, and which vias
+move, and `run` extracts the chains again with the fixed ones whole.
 
 Units: segment endpoints and widths are integer nanometres, as KiCad stores
 them, so that endpoint matching and deduplication are exact. Same-net copper
@@ -160,23 +169,26 @@ class AnchoredCopper:
     """A pad, or a via that stays, of copper `shape`, anchored at `anchor`,
     mm: a pad's position, a via's centre.
 
-    A chain with a vertex on the anchor is pinned there, since KiCad's drag
-    of the footprint or the via carries only the track ends there. A chain
-    whose selected copper reaches the anchor through other selected tracks,
-    a stub included (`split_chains`), is connected to it through them, so
+    Selected copper connects to it at its anchor or, where no stub reaches
+    the anchor, at a connection point (`_stubs`). A chain with a vertex on
+    either, whose copper there reaches the item's, is pinned there, since
+    KiCad's drag of the footprint or the via carries only the track ends
+    on the anchor, and kibends keeps the connection point. A chain whose
+    selected copper reaches one of them through other selected tracks, a
+    stub included (`split_chains`), is connected to it through them, so
     it does not hold the chain, nor does a chain end of that selected
-    copper on the anchor, which is part of the item where its copper
-    reaches the item's. Any other chain it touches it pins where it
-    touches, as other copper does. `anchor` is converted from integer
-    nanometres as the chain's vertices are, so float equality is nanometre
-    equality."""
+    copper on the point, which is part of the item. Any other chain it
+    touches it pins where it touches, as other copper does. `anchor` is
+    converted from integer nanometres as the chain's vertices are, so
+    float equality is nanometre equality."""
 
     shape: BaseGeometry
     anchor: Point2
     pad: bool = False
     """It is a pad, which selected copper overlapping it off its anchor
-    reaches through a stub (`_stubs`). A via's stubs come from
-    `split_chains`'s `vias`, among which are the vias that move."""
+    reaches through a stub or connects to at a connection point (`_stubs`).
+    A via's stubs and points come from `split_chains`'s `vias`, among which
+    are the vias that move."""
 
 
 SameNetCopper = BaseGeometry | SameNetTrack | AnchoredCopper
@@ -262,9 +274,9 @@ class Chain:
     cut loop's two ends are one point.
     `segment_ids` includes duplicate and zero-length segments, which the
     chain also replaces. A track split where another ends inside it, or at
-    a via's centre or a pad's anchor (`_anchor_cuts`), is in the
-    `segment_ids` of every chain that has a part of it
-    (`shared_track_groups`).
+    a via's centre or a pad's anchor (`_anchor_cuts`), or at a connection
+    point (`_stubs`), is in the `segment_ids` of every chain that has a
+    part of it (`shared_track_groups`).
     """
 
     points: tuple[Point2, ...]
@@ -815,8 +827,10 @@ def split_chains(
     within `via_tolerance`, mm, so that its chain has a vertex there
     (`_anchor_cuts`), and each connected piece of the tracks that are not
     held gets a stub to the anchor of each of them whose copper its copper
-    overlaps off the anchor (`_stubs`). The anchors, the stub feet and the
-    join points are measured on the tracks as drawn and applied together,
+    overlaps off the anchor, or, where none fits, is split at its
+    connection point to the pad or to the via unless that may move, where
+    its chains end (`_stubs`). The anchors, the stub feet, the connection
+    points and the join points are measured on the tracks as drawn and applied together,
     each track split once at all of its cuts; a point within
     `JUNCTION_TOLERANCE_NM` of an earlier cut on its track is that cut.
     `same_net_copper(layer, net)` returns the copper of `net` on `layer`
@@ -827,9 +841,9 @@ def split_chains(
     chains on two layers pins both, and a net's chain on one layer pins
     another where its end's copper reaches the other's, unless a via of
     `cuts` carries that end, the end is loose inside a via's ring or a
-    pad (`_inside_reached_copper`), or the end lies on the anchor of a
-    target whose copper it reaches and the other's selected copper joins
-    it to that anchor (`_CopperIndex`). Where they overlap or
+    pad (`_inside_reached_copper`), or the end lies on the anchor or a
+    connection point of a target whose copper it reaches and the other's
+    selected copper joins it to that point (`_CopperIndex`). Where they overlap or
     cross away from their ends, nothing pins either: copper of one net does
     not interact, and the run may move them apart. `cuts(layer, net)` gives
     the vias that may move or that move (`Cuts`): the pieces are also split
@@ -1132,9 +1146,9 @@ class _CopperIndex:
     `pieces[i]` names the selected piece that `items[i]` belongs to, or is
     `NO_PIECE`, so that a piece's search can skip its own tracks.
     `anchored[i]` is the part of the selected copper whose chain end on
-    an anchor `items[i]` is, where that end's copper reaches the pad's or
-    the via's, else None: like the pad or the via (`_anchored_holds`), such
-    an end holds no piece of its own part.
+    an anchor or a connection point `items[i]` is, where that end's copper
+    reaches the pad's or the via's, else None: like the pad or the via
+    (`_anchored_holds`), such an end holds no piece of its own part.
     """
 
     def __init__(
@@ -1191,12 +1205,13 @@ def _chain(
     run leaves out. The piece ends at its `cut_vertices` as at any other
     end. `part` is every point of the selected copper of its net and layer
     connected to it, stubs included, which a pad or a via there holds
-    through it (`AnchoredCopper`) where the selected copper on its anchor,
-    of the half widths `half_widths`, nm, by point, reaches it. `part_id`
-    indexes the part, None for none: a chain end of the part on such an
-    anchor holds the piece no more than the pad or the via does
-    (`_CopperIndex`). An end among `loose_inside` is loose, as a junction's is
-    (`_inside_reached_copper`)."""
+    through it (`AnchoredCopper`) where the selected copper on its anchor
+    or a connection point, which `connections` gives by anchor
+    (`_anchored_holds`), of the half widths `half_widths`, nm, by point,
+    reaches it. `part_id` indexes the part, None for none: a chain end of
+    the part on such a point holds the piece no more than the pad or the
+    via does (`_CopperIndex`). An end among `loose_inside` is loose, as a
+    junction's is (`_inside_reached_copper`)."""
     ids = ", ".join(segment_ids)
     if not any(adjacency.values()):
         left_out(
@@ -1251,8 +1266,9 @@ def _inside_reached_copper(
     part: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
 ) -> bool:
-    """Whether the chain end `p` lies off the anchor inside the copper of
-    one of `targets`, a via's ring or a pad, whose anchor `part`, the
+    """Whether the chain end `p` lies inside the copper of one of
+    `targets`, a via's ring or a pad, off its connection points, its anchor
+    and those `connections` gives by anchor, one of which `part`, the
     selected copper joined to the end, reaches, its copper there, of the
     half widths `half_widths`, nm, by point, reaching the target's.
 
@@ -1260,7 +1276,7 @@ def _inside_reached_copper(
     but the pads and the vias, selected or not, reaches the end's copper
     (`split_chains`): neither pinned, unless other copper pins it, nor
     pinning another chain. Its copper then connects only what the target
-    joins already, through its anchor, so it may move, and a chain that
+    joins already, through that point, so it may move, and a chain that
     ends nowhere else shrinks into the via or the pad."""
     return any(
         p not in at
