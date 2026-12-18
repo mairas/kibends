@@ -54,12 +54,18 @@
 //! overlap; a via sees only what lies on its layers, and two vias keep
 //! their distance only where their spans overlap.
 //!
+//! A rigid body, a footprint's copper, moves by its pose, a translation
+//! and a turn, its variables (`layout`). Its copper is rigid members,
+//! zero-width closed rings that its pose moves whole, and the chain ends
+//! on its pads move with it as a via's do with the via; the rigid members
+//! of one body do not see each other (`members::Members::seen`).
+//!
 //! When it stops
 //! -------------
 //! A problem settles after MAX_ABNORMAL_BURSTS abnormal bursts in a row; at a
 //! level a descending coarser one handed over to, when its first burst ends
-//! abnormally and moves nothing; at a coarse level with no via, once every
-//! chain is held; or, after any burst that ends normally and is not cut,
+//! abnormally and moves nothing; at a coarse level with no via nor body,
+//! once every chain is held; or, after any burst that ends normally and is not cut,
 //! from a level's first on, when that burst moves nothing by
 //! `settled_change` and moves nothing back, when its lowest energy levels
 //! off against the run's decrease (`state::levelled_off`, over the level's
