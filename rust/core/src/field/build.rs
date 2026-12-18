@@ -23,7 +23,9 @@
 //! except unplated ones. A coupled section of a differential pair keeps
 //! clear as one track as wide as the pair (`pair_obstacles`). A rigid
 //! outline of a moving body's copper keeps clear as a chain of its net and
-//! no width, but of no track keepout (`rigid_obstacles`). A moving
+//! no width, but of no track keepout (`rigid_obstacles`), and the rings of
+//! its net's vias standing still only stop it, its copper touching them
+//! but not overlapping them (`rigid_stops`). A moving
 //! via's field spans every layer it spans, including rule areas keeping
 //! out vias but not those keeping out tracks only, which the chain ends it
 //! carries keep out of by their own fields (`via_obstacles`). What only
@@ -655,6 +657,32 @@ pub fn rigid_obstacles(
         &board.still_vias(l),
         false,
     )
+}
+
+/// What of `net` on the board's layer l only stops a rigid outline of
+/// that net, or None if nothing does: the rings of its net's vias standing
+/// still, which its copper may touch but not overlap, since a via in a pad
+/// needs the fabricator to fill and cap it, unless `allow_via_in_pad`, as
+/// `own_net_stops` holds a moving via from its net's pads.
+pub fn rigid_stops(
+    board: &BoardItems,
+    l: usize,
+    net: &str,
+    allow_via_in_pad: bool,
+) -> Option<Obstacles> {
+    if allow_via_in_pad {
+        return None;
+    }
+    let mut built = Built::new(board);
+    for r in board.still_vias(l) {
+        let via = &board.layer(l).vias[r.index];
+        if via.net == net {
+            let ring = board.records[l].via_rings[r.index]
+                .expect("a via standing still is in its layer's set");
+            built.push(l, ring, via.diameter / 2.0, None);
+        }
+    }
+    (!built.members.is_empty()).then(|| built.field(None, 0.0))
 }
 
 /// One track of a coupled section: its net and centreline.
@@ -1422,6 +1450,20 @@ mod tests {
         // and the other's netclass clearance kept.
         assert_eq!(inflations(Some(0.15))[..2], [0.1 + 0.3, 0.1 + 0.2]);
         assert_eq!(inflations(Some(0.5))[..2], [0.1 + 0.5, 0.1 + 0.5]);
+    }
+
+    #[test]
+    fn a_rigid_outline_s_stops_are_the_rings_of_its_net_s_vias_standing_still() {
+        let board = board(vec![busy("F.Cu", 0)], &["moving"]);
+        let stops = rigid_stops(&board, 0, "GND", false).expect("a still GND via");
+        // Not the moving GND via, nor the SIG via, nor any pad of GND.
+        assert_eq!(sources(&stops), vec![(Source::ViaRing, 1)]);
+        // Its ring may touch the via's, not overlap it.
+        let (distance, _) = stops.signed_distance(&[V2::new(9.3, 7.0)], f64::INFINITY);
+        assert!(distance[0].abs() < 1e-12, "{distance:?}");
+        answers_as_owned(&board, &stops);
+        assert!(rigid_stops(&board, 0, "GND", true).is_none());
+        assert!(rigid_stops(&board, 0, "HV", false).is_none());
     }
 
     /// Three busy layers, the through via "moving" moving, and a blind

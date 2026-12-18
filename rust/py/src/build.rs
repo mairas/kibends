@@ -331,6 +331,24 @@ fn build_rigid_obstacles(
     Obstacles::of(py, field)
 }
 
+/// What only stops a rigid outline of `net` on the board's layer of index
+/// `layer`: the rings of its net's vias standing still, none with
+/// `allow_via_in_pad`; None if nothing does
+/// (`kibends_core::field::build::rigid_stops`).
+#[gen_stub_pyfunction]
+#[pyfunction]
+fn build_rigid_stops(
+    py: Python<'_>,
+    board: PyRef<'_, BoardItems>,
+    layer: usize,
+    net: &str,
+    allow_via_in_pad: bool,
+) -> PyResult<Option<Obstacles>> {
+    build::rigid_stops(&board.inner, board.layer(layer)?, net, allow_via_in_pad)
+        .map(|field| Obstacles::of(py, field))
+        .transpose()
+}
+
 /// Obstacles for the centreline of a coupled section of a differential
 /// pair on the board's layer of index `layer`, its tracks of `width`,
 /// `gap` mm apart, of nets `a_net` and `b_net` at `a_points` and
@@ -568,6 +586,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(build_pair_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(build_rigid_obstacles, m)?)?;
+    m.add_function(wrap_pyfunction!(build_rigid_stops, m)?)?;
     m.add_function(wrap_pyfunction!(split_via_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(own_net_stops, m)?)?;
     m.add_function(wrap_pyfunction!(moving_via_obstacles, m)?)?;

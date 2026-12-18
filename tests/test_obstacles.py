@@ -58,6 +58,7 @@ from kibends.obstacles import (
     build_obstacles,
     build_pair_obstacles,
     build_rigid_obstacles,
+    build_rigid_stops,
     containment,
 )
 from kibends.seen import ViaSight
@@ -644,6 +645,26 @@ class TestRigidObstacles:
         field = build_rigid_obstacles(snap, NET, clearance=0.5, moving={"p", "q"})
 
         assert by_description(field)["track gnd"] == pytest.approx(0.2 + 0.5)
+
+
+    def test_its_net_s_vias_standing_still_only_stop_it_at_their_rings(self) -> None:
+        fake = self.board()
+        fake.vias = [
+            kipy_via("still", NET, 3, 0),
+            kipy_via("moving", NET, 3, 2),
+            kipy_via("gnd", "GND", 3, -2),
+        ]
+        snap = layer_snapshot(fake, LAYER)
+
+        stops = build_rigid_stops(snap, NET, moving={"p", "moving"})
+
+        # Its copper may touch the ring of its net's via, not overlap it.
+        assert stops is not None
+        assert by_description(stops) == {"via still": pytest.approx(0.3)}
+        distance, _ = stops.signed_distance(points((3.3, 0)))
+        assert distance[0] == pytest.approx(0.0, abs=NM_TOLERANCE)
+        assert build_rigid_stops(snap, NET, allow_via_in_pad=True, moving={"p"}) is None
+        assert build_rigid_stops(snap, "HV", moving={"p"}) is None
 
 
 class TestBoardEdge:
@@ -1284,6 +1305,25 @@ def test_a_zone_region_on_several_layers_is_one_obstacle() -> None:
     smooth, _ = field.smooth_distance(at, 1.0)
 
     assert smooth[0] == pytest.approx(field.signed_distance(at)[0][0], abs=NM_TOLERANCE)
+
+
+def test_a_zone_s_containment_on_one_layer_is_its_region_there() -> None:
+    """A rigid outline lies on one layer: only the zone's region there holds
+    it, shrunk by the zone's margin."""
+    top, bottom = TWO_LAYERS
+    zone = ViaZone(
+        "plane",
+        {top: box(-5.0, -5.0, 5.0, 5.0), bottom: box(-1.0, -1.0, 1.0, 1.0)},
+        0.2,
+        0.0,
+    )
+
+    field = containment([zone], top)
+
+    assert field is not None
+    distance, _ = field.signed_distance(np.array([[4.0, 0.0]]))
+    assert distance[0] == pytest.approx(1.0 - zone.margin, abs=NM_TOLERANCE)
+    assert containment([zone], "In2.Cu") is None
 
 
 TRACK_INFLATION = 0.35
