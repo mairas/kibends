@@ -19,12 +19,13 @@ hop found from both of its vias is kept once. A hop whose via also holds
 an end on a third layer, or an end on B other than its path's, is left
 before the read ("branch", `_unbranched`): removing the via would cut
 that end off. The one exception is an end on B that is the path of
-another unbranched hop counted, which shares the via on its layer. Two
-such detours are both left ("overlapping", `Found.overlapping`), whatever
-else is judged: moving either would leave the other's path end where the
-via was. So two paths on B from one via are never removed. Two other
-detours that share a via, as hops in a row give, each have their path
-there on the other's A layer; they are judged as any other, and only last
+another unbranched hop counted, which shares the via on its layer.
+Neither of two such detours moves ("overlapping", `Found.overlapping`),
+whatever else is judged: moving either would leave the other's path end
+where the via was. A third hop whose path leaves that via on A may still
+move and delete it; its moved path then meets both paths' ends there.
+Two other detours that share a via, as hops in a row give, each have
+their path there on the other's A layer; they are judged as any other, and only last
 does `judge` keep one of them from moving. A selection run counts only
 the detours it selects whole, so a hop whose end on B is the path of one
 it does not select whole is branched, and a partly selected one is left

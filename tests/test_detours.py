@@ -696,6 +696,31 @@ class TestHopsInARow:
     def test_two_hops_in_a_row_of_one_length_move_the_outer_ones(self) -> None:
         assert outcome(judge(two_hops())) == ([("v0", "v1"), ("v2", "v3")], [])
 
+    def test_a_hop_on_the_other_layer_moves_from_a_via_two_paths_leave(
+        self,
+    ) -> None:
+        """Two B.Cu paths leave a, to b and to w, so neither moves; the
+        F.Cu path from a to u moves and deletes a, its moved path meeting
+        both there, so they are not listed."""
+        fake = board_of(
+            tracks=[
+                kipy_track("pb", "SIG", (10, 10), (15, 10), layer=B),
+                kipy_track("pw", "SIG", (10, 10), (10, 15), layer=B),
+                kipy_track("fb", "SIG", (15, 10), (20, 10)),
+                kipy_track("fw", "SIG", (10, 15), (10, 20)),
+                kipy_track("pu", "SIG", (10, 10), (5, 10)),
+                kipy_track("bu", "SIG", (5, 10), (0, 10), layer=B),
+            ],
+            vias=[
+                kipy_via("a", "SIG", 10, 10),
+                kipy_via("b", "SIG", 15, 10),
+                kipy_via("w", "SIG", 10, 15),
+                kipy_via("u", "SIG", 5, 10),
+            ],
+        )
+
+        assert outcome(judge(fake)) == ([("a", "u")], [])
+
     @pytest.mark.parametrize(
         "selected",
         [{"v0", "v1", "p0"}, {"v1", "v2", "p1"}],

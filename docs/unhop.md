@@ -102,9 +102,12 @@ partly selected neighbour does not hold back a detour selected whole;
 select one detour of a route to move that one.
 
 Two paths on the path's layer that leave one via, each to a via of its
-own, are two overlapping detours, and unhop never removes that via:
-moving one path alone would leave the other's end where the via was.
-Both are left with reason "overlapping", whatever else holds for either.
+own, are two overlapping detours, and neither moves: moving one path
+alone would leave the other's end where the via was. Both are left with
+reason "overlapping", whatever else holds for either. A third detour
+whose path leaves that via on the other layer may still move and delete
+the via; its moved path then meets both paths' ends there, and the two
+are no longer listed.
 Selecting one of them whole does not free it either; both are then left
 with reason "branch".
 
