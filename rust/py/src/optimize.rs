@@ -208,6 +208,7 @@ impl ProblemState {
                 .into_iter()
                 .map(|g| g.into_iter().map(|(i, last)| (i, end(last))).collect())
                 .collect(),
+            bodies: Vec::new(),
             sight: sight.inner.clone(),
             settings: Settings {
                 spacing,

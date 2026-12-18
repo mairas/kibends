@@ -1208,6 +1208,8 @@ impl Problem {
                         offsets,
                         via_index,
                         count,
+                        slots: count,
+                        bodies: Vec::new(),
                     },
                     masks,
                 },
