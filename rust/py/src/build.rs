@@ -99,25 +99,26 @@ fn shapes_of(shapes: &Shapes, count: usize) -> PyResult<Vec<Shape>> {
 #[gen_stub_pymethods]
 #[pymethods]
 impl BoardLayer {
-    /// The layer `name` of `ordinal`: its pads, each with its net,
+    /// The layer `name` of `ordinal`: its pads, each with its id, net,
     /// position, drill, slot (`build::Pad`), whether plated, clearance override (NaN for none)
     /// and the index of its copper among `pad_shapes`, -1 for none; its
-    /// tracks' nets, widths and centrelines; its vias; its graphics' nets
-    /// and shapes; its keepouts of tracks and of vias; the board outline,
+    /// tracks' nets, widths and centrelines; its vias; its graphics' ids,
+    /// nets and shapes; its keepouts of tracks and of vias; the board outline,
     /// None if Edge.Cuts is not closed; the netclass clearance per net,
     /// `default_clearance` for any other; and by net, the gap it keeps from
     /// the other net of its diff pair (`rules::PairGap`).
     #[new]
     #[pyo3(signature = (
-        name, ordinal, pad_nets, pad_positions, pad_drills, pad_slots, pad_plated,
+        name, ordinal, pad_ids, pad_nets, pad_positions, pad_drills, pad_slots, pad_plated,
         pad_overrides, pad_shape_of, pad_shapes, track_nets, track_widths,
-        track_shapes, vias, graphic_nets, graphic_shapes, track_keepouts,
+        track_shapes, vias, graphic_ids, graphic_nets, graphic_shapes, track_keepouts,
         via_keepouts, outline, clearances, default_clearance, pair_gaps,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         name: String,
         ordinal: i32,
+        pad_ids: Vec<String>,
         pad_nets: Vec<String>,
         pad_positions: PyReadonlyArray2<'_, f64>,
         pad_drills: PyReadonlyArray1<'_, f64>,
@@ -130,6 +131,7 @@ impl BoardLayer {
         track_widths: PyReadonlyArray1<'_, f64>,
         track_shapes: PyRef<'_, Shapes>,
         vias: Vec<PyRef<'_, Via>>,
+        graphic_ids: Vec<String>,
         graphic_nets: Vec<String>,
         graphic_shapes: PyRef<'_, Shapes>,
         track_keepouts: PyRef<'_, Shapes>,
@@ -146,6 +148,7 @@ impl BoardLayer {
         let overrides = floats_of(&pad_overrides);
         let shape_of = pad_shape_of.0.as_array().to_vec();
         same_lengths(&[
+            pad_ids.len(),
             pad_nets.len(),
             positions.len(),
             drills.len(),
@@ -165,11 +168,13 @@ impl BoardLayer {
                 .map(Some)
                 .ok_or_else(|| PyValueError::new_err("a pad's shape index is out of range"))
         };
-        let pads = pad_nets
+        let pads = pad_ids
             .into_iter()
+            .zip(pad_nets)
             .enumerate()
-            .map(|(k, net)| {
+            .map(|(k, (id, net))| {
                 Ok(build::Pad {
+                    id,
                     net,
                     position: positions[k],
                     drill: drills[k],
@@ -195,10 +200,13 @@ impl BoardLayer {
         if tracks.len() != track_shapes.shapes.len() {
             return Err(PyValueError::new_err("one centreline per track"));
         }
-        let graphics: Vec<build::Graphic> = graphic_nets
-            .iter()
+        same_lengths(&[graphic_ids.len(), graphic_nets.len()])?;
+        let graphics: Vec<build::Graphic> = graphic_ids
+            .into_iter()
+            .zip(&graphic_nets)
             .zip(shapes_of(&graphic_shapes, graphic_nets.len())?)
-            .map(|(net, shape)| build::Graphic {
+            .map(|((id, net), shape)| build::Graphic {
+                id,
                 net: net.clone(),
                 shape,
             })
@@ -236,7 +244,7 @@ impl BoardLayer {
 }
 
 /// The board's layers' items as a run's fields share them, without the
-/// vias whose ids are in `moving`
+/// vias, pads and graphics whose ids are in `moving`
 /// (`kibends_core::field::build::BoardItems`).
 #[gen_stub_pyclass]
 #[pyclass(frozen, module = "kibends._core")]
@@ -290,6 +298,33 @@ fn build_obstacles(
         board.layer(layer)?,
         net,
         width,
+        edge_clearance,
+        hole_clearance,
+    );
+    Obstacles::of(py, field)
+}
+
+/// Obstacles for a rigid outline of a footprint's copper, of `net`, on the
+/// board's layer of index `layer`, keeping its pad's own `clearance`, None
+/// for its netclass's and its pair's gap, but the moving copper
+/// (`kibends_core::field::build::rigid_obstacles`).
+#[gen_stub_pyfunction]
+#[pyfunction]
+#[pyo3(signature = (board, layer, net, clearance, edge_clearance, hole_clearance))]
+fn build_rigid_obstacles(
+    py: Python<'_>,
+    board: PyRef<'_, BoardItems>,
+    layer: usize,
+    net: &str,
+    clearance: Option<f64>,
+    edge_clearance: f64,
+    hole_clearance: f64,
+) -> PyResult<Obstacles> {
+    let field = build::rigid_obstacles(
+        &board.inner,
+        board.layer(layer)?,
+        net,
+        clearance,
         edge_clearance,
         hole_clearance,
     );
@@ -532,6 +567,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<BoardItems>()?;
     m.add_function(wrap_pyfunction!(build_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(build_pair_obstacles, m)?)?;
+    m.add_function(wrap_pyfunction!(build_rigid_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(split_via_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(own_net_stops, m)?)?;
     m.add_function(wrap_pyfunction!(moving_via_obstacles, m)?)?;

@@ -5,7 +5,7 @@
 //! Python reads the board's snapshot of each layer into a `Layer`, its
 //! copper, holes, keepouts and board outline as plain shapes. A run's
 //! fields share one `BoardItems`: each layer's items, less the moving
-//! vias, in one item set (`items::ItemSet`) whose items keep their records
+//! vias and the moving bodies' pads and graphics, in one item set (`items::ItemSet`) whose items keep their records
 //! (`items::Record`), so that Python can name them. A builder picks the
 //! items each field holds by walking the layers' records and inflates them
 //! by the clearance rules (`rules`); the field is a view of the sets that
@@ -21,7 +21,9 @@
 //! copper, holes, track keepouts and the board edge (`chain_obstacles`); no
 //! copper of the chain's net is an obstacle, and its holes are not either,
 //! except unplated ones. A coupled section of a differential pair keeps
-//! clear as one track as wide as the pair (`pair_obstacles`). A moving
+//! clear as one track as wide as the pair (`pair_obstacles`). A rigid
+//! outline of a moving body's copper keeps clear as a chain of its net and
+//! no width, but of no track keepout (`rigid_obstacles`). A moving
 //! via's field spans every layer it spans, including rule areas keeping
 //! out vias but not those keeping out tracks only, which the chain ends it
 //! carries keep out of by their own fields (`via_obstacles`). What only
@@ -59,6 +61,8 @@ const POINT: i32 = 0;
 /// capsule: the segment `position` ± `slot` inflated by half of `drill`.
 #[derive(Clone, Debug)]
 pub struct Pad {
+    /// Its KiCad id, by which a run names a pad that moves.
+    pub id: String,
     pub net: String,
     pub position: V2,
     /// The diameter of its hole's round ends: a slot's short axis; 0 for
@@ -85,6 +89,9 @@ pub struct Track {
 /// Copper graphics, text and shapes, of a net.
 #[derive(Clone, Debug)]
 pub struct Graphic {
+    /// A shape's KiCad id or a text's own, by which a run names the copper
+    /// that moves.
+    pub id: String,
     pub net: String,
     pub shape: Shape,
 }
@@ -159,7 +166,7 @@ fn kind_of(shape: &Shape) -> Kind {
 
 /// Each of a layer's records' items in its set, None for a record that
 /// has none there: a pad without copper on the layer or without a drill,
-/// a moving via.
+/// a moving via, pad or graphic.
 #[derive(Default)]
 struct Records {
     pad_copper: Vec<Option<u32>>,
@@ -167,7 +174,7 @@ struct Records {
     tracks: Vec<u32>,
     via_rings: Vec<Option<u32>>,
     via_holes: Vec<Option<u32>>,
-    graphics: Vec<u32>,
+    graphics: Vec<Option<u32>>,
     track_keepouts: Vec<u32>,
     via_keepouts: Vec<u32>,
     outline: Option<u32>,
@@ -212,8 +219,9 @@ impl Gathered {
 }
 
 /// The board's layers' items as a run's fields share them: one set per
-/// layer, without the vias of `moving`, which the optimizer adds at their
-/// current positions. A layer's copper is on the layer of its index.
+/// layer, without the vias, pads and graphics whose ids are in `moving`,
+/// which the optimizer adds at their current positions, a pad's hole with
+/// it. A layer's copper is on the layer of its index.
 pub struct BoardItems {
     layers: Vec<Arc<Layer>>,
     sets: Vec<Arc<ItemSet>>,
@@ -281,7 +289,8 @@ fn gather(
     let mut found = Records::default();
     let mut net = |name: &str, extent: f64| Some((interner.name(name), extent));
     for (k, pad) in from.pads.iter().enumerate() {
-        let item = pad.shape.as_ref().map(|shape| {
+        let shape = pad.shape.as_ref().filter(|_| !moving.contains(&pad.id));
+        let item = shape.map(|shape| {
             set.add(
                 shape.clone(),
                 kind_of(shape),
@@ -306,9 +315,11 @@ fn gather(
         found.via_rings.push(item);
     }
     for (k, graphic) in from.graphics.iter().enumerate() {
-        let shape = &graphic.shape;
-        let copper = net(&graphic.net, 0.0);
-        let item = set.add(shape.clone(), kind_of(shape), copper, Source::Graphic, k);
+        let item = (!moving.contains(&graphic.id)).then(|| {
+            let shape = &graphic.shape;
+            let copper = net(&graphic.net, 0.0);
+            set.add(shape.clone(), kind_of(shape), copper, Source::Graphic, k)
+        });
         found.graphics.push(item);
     }
     for (k, shape) in from.track_keepouts.iter().enumerate() {
@@ -316,7 +327,7 @@ fn gather(
         found.track_keepouts.push(item);
     }
     for (k, pad) in from.pads.iter().enumerate() {
-        let item = (pad.drill > 0.0)
+        let item = (pad.drill > 0.0 && !moving.contains(&pad.id))
             .then(|| set.add(hole_shape(pad), Kind::Line, None, Source::PadHole, k));
         found.pad_holes.push(item);
     }
@@ -464,11 +475,13 @@ impl<'b> Built<'b> {
             );
         }
         for (k, graphic) in layer.graphics.iter().enumerate() {
-            if keep.graphics.as_ref().is_none_or(|g| g[k]) {
+            if let Some(item) = records.graphics[k]
+                && keep.graphics.as_ref().is_none_or(|g| g[k])
+            {
                 self.kept(
                     keeper,
                     l,
-                    (l, records.graphics[k]),
+                    (l, item),
                     &graphic.net,
                     0.0,
                     layer.clearance(&graphic.net),
@@ -488,11 +501,10 @@ impl<'b> Built<'b> {
     ) {
         let board = self.board;
         for (k, pad) in board.layer(l).pads.iter().enumerate() {
-            if pad.drill > 0.0
+            if let Some(hole) = board.records[l].pad_holes[k]
                 && pads(k, pad)
                 && let Some(inflation) = keeper.hole(&pad.net, pad.drill / 2.0, pad.plated)
             {
-                let hole = board.records[l].pad_holes[k].expect("a drilled pad has a hole");
                 self.push(l, hole, inflation, None);
             }
         }
@@ -556,9 +568,10 @@ struct Keep {
     graphics: Option<Vec<bool>>,
 }
 
-/// Layer l's items, those `keep` keeps, and its track keepouts, as
-/// obstacles to `keeper`, and the board edge `edge_clearance` beyond its
-/// half width.
+/// Layer l's items, those `keep` keeps, and with `keepouts` its track
+/// keepouts, as obstacles to `keeper`, and the board edge `edge_clearance`
+/// beyond its half width.
+#[allow(clippy::too_many_arguments)]
 fn layer_obstacles(
     board: &BoardItems,
     l: usize,
@@ -566,11 +579,14 @@ fn layer_obstacles(
     edge_clearance: f64,
     keep: &Keep,
     vias: &[ViaRef],
+    keepouts: bool,
 ) -> Obstacles {
     let mut built = Built::new(board);
     built.copper(l, keeper, vias, &|_| keeper.clone(), keep);
-    for &item in &board.records[l].track_keepouts {
-        built.push(l, item, keeper.radius, None);
+    if keepouts {
+        for &item in &board.records[l].track_keepouts {
+            built.push(l, item, keeper.radius, None);
+        }
     }
     let pads = |k: usize, _: &Pad| keep.pads.as_ref().is_none_or(|p| p[k]);
     built.holes(l, &pads, vias, keeper);
@@ -604,6 +620,40 @@ pub fn chain_obstacles(
         edge_clearance,
         &Keep::default(),
         &board.still_vias(l),
+        true,
+    )
+}
+
+/// Obstacles for a rigid outline of `net` on the board's layer l, an
+/// outline of a footprint's copper that a body carries: as a chain's of
+/// its net and no width, but without track keepouts, which keep out
+/// tracks, not pads or shapes. `clearance` is its pad's own clearance,
+/// which replaces both its netclass's and its pair's gap, as in KiCad's
+/// DRC; None for its netclass clearance, keeping the pair's gap from the
+/// other net of its diff pair (`rules::PairGap`). The moving vias, pads and
+/// graphics are left out.
+pub fn rigid_obstacles(
+    board: &BoardItems,
+    l: usize,
+    net: &str,
+    clearance: Option<f64>,
+    edge_clearance: f64,
+    hole_clearance: f64,
+) -> Obstacles {
+    let layer = board.layer(l);
+    let keeper = match clearance {
+        Some(clearance) => Keeper::track(Some(net), 0.0, clearance, hole_clearance),
+        None => Keeper::track(Some(net), 0.0, layer.clearance(net), hole_clearance)
+            .with_pair(layer.pair(net)),
+    };
+    layer_obstacles(
+        board,
+        l,
+        &keeper,
+        edge_clearance,
+        &Keep::default(),
+        &board.still_vias(l),
+        false,
     )
 }
 
@@ -703,7 +753,7 @@ pub fn pair_obstacles(
         zones: Vec::new(),
         pair,
     };
-    layer_obstacles(board, l, &keeper, edge_clearance, &keep, &vias)
+    layer_obstacles(board, l, &keeper, edge_clearance, &keep, &vias, true)
 }
 
 /// Python's `max(a, b)`: `a` unless `b` is greater.
@@ -1055,6 +1105,7 @@ mod tests {
 
     fn pad(net: &str, at: (f64, f64), plated: bool) -> Pad {
         Pad {
+            id: format!("pad {net} {} {}", at.0, at.1),
             net: net.into(),
             position: V2::new(at.0, at.1),
             drill: 0.8,
@@ -1117,6 +1168,7 @@ mod tests {
             via("signal", "SIG", (3.0, 7.0)),
         ];
         busy.graphics = vec![Graphic {
+            id: "logo".into(),
             net: String::new(),
             shape: square(10.0, 2.0, 0.5),
         }];
@@ -1312,6 +1364,64 @@ mod tests {
             vec![(Source::ViaRing, 1), (Source::ViaHole, 1)]
         );
         answers_as_owned(&board, &built);
+    }
+
+    #[test]
+    fn a_rigid_outline_s_field_holds_no_moving_copper_and_no_track_keepout() {
+        let mut top = busy("F.Cu", 0);
+        let moved = top.pads[2].id.clone();
+        top.graphics.push(Graphic {
+            id: "text".into(),
+            net: "<text>".into(),
+            shape: square(12.0, 12.0, 0.5),
+        });
+        let board = board(vec![top], &["moving", &moved, "logo"]);
+        let built = rigid_obstacles(&board, 0, "SIG", None, 0.3, HOLE_CLEARANCE);
+        let picked = sources(&built);
+        // Not the moving pad, its hole, the moving via, the moving logo,
+        // the track keepout or the SIG copper; the still graphic stays.
+        for gone in [
+            (Source::Pad, 2),
+            (Source::PadHole, 2),
+            (Source::ViaRing, 0),
+            (Source::Graphic, 0),
+            (Source::TrackKeepout, 0),
+            (Source::Pad, 0),
+        ] {
+            assert!(!picked.contains(&gone), "{gone:?} in {picked:?}");
+        }
+        for kept in [(Source::Pad, 3), (Source::Graphic, 1), (Source::ViaRing, 1)] {
+            assert!(picked.contains(&kept), "{kept:?} not in {picked:?}");
+        }
+        answers_as_owned(&board, &built);
+        // A chain's field of the board leaves the moving copper out too.
+        let chain = sources(&chain_obstacles(&board, 0, "SIG", 0.2, 0.3, HOLE_CLEARANCE));
+        assert!(!chain.contains(&(Source::Pad, 2)) && !chain.contains(&(Source::Graphic, 0)));
+    }
+
+    #[test]
+    fn a_rigid_outline_keeps_its_own_clearance_else_its_netclass_s_and_pair_gap() {
+        let mut top = layer("F.Cu", 0);
+        top.tracks = vec![
+            track("D_N", (0.0, 0.0), (5.0, 0.0), 0.2),
+            track("GND", (0.0, 3.0), (5.0, 0.0), 0.2),
+        ];
+        top.clearances = HashMap::from([("D_P".to_owned(), 0.3), ("D_N".to_owned(), 0.3)]);
+        top.pair_gaps = HashMap::from([("D_P".to_owned(), 0.1), ("D_N".to_owned(), 0.1)]);
+        let board = board(vec![top], &[]);
+        let inflations = |clearance: Option<f64>| {
+            rigid_obstacles(&board, 0, "D_P", clearance, 0.3, HOLE_CLEARANCE)
+                .edges()
+                .inflations()
+                .to_vec()
+        };
+        // Half the track's width plus the pair's gap to its other net, and
+        // plus the larger netclass clearance, the Default one, to another.
+        assert_eq!(inflations(None)[..2], [0.1 + 0.1, 0.1 + 0.3]);
+        // A pad's own clearance replaces the pair's gap, the larger of it
+        // and the other's netclass clearance kept.
+        assert_eq!(inflations(Some(0.15))[..2], [0.1 + 0.3, 0.1 + 0.2]);
+        assert_eq!(inflations(Some(0.5))[..2], [0.1 + 0.5, 0.1 + 0.5]);
     }
 
     /// Three busy layers, the through via "moving" moving, and a blind
