@@ -1062,6 +1062,8 @@ class FakeBoard:
     sizes: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
     """The number of items in each request, by kind: `get_items_by_id`, and
     on a `CommitBoard` also `delete` and `create`."""
+    read_ids: list[str] = field(default_factory=list[str])
+    """The ids of every `get_items_by_id` request, in order."""
     read_error: ApiError | None = None
     """What `get_items_by_id` raises instead of answering, if set."""
 
@@ -1091,6 +1093,7 @@ class FakeBoard:
         assert command.header.document == self.document
         self.reads["get_items_by_id"] += 1
         self.sizes.setdefault("get_items_by_id", []).append(len(command.items))
+        self.read_ids += (i.value for i in command.items)
         wanted = {i.value for i in command.items}
         items = [*self.tracks, *self.vias, *self.groups, *self.patterns]
         response = GetItemsResponse()
