@@ -56,7 +56,6 @@ from kibends.chain import NM_PER_MM, AnchoredCopper, Point2, SameNetTrack, Segme
 from kibends.coords import UserFrame
 from kibends.pairs import complementary_net
 from kibends.snapshot import (
-    TEXT_NET,
     Arc,
     BoardSnapshot,
     CarriedDisc,
@@ -839,7 +838,6 @@ class TestGraphicsAndText:
             "copper text 'TOP'",
             "copper text 'R1'",
         ]
-        assert all(g.net == TEXT_NET for g in graphics)
         assert graphics[0].geometry.area == pytest.approx(
             4 * TEXT_HALF_WIDTH * TEXT_HALF_HEIGHT
         )
@@ -856,7 +854,25 @@ class TestGraphicsAndText:
         (text,) = snap.graphics
         assert text.net not in {"", "SIG"}
         assert snap.clearance(text.net) == snap.default_clearance
-        assert complementary_net(TEXT_NET) is None
+        assert complementary_net(text.net) is None
+
+    def test_each_text_item_has_a_net_and_id_of_its_own(self) -> None:
+        # KiCad's DRC counts copper text as sharing no net with any copper,
+        # other text included: two texts keep their clearance from each other.
+        fake = FakeBoard(
+            texts=[kipy_text("TOP", 10, 10), kipy_text("TOP", 20, 10)],
+            footprints=[kipy_footprint("fp", items=[kipy_field("R1", 5, 5)])],
+            shapes=[kipy_rectangle((0, 0), (1, 1), True, shape_id="logo")],
+        )
+
+        graphics = snapshot(fake).graphics
+
+        shape, *texts = graphics
+        assert shape.id == "logo"
+        assert len(texts) == 3
+        assert len({t.net for t in texts}) == 3
+        assert all(t.id == t.net for t in texts)
+        assert all(t.net not in {"", shape.net} for t in texts)
 
     def test_netclass_request_asks_for_neither_text_nor_no_net(
         self, monkeypatch: pytest.MonkeyPatch

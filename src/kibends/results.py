@@ -1,14 +1,17 @@
 """What the optimizer returns (`optimize.optimize_chains`): a `RunResult`
-with a `ChainResult` per chain, a `ViaResult` per moving via and a
-`PairResult` per coupled section, each chain's and section's statistics
-before the run (`PolylineStats`, from `polylines.measure`) and how the run
-ended (`Termination`).
+with a `ChainResult` per chain, a `ViaResult` per moving via, a
+`PairResult` per coupled section and a `BodyResult` per moving footprint,
+each chain's and section's statistics before the run (`PolylineStats`,
+from `polylines.measure`) and how the run ended (`Termination`).
 `OptimizeResult` is the single-chain form `optimize.optimize` returns.
 `run` turns these into its reports.
 """
 
+import math
 from dataclasses import dataclass
 from enum import Enum
+
+import numpy as np
 
 from kibends.chain import Point2
 from kibends.energy import BoolArray, FloatArray
@@ -73,6 +76,28 @@ class ViaResult:
 
 
 @dataclass(frozen=True)
+class BodyResult:
+    """A moving footprint's pose: the rigid motion p ↦ R(angle) p +
+    translation of the board frame that takes its drawn copper to where the
+    run leaves it, its carried chain ends with it. The identity, exactly,
+    for a footprint that did not move."""
+
+    angle: float
+    """Radians, turning the board's x axis toward its y axis: clockwise as
+    KiCad shows the board, whose y points down. Exactly 0 where its turn
+    is held."""
+    translation: Point2
+    """mm."""
+
+    def apply(self, points: FloatArray) -> FloatArray:
+        """`points`, (n, 2) in the board frame, moved by the pose."""
+        c, s = math.cos(self.angle), math.sin(self.angle)
+        x, y = points[:, 0], points[:, 1]
+        dx, dy = self.translation
+        return np.column_stack([c * x - s * y + dx, s * x + c * y + dy])
+
+
+@dataclass(frozen=True)
 class PairResult:
     block: PairBlock
     """The section as the run took it."""
@@ -115,6 +140,8 @@ class RunResult:
     """In the order the vias were given."""
     pairs: tuple[PairResult, ...] = ()
     """In the order the coupled sections were given."""
+    bodies: tuple[BodyResult, ...] = ()
+    """In the order the bodies were given."""
     gave_up: tuple[tuple[str, int], ...] = ()
     """The problem, by description, if it was given up on after abnormal
     bursts in a row, and how many there were."""

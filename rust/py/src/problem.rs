@@ -28,6 +28,7 @@ use kibends_core::members::{self, Trace};
 use kibends_core::neighbours;
 use kibends_core::optimize::problem::{self, Layout};
 use kibends_core::pair_blocks::{self, Pins};
+use kibends_core::rules::PairGap;
 use kibends_core::seen;
 use kibends_core::stats;
 use kibends_core::vias::{free, sight};
@@ -179,8 +180,11 @@ impl Member {
     /// `hinged` its energy's bend-radius hinge at the limit, each edge
     /// weighed by the spacing; weighed by width as `weighs_as` wide, none
     /// for its track width (`kibends_core::members::Member::weighs_as`).
+    /// With `body`, a rigid outline of a footprint's copper that body
+    /// carries whole, keeping `pair`'s gap, if given, from copper of its
+    /// other net (`kibends_core::members::Rigid`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -194,8 +198,18 @@ impl Member {
         spacing: Option<f64>,
         hinged: bool,
         weighs_as: Option<f64>,
+        body: Option<usize>,
+        pair: Option<(String, f64)>,
     ) -> PyResult<Self> {
         let parts = if section.is_some() { 2 } else { 1 };
+        if body.is_none() && pair.is_some() {
+            return Err(PyValueError::new_err(
+                "only a rigid outline keeps a pair's gap",
+            ));
+        }
+        if body.is_some() && section.is_some() {
+            return Err(PyValueError::new_err("a section is not rigid"));
+        }
         check_count("shown tracks", shown.len(), parts)?;
         let bend = match (limit, spacing) {
             (Some(limit), Some(spacing)) => Some(members::Bend { limit, spacing }),
@@ -221,7 +235,13 @@ impl Member {
                 }),
                 weighs_as,
                 weight: 1.0,
-                rigid: None,
+                rigid: body.map(|body| members::Rigid {
+                    body,
+                    pair: pair.map(|(net, gap)| PairGap {
+                        nets: vec![net],
+                        gap,
+                    }),
+                }),
             },
         })
     }
@@ -942,10 +962,11 @@ impl Problem {
     /// (`repel`) and what their stops see (`stop`), the pairwise term
     /// `pairs` and the energy's `params`. With `weight_by_width`, its
     /// members and vias are weighed by width, each via by the members
-    /// whose ends `carried` lists for it
+    /// whose ends `carried` lists for it and each rigid member by those
+    /// `bodies` lists for its body
     /// (`kibends_core::optimize::problem::Problem::weigh_by_width`).
     #[new]
-    #[pyo3(signature = (members, rings, diameters, fields, stops, repel, stop, pairs, params, carried = Vec::new(), weight_by_width = false))]
+    #[pyo3(signature = (members, rings, diameters, fields, stops, repel, stop, pairs, params, carried = Vec::new(), weight_by_width = false, bodies = Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         members: PyRef<'_, Members>,
@@ -959,6 +980,7 @@ impl Problem {
         params: Params,
         carried: Vec<Vec<usize>>,
         weight_by_width: bool,
+        bodies: Vec<Vec<usize>>,
     ) -> PyResult<Self> {
         let count = members.inner.len();
         let vias = diameters.len();
@@ -996,12 +1018,30 @@ impl Problem {
             pairs: pairs.map(|p| p.inner.clone()),
             params: params.0,
         };
+        if let Some(r) = problem
+            .members
+            .members
+            .iter()
+            .filter_map(|m| m.rigid.as_ref())
+            .find(|r| r.body >= bodies.len())
+        {
+            return Err(invalid(format!(
+                "body {} out of range 0..{}",
+                r.body,
+                bodies.len()
+            )));
+        }
         if weight_by_width {
             check_count("carried lists", carried.len(), problem.vias.len())?;
-            if let Some(&i) = carried.iter().flatten().find(|&&i| i >= count) {
+            if let Some(&i) = carried
+                .iter()
+                .chain(&bodies)
+                .flatten()
+                .find(|&&i| i >= count)
+            {
                 return Err(invalid(format!("member {i} out of range 0..{count}")));
             }
-            problem.weigh_by_width(&carried, &[]);
+            problem.weigh_by_width(&carried, &bodies);
         }
         Ok(Self {
             inner: Arc::new(problem),

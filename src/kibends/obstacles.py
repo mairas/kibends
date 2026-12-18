@@ -18,7 +18,11 @@ regions (`containment`).
 
 A chain's static field is one per (layer, net, width), from other nets'
 copper, holes, keepouts and the board edge (`build_obstacles`); no copper
-of the chain's net is an obstacle. A moving via's field spans every layer
+of the chain's net is an obstacle. A rigid outline of a moving body's
+copper gets a chain's field of its net and no width, without track
+keepouts (`build_rigid_obstacles`). The moving vias and the moving bodies'
+copper are no item of any static field (`board_items`), since the
+optimizer adds them where they are. A moving via's field spans every layer
 it spans (`split_via_obstacles`). What only limits a via without
 repelling it is held apart, as the board edge is: the outside of where its
 zones connect it (`containment`) and the fabrication rules within its net
@@ -557,6 +561,7 @@ def _read_layer(snapshot: LayerSnapshot) -> _core.BoardLayer:
     return _core.BoardLayer(
         snapshot.layer,
         layer_ordinal(snapshot.layer),
+        [p.id for p in pads],
         [p.net for p in pads],
         np.array([p.position for p in pads], dtype=float).reshape(-1, 2),
         np.array([p.drill for p in pads], dtype=float),
@@ -575,6 +580,7 @@ def _read_layer(snapshot: LayerSnapshot) -> _core.BoardLayer:
         np.array([t.width for t in snapshot.tracks], dtype=float),
         plain_shapes(t.centreline for t in snapshot.tracks),
         [core_via(v) for v in snapshot.vias],
+        [g.id for g in snapshot.graphics],
         [g.net for g in snapshot.graphics],
         plain_shapes(g.geometry for g in snapshot.graphics),
         plain_shapes(snapshot.track_keepouts),
@@ -639,8 +645,9 @@ class _Source(enum.IntEnum):
 @dataclass(frozen=True, eq=False)
 class Board:
     """The board's layers' items as a run's fields share them, held once in
-    Rust, without the vias of `moving`, which the optimizer adds at their
-    current positions."""
+    Rust, without the vias, pads and graphics whose ids are in `moving`,
+    which the optimizer adds at their current positions: moving vias and
+    the copper of moving bodies (`optimize.BodyInput`)."""
 
     core: _core.BoardItems
     snapshots: tuple[LayerSnapshot, ...]
@@ -656,8 +663,8 @@ class Board:
 
 
 def board_items(snapshots: Iterable[LayerSnapshot], moving: Collection[str]) -> Board:
-    """The items of `snapshots` as a run's fields share them, but the vias
-    of `moving`."""
+    """The items of `snapshots` as a run's fields share them, but the vias,
+    pads and graphics whose ids are in `moving` (`Board`)."""
     layers = tuple(snapshots)
     core = _core.BoardItems([core_layer(s) for s in layers], sorted(moving))
     return Board(core, layers, frozenset(moving))
@@ -668,16 +675,16 @@ def _board(
     layers: Sequence[LayerSnapshot] | None,
     moving: Collection[str] | None,
 ) -> Board:
-    """`board`, or without one a board of `layers` but the vias of `moving`.
-    Raises ValueError for a board and `moving` or `layers` that are not
-    its own: other moving vias, or other snapshots than the board's, in
-    its order."""
+    """`board`, or without one a board of `layers` but the copper of
+    `moving`. Raises ValueError for a board and `moving` or `layers` that
+    are not its own: other moving copper, or other snapshots than the
+    board's, in its order."""
     if board is None:
         if layers is None:
             raise ValueError("a field is built of layers or of a board")
         return board_items(layers, () if moving is None else moving)
     if moving is not None and frozenset(moving) != board.moving:
-        raise ValueError("the vias moving are the board's")
+        raise ValueError("the copper moving is the board's")
     if layers is not None and (
         len(layers) != len(board.snapshots)
         or any(a is not b for a, b in zip(layers, board.snapshots, strict=True))
@@ -840,6 +847,39 @@ def build_obstacles(
     layer = board.index(snapshot)
     core = _core.build_obstacles(
         board.core, layer, net, width, edge_clearance, hole_clearance
+    )
+    return _named(core, board, layer)
+
+
+def build_rigid_obstacles(
+    snapshot: LayerSnapshot,
+    net: str,
+    *,
+    clearance: float | None = None,
+    edge_clearance: float = EDGE_CLEARANCE,
+    hole_clearance: float = HOLE_CLEARANCE,
+    moving: Collection[str] | None = None,
+    board: Board | None = None,
+) -> Obstacles:
+    """Obstacles for a rigid outline of `net` on the snapshot's layer, an
+    outline of a footprint's copper that a moving body carries
+    (`optimize.Outline`; `kibends_core::field::build::rigid_obstacles`),
+    of `board`'s items given one.
+
+    It is built as a chain's of its net and no width is
+    (`build_obstacles`), but without track keepouts, which keep out tracks,
+    not pads or copper shapes. `clearance` is its pad's own override, which
+    replaces both its netclass clearance and its diff pair's gap, as in
+    KiCad's DRC; None for its netclass clearance and its pair's gap. The
+    copper in `moving`, or the board's moving copper, the moving vias and
+    every moving body's pads and graphics, its own included, is left out.
+    """
+    _warn_unclosed(core_layer(snapshot))
+    # Given a board, the board places the snapshot (`Board.index`).
+    board = _board(board, None if board else [snapshot], moving)
+    layer = board.index(snapshot)
+    core = _core.build_rigid_obstacles(
+        board.core, layer, net, clearance, edge_clearance, hole_clearance
     )
     return _named(core, board, layer)
 
