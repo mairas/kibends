@@ -2522,6 +2522,36 @@ class TestConnectionPoints:
         assert 0 <= point[1] <= 0.4
         assert len(ending_on(chains, point)) == 2
 
+    def test_a_group_a_held_track_joins_to_the_anchor_gets_no_point(self) -> None:
+        # The held track ends on the anchor and connects the free route to
+        # the pad there, so the route's crossing of the far arm pins nothing.
+        held = replace(seg("h", L_ANCHOR, (-1, 3)), held=True)
+        route = [seg("f1", (-1, 3), (1.8, 3)), seg("f2", (1.8, 3), (1.8, -1))]
+
+        chains = on_pad([held, *route], (L_PAD, L_ANCHOR))
+
+        (free,) = [c for c in chains if not c.held]
+        assert free.points == ((-1, 3), (1.8, 3), (1.8, -1))
+        assert free.pinned == (True, False, True)
+
+    def test_a_group_stubs_to_another_pad_join_to_the_anchor_gets_no_point(
+        self,
+    ) -> None:
+        # Track a ends on the anchor; b and c cross the far arm, and stubs to
+        # the second pad join both to one part with a.
+        tracks = [
+            seg("a", L_ANCHOR, (8, 1.8)),
+            seg("b", (1.8, -1), (1.8, 0.7)),
+            seg("c", (1.8, 0.7), (8, 0.7)),
+        ]
+
+        chains = on_pad(tracks, (L_PAD, L_ANCHOR), (box(4.5, 0.5, 5.5, 2.5), (5, 1.2)))
+
+        (crossing,) = [c for c in chains if "b" in c.segment_ids]
+        assert crossing.points == ((1.8, -1), (1.8, 0.7), (5, 0.7))
+        assert crossing.pinned == (True, False, False)
+        assert inside(chains, L_PAD) == {L_ANCHOR}
+
 
 CORNER_ANCHOR = (5.0, 0.9)
 """A pad's anchor or a via's centre 0.1 mm inside `corner_route`'s corner."""

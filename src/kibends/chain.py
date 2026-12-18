@@ -52,18 +52,20 @@ anchor lies outside its copper, an L-shaped pad turns away from the track
 or the stub would have no width, the copper connects to the pad or the
 via that stays at one point instead, its connection point: the foot
 nearest the anchor whose copper reaches the item's (`_connection`). The
-track is split there, and its chains end there, pinned. A via that may
-move gets none, since it owns only the chain ends on its centre
-(`vias`); a track that touches it so keeps it from moving, unless the
-selection joins the track to it otherwise, and the extraction that holds
-it fixed gives the point. A vertex on a pad's
-anchor outside its copper, whose copper there misses the pad, connects
+track is split there, and its chains end there, pinned. Copper that other
+selected copper, held tracks and stubs to any pad or via included,
+already joins to the anchor or to a connection point gets none
+(`_parts_reaching`). A via that may move gets none, since it owns only
+the chain ends on its centre (`vias`); a track that touches it so keeps
+it from moving, unless the selection joins the track to it otherwise,
+and the extraction that holds it fixed gives the point. A vertex on a
+pad's anchor outside its copper, whose copper there misses the pad, connects
 nothing, so it is neither split there nor pinned. Anchors, stub feet,
 connection points and the points where stubs of the selection join a
 track are all found on the tracks as drawn, and each track is split once
 at all of them; a point within `JUNCTION_TOLERANCE_NM` of an earlier one
 on the same track is that one.
-Every connection between a selected track and a via or a pad so becomes a
+Selected copper so connects to every via or pad it touches through a
 chain vertex on its anchor, which KiCad's drag of the via or the footprint
 carries, or a chain end on a connection point.
 
@@ -503,7 +505,9 @@ def _stubs(
     end, together with the pieces whose ends move to join their tracks
     (`joins`, `_join_point`); an end that stays where it is, since fixed
     copper reaches it, connects its piece to no other group. A group whose
-    copper overlaps a target's connects to it at one point. That is its
+    copper overlaps a target's connects to it at one point, unless its
+    part, held tracks and every stub included, reaches the anchor or a
+    connection point of the target already (`_parts_reaching`). That is its
     vertex on the anchor where it has one whose copper reaches the
     target's, its tracks passing the anchor on their centreline included
     (`cuts`). Else it is the anchor, which a stub joins the group to: the
@@ -518,7 +522,9 @@ def _stubs(
     anchor already. The connection point is then the foot whose copper
     reaches the target's nearest the anchor, then the smaller point
     (`_connection`), unless the anchor is the centre of a via that may
-    move, `movable`, which owns only the chain ends on its centre. A foot
+    move, `movable`, which owns only the chain ends on its centre. Since a
+    stub may join parts, the connection points are found once every stub
+    is, in the order of the anchors and groups. A foot
     within `JUNCTION_TOLERANCE_NM` of a cut on its track is that cut, so
     that each track is split once there.
     """
@@ -545,6 +551,7 @@ def _stubs(
     for i, j in zip(map(int, anchor_index), map(int, edge_index), strict=True):
         near[anchors[i], group_of[edges[j].start]].append(edges[j])
     stubs: list[_Stub] = []
+    unjoined: list[tuple[NmPoint, list[Segment]]] = []
     for (anchor, _), tracks in sorted(near.items(), key=lambda item: item[0]):
         target = targets[anchor]
         on_anchor = [
@@ -561,16 +568,51 @@ def _stubs(
             if foot.beside:
                 cut_at[_key(foot.track)].add(foot.at)
             stubs.append(_Stub(foot.track, foot.at, anchor, width))
+        elif anchor not in movable:
+            unjoined.append((anchor, tracks))
+    part_of, reached = _parts_reaching(segments, targets, cut_at, joins, stubs)
+    for anchor, tracks in unjoined:
+        part = part_of[tracks[0].start]
+        if part in reached[anchor]:
             continue
-        if anchor in movable:
-            continue
+        target = targets[anchor]
+        feet = [_snapped(f, cut_at) for s in tracks for f in _feet(s, target)]
         point = _connection(feet, target, tracks, cut_at)
         if point is None:
             continue
         if point.beside:
             cut_at[_key(point.track)].add(point.at)
         connections[anchor].add(point.at)
+        reached[anchor].add(part)
     return stubs, cut_at, connections
+
+
+def _parts_reaching(
+    segments: Sequence[Segment],
+    targets: Targets,
+    cut_at: TrackSplits,
+    joins: Mapping[NmPoint, _Reach],
+    stubs: Iterable[_Stub],
+) -> tuple[dict[NmPoint, int], dict[NmPoint, set[int]]]:
+    """By point of `segments`, held ones included, its part: the pieces
+    connected end to end, at the points that split their tracks, `cut_at`,
+    by `joins` and by `stubs`, as `split_chains` connects them; and by
+    anchor of `targets`, the parts that reach it, through a vertex on it
+    whose copper reaches the target's or through a stub."""
+    edges, _ = _unique_edges(segments)
+    links = [
+        *(replace(s, end=c) for s in edges for c in cut_at.get(_key(s), ())),
+        *(replace(stub.track, end=stub.anchor) for stub in stubs),
+    ]
+    part_of = _groups(_adjacency([*edges, *links], ()), joins)
+    reached: dict[NmPoint, set[int]] = defaultdict(set)
+    for s in edges:
+        for anchor in (s.start, s.end, *cut_at.get(_key(s), ())):
+            if anchor in targets and targets[anchor].joins(anchor, s.width / 2):
+                reached[anchor].add(part_of[s.start])
+    for stub in stubs:
+        reached[stub.anchor].add(part_of[stub.anchor])
+    return part_of, reached
 
 
 def _snapped(foot: _Foot, cut_at: TrackSplits) -> _Foot:

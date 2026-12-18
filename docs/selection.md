@@ -75,7 +75,11 @@ the footprint or the via, so moving them would leave the tracks behind.
   copper only grazes a pad connects at the point of its centreline
   nearest the pad. The tracks are split there and their chains end there,
   held in place; the rest of their stretch inside the pad moves freely.
-  Tracks that touch a pad apart from each other get a point each. A
+  Tracks that touch a pad apart from each other get a point each. Tracks
+  that the selection already joins to the anchor, or to such a point,
+  through other selected tracks, grouped ones included, or through stubs
+  to other pads or vias, get none: that copper connects them, and they
+  move freely. A
   track that ends on or passes through an anchor outside the pad's
   copper, where its copper misses the pad, is not held there.
 - A via that may move gets no such point, since KiCad drags only the
@@ -101,9 +105,9 @@ nothing, stubs included. Tracks of a selected group get no stub.
 
 KiCad connects a track to a pad or via wherever their copper overlaps, so
 these rules keep every connection. After a run that changes a chain,
-every connection of its tracks to a pad or via is a track end: on its
-anchor, or, where no stub fits, on the one point where those tracks
-connect to it. Copper that a
+its tracks connect to every pad or via they touch through a track end of
+the selection: on its anchor, or, where no stub fits, on the one point
+where those tracks connect to it. Copper that a
 chain slides over during the run, but did not touch before it, is not
 joined to it: the next run finds that overlap and joins it.
 
