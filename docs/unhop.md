@@ -77,8 +77,9 @@ project file.
 
 A detour it leaves is not listed. The outcome line counts them when none
 was removed, and `-v` logs each with its net, its vias' positions and one
-of these reasons. A detour one of whose vias another detour's removal
-deletes is gone after the run, and is neither counted nor logged.
+of these reasons. A detour that shares a via with a removed detour is gone
+after the run, whether that via goes or stays, and is neither counted nor
+logged.
 
 | Reason | Why |
 |---|---|

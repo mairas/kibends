@@ -32,8 +32,8 @@ does `judge` keep one of them from moving. A selection run counts only
 the detours it selects whole, so a hop whose end on B is the path of one
 it does not select whole is branched, and a partly selected one is left
 before it could hold back a selected one beside it. A hop that would be
-left for any reason, but a via of which a moved detour deletes, is gone
-after the run, and `judge` does not list it.
+left for any reason, but shares a via with a moved detour, is gone after
+the run, whether that via goes or stays, and `judge` does not list it.
 
 `judge` works on the board as read for the found detours' layers and vias
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`); the branched hops
@@ -420,9 +420,10 @@ def judge(
     conflicting = layers.conflicting(clear)
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
     moved = _shorter_first([d for d in clear if d not in conflicting])
-    # A hop a via of which a moved detour deletes is gone after the run.
-    deleted = {v.id for d in moved for v in d.deleted}
-    kept = [k for k in left if not any(v.id in deleted for v in k.detour.vias)]
+    # A hop sharing a via with a moved detour is gone after the run: the via
+    # goes, or the moved path meets the hop's path there on its layer.
+    changed = {v.id for d in moved for v in d.vias}
+    kept = [k for k in left if not any(v.id in changed for v in k.detour.vias)]
     return Judged(moved, tuple(sorted(kept, key=lambda k: k.detour.order)))
 
 

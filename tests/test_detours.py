@@ -744,19 +744,18 @@ class TestHopsInARow:
 
         assert outcome(judged) == ([("v1", "v2")], [])
 
-    def test_a_hop_left_beside_one_that_keeps_their_via_is_listed(self) -> None:
-        """p0 would land across x on F.Cu. v1 to v2 moves, but a pad on
-        F.Cu beside v1's centre needs v1, so it stays and p0 is still a
-        detour, left for clearance."""
+    def test_a_hop_left_beside_one_that_keeps_their_via_is_not_listed(
+        self,
+    ) -> None:
+        """p0 would land across x on F.Cu, so v1 to v2 moves, and a pad on
+        F.Cu beside v1's centre keeps v1. The moved p1 then meets p0 on
+        B.Cu there, so p0 is no longer a detour after the run."""
         crossing = kipy_track("x", "PWR", (7.5, 0), (7.5, 10))
         pad = kipy_pad("pad", "SIG", 10, 5.5)
 
         judged = judge(board_of(in_a_row(5, 10, 18), tracks=[crossing], pads=[pad]))
 
-        assert outcome(judged) == (
-            [("v1", "v2")],
-            [(("v0", "v1"), Reason.CLEARANCE)],
-        )
+        assert outcome(judged) == ([("v1", "v2")], [])
         assert kept(judged) == [{"v1"}]
 
     def test_the_longer_moves_where_the_shorter_conflicts(self) -> None:
