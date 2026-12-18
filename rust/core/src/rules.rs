@@ -133,7 +133,7 @@ impl PairGap {
         })
     }
 
-    fn holds(&self, net: &str) -> bool {
+    pub(crate) fn holds(&self, net: &str) -> bool {
         self.nets.iter().any(|n| n == net)
     }
 }

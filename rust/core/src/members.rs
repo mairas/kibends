@@ -6,9 +6,11 @@
 //! (`Member::shown`), laid one after another, then each via's centre twice
 //! (`Members::shown_flat`). `Members::seen` gives what each member sees of
 //! the others on its layer as a `seen::Seen`: the rule by net and kind, and
-//! as exceptions only the vias, so that it grows with the members, not
-//! with pairs of them. `Members::energy` sums each member's energy in its
-//! static field plus what it sees of the others, the distance its obstacle
+//! as exceptions the vias and the tracks a rigid member sees or is seen by
+//! outside that rule, so that without rigid members it grows with the
+//! members, not with pairs of them. `Members::energy` sums each member's
+//! energy in its static field plus what it sees of the others, the
+//! distance its obstacle
 //! term takes the smooth minimum over both
 //! (`field::smooth::combine_fields`), each track and each via an obstacle,
 //! and gives its gradient at every vertex and via centre: where a member's
@@ -31,6 +33,16 @@
 //! chains, tracks and vias of its net, nor of the tracks of the other net
 //! of its diff pair, and a section nothing of its two nets' chains, which
 //! ignore it too, so that its fan-outs leave it freely.
+//!
+//! A rigid member is an outline of a footprint's copper, a ring its body
+//! carries whole (`Rigid`). It is no track, so the ignore by pair does not
+//! reach it: a chain sees the rigid members of the other net of its pair,
+//! and a rigid member sees every net but its own, each keeping the pair's
+//! gap where its netclass sets one narrower (`Member::keeps_from`). The
+//! rigid members of one body do not see each other, whatever their nets,
+//! since a footprint may hold its pads closer than their clearance. Where
+//! the rule by net would see such copper otherwise, `Members::seen` exempts
+//! the net and lists what is seen as exceptions.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -50,7 +62,7 @@ use crate::numeric::clip;
 use crate::pair_blocks::PairOffset;
 use crate::pairs;
 use crate::polylines::LayoutLimits;
-use crate::rules::track_inflation;
+use crate::rules::{PairGap, track_inflation};
 use crate::seen::{Pieces, Seen, Track, Viewer};
 use crate::vias::sight::ViaSmooth;
 
@@ -104,7 +116,17 @@ pub struct Bend {
     pub spacing: f64,
 }
 
-/// A chain, or a coupled section as its centreline.
+/// What makes a member rigid: the body whose pose carries it whole
+/// (`optimize::problem::Body`), and the gap it keeps from the other net of
+/// its diff pair where that is narrower than the netclass clearance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rigid {
+    pub body: usize,
+    pub pair: Option<PairGap>,
+}
+
+/// A chain, or a coupled section as its centreline, or a rigid outline of
+/// a footprint's copper.
 #[derive(Clone)]
 pub struct Member {
     pub layer: String,
@@ -131,6 +153,9 @@ pub struct Member {
     /// weighed by width its weight width over the problem's narrowest
     /// (`optimize::problem::Problem::weigh_by_width`).
     pub weight: f64,
+    /// For an outline of a footprint's copper, a zero-width ring, the body
+    /// that carries it; None for a chain or a section.
+    pub rigid: Option<Rigid>,
 }
 
 impl Member {
@@ -163,21 +188,44 @@ impl Member {
         net == self.viewer.net || self.ignored.iter().any(|n| n == net)
     }
 
+    /// Whether it and `other` are rigid members of one body.
+    pub fn same_body(&self, other: &Member) -> bool {
+        matches!((&self.rigid, &other.rigid), (Some(a), Some(b)) if a.body == b.body)
+    }
+
+    /// The gap its pair keeps from copper of `net`, if it is rigid and
+    /// `net` is the other net of its pair.
+    fn pair_gap_to(&self, net: &str) -> Option<f64> {
+        let pair = self.rigid.as_ref()?.pair.as_ref()?;
+        pair.holds(net).then_some(pair.gap)
+    }
+
     /// How far its centreline keeps from `track`, one that `other` shows,
     /// mm (`track_inflation`): None where it sees nothing of it, on another
-    /// layer or of a net it ignores. `Members::seen` applies the same rule
-    /// by net and kind.
+    /// layer, of its body, or of a net it ignores. A track of a net it
+    /// ignores that a rigid member shows, of none of its own nets, it sees
+    /// all the same, and a rigid member sees the copper of the other net
+    /// of its pair, each keeping the pair's gap where one of them names it,
+    /// else the netclass clearance. `Members::seen` applies the same rule.
     pub fn keeps_from(&self, other: &Member, track: &Trace) -> Option<f64> {
-        if other.layer != self.layer || self.ignores(&track.net) {
+        if other.layer != self.layer || self.same_body(other) {
             return None;
         }
         let me = &self.viewer;
-        Some(track_inflation(
-            me.width,
-            me.clearance,
-            track.width,
-            track.clearance,
-        ))
+        let gap = self.pair_gap_to(&track.net).or_else(|| {
+            other
+                .pair_gap_to(&me.net)
+                .filter(|_| self.ignores(&track.net))
+        });
+        let own = track.net == me.net || self.shown.iter().any(|t| t.net == track.net);
+        let seen = !self.ignores(&track.net) || (other.rigid.is_some() && !own);
+        if !seen && gap.is_none() {
+            return None;
+        }
+        Some(match gap {
+            Some(gap) => track_inflation(me.width, gap, track.width, gap),
+            None => track_inflation(me.width, me.clearance, track.width, track.clearance),
+        })
     }
 
     /// How many vertices each track it shows at `points` has: a held
@@ -305,9 +353,13 @@ impl Members {
     /// members it names, inflated by the distance it gives.
     ///
     /// The tracks of the nets a member does not ignore are seen whole, by
-    /// the rule `Seen` applies; only the vias are listed, as its
-    /// exceptions, so the work grows with the members and their edges, not
-    /// with pairs of members.
+    /// the rule `Seen` applies, but for those of its own body. The vias are
+    /// listed as its exceptions, and so, where a rigid member is seen or
+    /// sees though the rule by net would not show it, or with the pair's
+    /// gap, are each such track's edges, its net being exempt
+    /// (`Member::keeps_from`). Without rigid members the work grows with
+    /// the members and their edges; each rigid member adds a pass over
+    /// every member, as it may be such an exception to any of them.
     pub fn seen(&self, polylines: &[&[V2]], rings: &[Vec<(usize, f64)>]) -> Seen {
         let mut nets: Vec<String> = Vec::new();
         let mut kinds: Vec<(f64, f64)> = Vec::new();
@@ -317,38 +369,74 @@ impl Members {
                 values.len() - 1
             })
         }
+        let body = |m: &Member| m.rigid.as_ref().map(|r| r.body);
         let mut tracks = Vec::new();
+        // Per member, each track it shows: its trace, net, first vertex and
+        // vertex count.
+        let mut shown: Vec<Vec<(&Trace, usize, usize, usize)>> =
+            Vec::with_capacity(self.members.len());
         let mut first = 0;
         for (member, &points) in self.members.iter().zip(polylines) {
+            let mut own = Vec::new();
             for (trace, vertices) in member.shown.iter().zip(member.shown_lengths(points)) {
+                let net = number(&mut nets, &trace.net);
                 tracks.push(Track {
                     first,
                     vertices,
                     layer: member.layer.clone(),
-                    net: number(&mut nets, &trace.net),
+                    net,
                     kind: number(&mut kinds, &(trace.width, trace.clearance)),
+                    body: body(member),
                 });
+                own.push((trace, net, first, vertices));
                 first += vertices;
             }
+            shown.push(own);
         }
+        let rigid: Vec<usize> = (0..self.members.len())
+            .filter(|&i| self.members[i].rigid.is_some())
+            .collect();
         let mut viewers = Vec::with_capacity(self.members.len());
-        for member in &self.members {
+        let mut exceptions = vec![Pieces::default(); self.members.len()];
+        for (i, member) in self.members.iter().enumerate() {
             let me = &member.viewer;
             // A net no member shows has no tracks to ignore.
             let exempt: Vec<usize> = nets
                 .iter()
                 .enumerate()
-                .filter(|(_, n)| **n != me.net && member.ignores(n))
+                .filter(|(_, n)| {
+                    **n != me.net && (member.ignores(n) || member.pair_gap_to(n).is_some())
+                })
                 .map(|(k, _)| k)
                 .collect();
+            let others: Vec<usize> = if member.rigid.is_some() {
+                (0..self.members.len()).collect()
+            } else {
+                rigid.clone()
+            };
+            for j in others.into_iter().filter(|&j| j != i) {
+                let other = &self.members[j];
+                for &(trace, net, start, vertices) in &shown[j] {
+                    if !exempt.contains(&net) {
+                        continue;
+                    }
+                    if let Some(inflation) = member.keeps_from(other, trace) {
+                        let edges = start..start + vertices.saturating_sub(1);
+                        exceptions[i]
+                            .inflation
+                            .extend(std::iter::repeat_n(inflation, edges.len()));
+                        exceptions[i].vertex.extend(edges);
+                    }
+                }
+            }
             viewers.push(Viewer {
                 layer: member.layer.clone(),
                 net: number(&mut nets, &me.net),
                 kind: number(&mut kinds, &(me.width, me.clearance)),
                 exempt,
+                body: body(member),
             });
         }
-        let mut exceptions = vec![Pieces::default(); self.members.len()];
         for (k, ring) in rings.iter().enumerate() {
             for &(i, inflation) in ring {
                 exceptions[i].vertex.push(first + 2 * k);
@@ -688,6 +776,7 @@ pub fn pull_answers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::PairGap;
     use crate::testing::FreeSpace;
 
     fn chain(net: &str, layer: &str) -> Member {
@@ -709,6 +798,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         }
     }
 
@@ -795,5 +885,135 @@ mod tests {
             seen.distances(&queries, &flat, 10.0),
             vec![vec![f64::INFINITY; 5]; 2]
         );
+    }
+    /// A zero-width rigid outline of `net` on layer F of `body`, keeping
+    /// `pair`'s gap, if given, from the other net of its pair.
+    fn rigid(net: &str, body: usize, pair: Option<(&str, f64)>) -> Member {
+        let mut member = chain(net, "F");
+        member.width = 0.0;
+        member.viewer.width = 0.0;
+        member.shown[0].width = 0.0;
+        member.rigid = Some(Rigid {
+            body,
+            pair: pair.map(|(other, gap)| PairGap {
+                nets: vec![other.into()],
+                gap,
+            }),
+        });
+        member
+    }
+
+    /// A chain of `net` on layer F ignoring the other net of its pair.
+    fn paired(net: &str, other: &str) -> Member {
+        let mut member = chain(net, "F");
+        member.ignored.push(other.into());
+        member
+    }
+
+    /// Per member of `members` at the lines at `ys`, its nearest distance
+    /// to what it sees, +inf for nothing.
+    fn nearest(members: Vec<Member>, ys: &[f64]) -> Vec<f64> {
+        let members = Members::new(members);
+        let lines: Vec<Vec<V2>> = ys.iter().map(|&y| line(y)).collect();
+        let polylines: Vec<&[V2]> = lines.iter().map(Vec::as_slice).collect();
+        let seen = members.seen(&polylines, &[]);
+        let flat = members.shown_flat(&polylines, &[]);
+        seen.distances(&polylines, &flat, 10.0)
+            .iter()
+            .map(|d| d.iter().copied().fold(f64::INFINITY, f64::min))
+            .collect()
+    }
+
+    /// Round-off in a distance the tests compare.
+    const ROUND_OFF: f64 = 1e-12;
+
+    fn assert_near(got: &[f64], want: &[f64]) {
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                g == w || (g - w).abs() < ROUND_OFF,
+                "{got:?} against {want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rigid_members_of_one_body_do_not_see_each_other() {
+        let same = nearest(vec![rigid("A", 0, None), rigid("B", 0, None)], &[0.0, 0.1]);
+        assert_eq!(same, vec![f64::INFINITY; 2]);
+        // Of two bodies, 0.1 mm apart under a 0.2 mm clearance.
+        let apart = nearest(vec![rigid("A", 0, None), rigid("B", 1, None)], &[0.0, 0.1]);
+        assert_near(&apart, &[-0.1, -0.1]);
+        // A chain of another net sees both of one body.
+        let chain_b = nearest(
+            vec![rigid("A", 0, None), rigid("B", 0, None), chain("C", "F")],
+            &[0.0, 0.1, 0.6],
+        );
+        assert_near(&chain_b, &[0.3, 0.2, 0.2]);
+    }
+
+    #[test]
+    fn the_rigid_members_of_one_body_add_no_energy_between_them() {
+        let both = Members::new(vec![rigid("A", 0, None), rigid("B", 0, None)]);
+        let alone = Members::new(vec![rigid("A", 0, None)]);
+        let (a, b) = (line(0.0), line(0.1));
+        let mask = [false; 5];
+        let polylines: [&[V2]; 2] = [&a, &b];
+        let masks: [&[bool]; 2] = [&mask, &mask];
+        let energy = |members: &Members, polylines: &[&[V2]]| {
+            members
+                .energy(
+                    polylines,
+                    &masks[..polylines.len()],
+                    &params(),
+                    &members.seen(polylines, &[]),
+                    &[],
+                    None,
+                    None,
+                )
+                .expect("finite")
+        };
+        let together = energy(&both, &polylines);
+        let own = energy(&alone, &polylines[..1]);
+        assert_eq!(together.gradients[0], own.gradients[0]);
+    }
+
+    #[test]
+    fn a_chain_and_a_rigid_member_of_its_pair_s_other_net_keep_the_pair_gap() {
+        // Netclass 0.2 mm, gap 0.1 mm: the chain's half width and the gap.
+        let gap = nearest(
+            vec![paired("P", "N"), rigid("N", 0, Some(("P", 0.1)))],
+            &[0.0, 0.5],
+        );
+        assert_near(&gap, &[0.3, 0.3]);
+        // With no narrower gap, the netclass clearance.
+        let netclass = nearest(vec![paired("P", "N"), rigid("N", 0, None)], &[0.0, 0.5]);
+        assert_near(&netclass, &[0.2, 0.2]);
+        // The chains of the pair still ignore each other, and the chain of
+        // the rigid member's own net sees nothing.
+        let tracks = nearest(
+            vec![
+                paired("P", "N"),
+                paired("N", "P"),
+                rigid("N", 0, Some(("P", 0.1))),
+            ],
+            &[0.0, 0.1, 0.5],
+        );
+        assert_near(&tracks, &[0.3, f64::INFINITY, 0.3]);
+    }
+
+    #[test]
+    fn keeps_from_gives_what_the_members_see() {
+        let pad = rigid("N", 0, Some(("P", 0.1)));
+        let near = |viewer: &Member, other: &Member| viewer.keeps_from(other, &other.shown[0]);
+        assert_eq!(near(&paired("P", "N"), &pad), Some(0.2));
+        assert_eq!(near(&pad, &paired("P", "N")), Some(0.2));
+        assert_eq!(
+            near(&paired("P", "N"), &rigid("N", 0, None)),
+            Some(track_inflation(0.2, 0.2, 0.0, 0.2))
+        );
+        assert_eq!(near(&paired("P", "N"), &paired("N", "P")), None);
+        assert_eq!(near(&pad, &rigid("Q", 0, None)), None);
+        assert_eq!(near(&pad, &rigid("Q", 1, None)), Some(0.2));
+        assert_eq!(near(&pad, &rigid("N", 1, None)), None);
     }
 }

@@ -104,30 +104,38 @@ fn refs(polylines: &[Vec<V2>]) -> Vec<&[V2]> {
 }
 
 impl Problem {
-    /// Weigh each member by its weight width (`members::Member::
-    /// weight_width`) over the narrowest member's, and each moving via by
-    /// the largest weight of the members whose ends `carried` lists for it,
-    /// 1 for one that carries none. A problem of one width keeps every
-    /// weight 1, and so its energy to the bit; so does one whose narrowest
-    /// width is not positive, which has no ratio to take.
-    pub fn weigh_by_width(&mut self, carried: &[Vec<usize>]) {
-        let narrowest = self
-            .members
-            .members
+    /// Weigh each member but a rigid one by its weight width (`members::
+    /// Member::weight_width`) over the narrowest such member's; each moving
+    /// via by the largest weight of the members whose ends `carried` lists
+    /// for it, and each rigid member by the largest weight of the members
+    /// whose ends its body carries, listed by body in `bodies`, 1 for one
+    /// that carries none. A rigid member has no width, and is left out of
+    /// the narrowest. A problem of one width keeps every weight 1, and so
+    /// its energy to the bit; so does one whose narrowest width is not
+    /// positive, which has no ratio to take.
+    pub fn weigh_by_width(&mut self, carried: &[Vec<usize>], bodies: &[Vec<usize>]) {
+        let members = &mut self.members.members;
+        let narrowest = members
             .iter()
+            .filter(|m| m.rigid.is_none())
             .map(|m| m.weight_width())
             .fold(f64::INFINITY, minimum);
         if narrowest.is_nan() || narrowest <= 0.0 {
             return;
         }
-        for member in &mut self.members.members {
+        for member in members.iter_mut().filter(|m| m.rigid.is_none()) {
             member.weight = member.weight_width() / narrowest;
         }
+        let heaviest = |members: &[crate::members::Member], ends: &[usize]| {
+            ends.iter().map(|&i| members[i].weight).fold(1.0, maximum)
+        };
+        for i in 0..members.len() {
+            if let Some(body) = members[i].rigid.as_ref().map(|r| r.body) {
+                members[i].weight = heaviest(members, &bodies[body]);
+            }
+        }
         for (via, ends) in self.vias.iter_mut().zip(carried) {
-            via.weight = ends
-                .iter()
-                .map(|&i| self.members.members[i].weight)
-                .fold(1.0, maximum);
+            via.weight = heaviest(members, ends);
         }
     }
 
@@ -566,6 +574,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         }
     }
 
@@ -602,6 +611,7 @@ mod tests {
             }),
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         }
     }
 
@@ -737,7 +747,7 @@ mod tests {
 
     impl Mixed {
         fn weighed(mut self) -> Self {
-            self.problem.weigh_by_width(&self.carried);
+            self.problem.weigh_by_width(&self.carried, &[]);
             self
         }
 
@@ -800,6 +810,31 @@ mod tests {
         stub.weighs_as = Some(WIDE);
         let (members, _) = given.weighed().weights();
         assert_eq!(members, vec![WIDE / THIN, WIDE / THIN, 1.0]);
+    }
+
+    #[test]
+    fn a_rigid_member_weighs_as_the_heaviest_chain_its_body_carries_and_sets_no_width() {
+        let mut given = mixed(WIDE);
+        let mut outline = chain("P", 0.0, Arc::new(FreeSpace));
+        outline.rigid = Some(crate::members::Rigid {
+            body: 0,
+            pair: None,
+        });
+        let members = &mut given.problem.members.members;
+        members.push(outline.clone());
+        members.push(Member {
+            rigid: Some(crate::members::Rigid {
+                body: 1,
+                pair: None,
+            }),
+            ..outline
+        });
+        given
+            .problem
+            .weigh_by_width(&given.carried, &[vec![1, 0], vec![]]);
+        let (members, vias) = given.weights();
+        assert_eq!(members, vec![WIDE / THIN, 1.0, 1.0, WIDE / THIN, 1.0]);
+        assert_eq!(vias, vec![WIDE / THIN, 1.0]);
     }
 
     #[test]

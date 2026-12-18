@@ -1964,6 +1964,7 @@ mod tests {
                     section: None,
                     weighs_as: None,
                     weight: 1.0,
+                    rigid: None,
                 }
             })
             .collect();
@@ -2436,6 +2437,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight,
+            rigid: None,
         };
         let setup = MemberSetup {
             original: vec![V2::new(0.0, 0.0), V2::new(5.0, 0.0), V2::new(10.0, 0.0)],
@@ -3692,6 +3694,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         };
         let section = Member {
             layer: "L".to_string(),
@@ -3720,6 +3723,7 @@ mod tests {
             }),
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         };
         let setup = |original: Vec<V2>, held: bool| MemberSetup {
             anchors: (0..original.len())
@@ -3913,6 +3917,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         };
         let setup = MemberSetup {
             anchors: (0..original.len())
