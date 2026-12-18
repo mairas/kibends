@@ -58,6 +58,11 @@
 //! via wherever the others move. The chains a via carries are of its net,
 //! so it does not see them, nor they it.
 //!
+//! A rigid member is judged as any member, edge by edge, and the chain
+//! ends a body carries as any chain's; what moves back of a body's points
+//! moves the whole body back, its translation and its turn
+//! (`problem::Layout::variables_back`).
+//!
 //! A crossing between two members, a via and a member or two vias moves
 //! back both sides: a member or via that a via newly or more deeply enters
 //! moves back too, the member's edge nearest the via, and a member's edge
@@ -284,7 +289,7 @@ impl Check {
         let members = &shared.setup.energy.members.members;
         let (polylines, centres) = layout.unflatten(x);
         let flat = shared.flat(&polylines, &centres);
-        let mut back = vec![false; layout.count];
+        let mut back = vec![false; layout.slots];
         let mut counts = Vec::with_capacity(polylines.len());
         let mut via_counts = vec![0; centres.len()];
         let others = self.seen.segments_clear_listed(
@@ -399,6 +404,7 @@ impl Check {
                 via_counts[k] += 1;
             }
         }
+        let back = layout.variables_back(back);
         (
             Round {
                 members: counts,

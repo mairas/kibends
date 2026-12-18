@@ -28,8 +28,8 @@
 //!
 //! A burst's objective (`Objective`) takes the problem's variables, lays
 //! them out into the members' polylines and the vias' centres (`Layout`),
-//! and keeps what it searched between evaluations (`Lookups`). Each
-//! evaluation counts in `stats`.
+//! a rigid body's points by its pose (`Body`), and keeps what it searched
+//! between evaluations (`Lookups`). Each evaluation counts in `stats`.
 
 use std::sync::Arc;
 
@@ -438,23 +438,106 @@ impl Problem {
 
 /// How a burst's variables make the members' polylines and the vias'
 /// centres: each via's centre is a variable, and an end it carries is that
-/// variable plus the end's offset.
+/// variable plus the end's offset. Each point a body carries, a vertex of
+/// a rigid member or a chain end, is a slot past the variables, which the
+/// body's pose sets (`Body`); `index` names slots as it names variables.
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub starts: Vec<Vec<V2>>,
-    /// Per member, each vertex's variable, None where it stays.
+    /// Per member, each vertex's variable or slot, None where it stays.
     pub index: Vec<Vec<Option<usize>>>,
     /// Per member, each vertex's offset from its variable.
     pub offsets: Vec<Vec<V2>>,
     /// Each via's variable.
     pub via_index: Vec<usize>,
+    /// How many variables there are.
     pub count: usize,
+    /// How many variables and slots there are.
+    pub slots: usize,
+    /// The rigid bodies whose poses set their slots.
+    pub bodies: Vec<Body>,
+}
+
+/// A rigid body, a footprint's copper and the chain ends it carries: its
+/// pose, a translation from the burst's start and a turn about its pivot,
+/// the centroid of its rigid members' vertices there, sets each of its
+/// points, the slots from `first` on. The turn's variable
+/// is its angle times `radius`, so that it is in millimetres as the others
+/// are. A point is its start moved by the translation and by what the turn
+/// moves its offset from the pivot, so that the identity pose leaves every
+/// point where it started to the bit.
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub translation: usize,
+    pub turn: usize,
+    pub radius: f64,
+    /// Its first slot.
+    pub first: usize,
+    /// Each of its points at the burst's start, in the order of its slots.
+    pub starts: Vec<V2>,
+    /// Each of its points' offset from its pivot at the burst's start.
+    pub offsets: Vec<V2>,
+    /// Whether it turns; one that does not only translates.
+    pub turns: bool,
+}
+
+impl Body {
+    fn angle(&self, x: &[f64]) -> f64 {
+        x[2 * self.turn] / self.radius
+    }
+
+    /// Its slots.
+    pub fn slots(&self) -> std::ops::Range<usize> {
+        self.first..self.first + self.offsets.len()
+    }
+}
+
+fn rotated(v: V2, angle: f64) -> V2 {
+    let (s, c) = libm::sincos(angle);
+    V2::new(c * v.x - s * v.y, s * v.x + c * v.y)
 }
 
 impl Layout {
+    /// Each variable's point at `x`, then each slot's, where its body's
+    /// pose puts it.
+    fn points(&self, x: &[f64]) -> Vec<V2> {
+        let mut points: Vec<V2> = x
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[a, b]| V2::new(a, b))
+            .collect();
+        for body in &self.bodies {
+            let shift = points[body.translation];
+            let angle = body.angle(x);
+            points.extend(
+                body.starts
+                    .iter()
+                    .zip(&body.offsets)
+                    .map(|(&p, &o)| p + (shift + (rotated(o, angle) - o))),
+            );
+        }
+        points
+    }
+
+    /// Per variable, whether it moves back, from `back` per variable and
+    /// slot: a body moves back, translation and turn, if any of its slots
+    /// does.
+    pub fn variables_back(&self, mut back: Vec<bool>) -> Vec<bool> {
+        for body in &self.bodies {
+            if back[body.slots()].iter().any(|&b| b) {
+                back[body.translation] = true;
+                back[body.turn] = true;
+            }
+        }
+        back.truncate(self.count);
+        back
+    }
+
     /// The members' polylines and the vias' centres at `x`, flat.
     pub fn unflatten(&self, x: &[f64]) -> (Vec<Vec<V2>>, Vec<V2>) {
-        let at = |i: usize| V2::new(x[2 * i], x[2 * i + 1]);
+        let points = self.points(x);
+        let at = |i: usize| points[i];
         let polylines = self
             .starts
             .iter()
@@ -474,9 +557,10 @@ impl Layout {
     }
 
     /// The gradient by the variables, flat, from that at every vertex and
-    /// at every via's centre.
-    pub fn gradient(&self, gradients: &[Vec<V2>], via_gradients: &[V2]) -> Vec<f64> {
-        let mut gradient = vec![V2::default(); self.count];
+    /// at every via's centre: a body's, the force on its points and their
+    /// torque about its pivot, per unit of its turn's variable.
+    pub fn gradient(&self, x: &[f64], gradients: &[Vec<V2>], via_gradients: &[V2]) -> Vec<f64> {
+        let mut gradient = vec![V2::default(); self.slots];
         for (g, index) in gradients.iter().zip(&self.index) {
             for (&g, i) in g.iter().zip(index) {
                 if let Some(i) = *i {
@@ -487,6 +571,23 @@ impl Layout {
         for (&v, &g) in self.via_index.iter().zip(via_gradients) {
             gradient[v] = gradient[v] + g;
         }
+        for body in &self.bodies {
+            let angle = body.angle(x);
+            let mut force = V2::default();
+            let mut torque = 0.0;
+            for (&g, &offset) in gradient[body.slots()].iter().zip(&body.offsets) {
+                let arm = rotated(offset, angle);
+                force = force + g;
+                torque += g.y * arm.x - g.x * arm.y;
+            }
+            gradient[body.translation] = force;
+            gradient[body.turn] = if body.turns {
+                V2::new(torque / body.radius, 0.0)
+            } else {
+                V2::default()
+            };
+        }
+        gradient.truncate(self.count);
         gradient.into_iter().flat_map(|g| [g.x, g.y]).collect()
     }
 }
@@ -517,7 +618,7 @@ impl Objective {
         Ok((
             energy.value,
             self.layout
-                .gradient(&energy.gradients, &energy.via_gradients),
+                .gradient(x, &energy.gradients, &energy.via_gradients),
         ))
     }
 }
@@ -988,5 +1089,114 @@ mod tests {
         assert_eq!(weighed.stall_weight(&[0, 1]), (wide + 1.0) + (wide + 1.0));
         assert_eq!(weighed.stall_weight(&[1, 2]), 2.0 + (wide + 1.0));
         assert_eq!(mixed(WIDE).problem.stall_weight(&[0, 1, 2]), 5.0);
+    }
+    /// A closed `w` by `h` rectangle centred on `at`.
+    fn outline(at: V2, w: f64, h: f64) -> Vec<V2> {
+        [
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ]
+        .iter()
+        .map(|&(x, y)| at + V2::new(x * w / 2.0, y * h / 2.0))
+        .collect()
+    }
+
+    #[test]
+    fn a_body_s_pose_gradient_matches_central_differences() {
+        use super::super::End;
+        use super::super::layout::{BodyParts, layout, start_of};
+        use crate::members::Rigid;
+        let post: Arc<dyn Field> = Arc::new(Disc {
+            cx: 0.0,
+            cy: 1.2,
+            radius: 0.3,
+        });
+        let pad = |net: &str| Member {
+            rigid: Some(Rigid {
+                body: 0,
+                pair: None,
+            }),
+            ..chain(net, 0.0, post.clone())
+        };
+        let problem = Problem {
+            members: Members::new(vec![
+                pad("P"),
+                pad("Q"),
+                chain("P", THIN, post.clone()),
+                chain("S", THIN, post.clone()),
+            ]),
+            rings: vec![],
+            vias: vec![],
+            repel: ViaSight::new(&[], &[], 4),
+            stop: ViaSight::new(&[], &[], 4),
+            pairs: None,
+            params: params(),
+        };
+        // Two pads of one body, the chain out of pad P's connection point,
+        // which the body carries, and a chain of another net passing under.
+        let polylines = vec![
+            outline(V2::new(-0.8, 0.0), 0.6, 0.5),
+            outline(V2::new(0.8, 0.0), 0.6, 0.5),
+            vec![V2::new(-0.8, 0.0), V2::new(-1.5, 0.6), V2::new(-2.5, 0.8)],
+            vec![V2::new(-2.0, -0.9), V2::new(0.0, -1.0), V2::new(2.0, -0.9)],
+        ];
+        let masks = vec![
+            vec![true; 5],
+            vec![true; 5],
+            vec![true, false, true],
+            vec![true, false, true],
+        ];
+        let bodies = [BodyParts {
+            members: vec![0, 1],
+            ends: vec![(2, End::First)],
+            turns: true,
+        }];
+        let layout = layout(polylines.clone(), &masks, &[], &[], &bodies);
+        let energy_masks = vec![
+            vec![false; 5],
+            vec![false; 5],
+            vec![false, false, true],
+            vec![true, false, true],
+        ];
+        let seen = problem.seen(&refs(&polylines));
+        let objective = Objective {
+            problem: Arc::new(problem),
+            seen: Arc::new(seen),
+            layout,
+            masks: energy_masks,
+        };
+        let body = &objective.layout.bodies[0];
+        let mut x = start_of(&objective.layout, &[]);
+        x[2 * body.translation] = 0.05;
+        x[2 * body.translation + 1] = -0.03;
+        x[2 * body.turn] = 0.1;
+        let value = |x: &[f64]| objective.evaluate(x, None).expect("finite").0;
+        let (_, gradient) = objective.evaluate(&x, None).expect("finite");
+        let numeric: Vec<f64> = (0..x.len())
+            .map(|n| {
+                let at = |d: f64| {
+                    let mut y = x.clone();
+                    y[n] += d;
+                    value(&y)
+                };
+                (at(FD_STEP) - at(-FD_STEP)) / (2.0 * FD_STEP)
+            })
+            .collect();
+        let error: f64 = gradient
+            .iter()
+            .zip(&numeric)
+            .map(|(a, n)| (a - n).powi(2))
+            .sum();
+        let size: f64 = numeric.iter().map(|n| n.powi(2)).sum();
+        assert!(numeric[2 * body.turn].abs() > 0.0);
+        assert!(
+            error.sqrt() < GRADIENT_RTOL * size.sqrt(),
+            "gradient off by {} of {}: {gradient:?} against {numeric:?}",
+            error.sqrt(),
+            size.sqrt()
+        );
     }
 }

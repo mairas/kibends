@@ -156,7 +156,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::checks::{Check, Round};
-use super::layout::{self, units};
+use super::layout::{self, BodyParts, units};
 use super::problem::{Layout, Lookups, Objective, Problem};
 use super::{
     BurstReport, Bursts, DEEPER_ROUND_OFF, End, Expired, INSIDE_TOLERANCE, MAX_ABNORMAL_BURSTS,
@@ -253,6 +253,15 @@ pub struct ViaSetup {
     pub stop_parts: Vec<Option<Arc<dyn Field>>>,
 }
 
+/// A rigid body of a problem as the run takes it: the chain ends it
+/// carries and whether it turns. Its rigid members are those whose
+/// `members::Member::rigid` names it; it has at least one.
+#[derive(Clone, Debug, Default)]
+pub struct BodySetup {
+    pub carried: Vec<(usize, End)>,
+    pub turns: bool,
+}
+
 /// What a problem is built from.
 pub struct Setup {
     pub energy: Arc<Problem>,
@@ -260,6 +269,8 @@ pub struct Setup {
     pub vias: Vec<ViaSetup>,
     /// The loose chain ends that share a point, by member.
     pub groups: Vec<Vec<(usize, End)>>,
+    /// The rigid bodies (`problem::Body`).
+    pub bodies: Vec<BodySetup>,
     /// What the vias' clearance checks see of the members and of each
     /// other.
     pub sight: ViaSight,
@@ -275,6 +286,8 @@ pub struct Shared {
     pub carried_by: Vec<Vec<(usize, End)>>,
     /// Per via, the chain ends it carries.
     pub carried: Vec<Vec<(usize, End, V2)>>,
+    /// Per body, its rigid members and the chain ends it carries.
+    pub bodies: Vec<BodyParts>,
 }
 
 /// The members' shapes and the vias' centres of a problem.
@@ -1021,12 +1034,27 @@ impl State {
             }
         }
         let carried = setup.vias.iter().map(|v| v.carried.clone()).collect();
+        let mut bodies: Vec<BodyParts> = setup
+            .bodies
+            .iter()
+            .map(|b| BodyParts {
+                members: Vec::new(),
+                ends: b.carried.clone(),
+                turns: b.turns,
+            })
+            .collect();
+        for (i, member) in setup.energy.members.members.iter().enumerate() {
+            if let Some(rigid) = &member.rigid {
+                bodies[rigid.body].members.push(i);
+            }
+        }
         let spacing = setup.settings.spacing;
         let shared = Arc::new(Shared {
             setup,
             loose,
             carried_by,
             carried,
+            bodies,
         });
         // The guard is measured on the inputs at the final spacing.
         let input = shared.inputs(spacing);
@@ -1215,7 +1243,7 @@ impl State {
     ) -> (Shape, Seen, Vec<bool>) {
         let shared = &self.shared;
         let count = shared.count();
-        let unit = units(count, &shared.setup.groups, &shared.carried);
+        let unit = units(count, &shared.setup.groups, &shared.carried, &shared.bodies);
         let state = |back: &[bool]| -> Shape {
             let mut shape = candidate.clone();
             for i in 0..count {
@@ -1488,14 +1516,17 @@ impl State {
             &self.now.masks,
             &self.shared.setup.groups,
             &self.shared.carried,
+            &self.shared.bodies,
         )
     }
 
     /// Each of `layout`'s variables' stiffness at its start: that of the
     /// length term, of the members' obstacle terms and of the moving vias'
     /// (`problem::Problem::stiffness`), each weighed as the energy weighs
-    /// it, summed over the vertices it moves. `seen` and `lookups` are as
-    /// for the objective.
+    /// it, summed over the vertices it moves, a body's turn's each by the
+    /// square of its arm over the body's radius. A rigid member's length
+    /// does not change as its body moves, and adds none. `seen` and
+    /// `lookups` are as for the objective.
     pub fn stiffness(
         &self,
         layout: &Layout,
@@ -1515,7 +1546,7 @@ impl State {
             .members
             .members
             .iter()
-            .map(|m| m.weight)
+            .map(|m| if m.rigid.is_some() { 0.0 } else { m.weight })
             .collect();
         let mut stiffness = layout::length_stiffness(layout, &weights);
         for (per_vertex, index) in per_member.iter().zip(&layout.index) {
@@ -1528,6 +1559,20 @@ impl State {
         for (&v, &s) in layout.via_index.iter().zip(&per_via) {
             stiffness[v] += s;
         }
+        // A body's translation moves each of its points as far as itself,
+        // and its turn each by its arm over the body's radius.
+        for body in &layout.bodies {
+            let points = &stiffness[body.slots()];
+            let moved: f64 = points.iter().sum();
+            let turned: f64 = points
+                .iter()
+                .zip(&body.offsets)
+                .map(|(&s, o)| s * (o.dot(*o) / (body.radius * body.radius)))
+                .sum();
+            stiffness[body.translation] = moved;
+            stiffness[body.turn] = turned;
+        }
+        stiffness.truncate(layout.count);
         stiffness
     }
 
@@ -1739,7 +1784,13 @@ impl State {
         bursts: &mut dyn Bursts<E>,
     ) -> Result<Option<ProblemBurst>, E> {
         let shared = &self.shared;
-        let layout = layout::layout(starts.clone(), masks, &shared.setup.groups, &shared.carried);
+        let layout = layout::layout(
+            starts.clone(),
+            masks,
+            &shared.setup.groups,
+            &shared.carried,
+            &shared.bodies,
+        );
         let seen = Arc::new(shared.seeing(&starts));
         let mut lookups = shared.setup.energy.lookups(&seen);
         let stiffness = self.stiffness(&layout, &seen, Some(&mut lookups));
@@ -2042,6 +2093,7 @@ mod tests {
             members: setups,
             vias,
             groups,
+            bodies: Vec::new(),
             sight: ViaSight::new(&none, &none, count),
             settings,
         })
