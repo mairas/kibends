@@ -182,9 +182,10 @@ impl Member {
     /// for its track width (`kibends_core::members::Member::weighs_as`).
     /// With `body`, a rigid outline of a footprint's copper that body
     /// carries whole, keeping `pair`'s gap, if given, from copper of its
-    /// other net (`kibends_core::members::Rigid`).
+    /// other net, and stopped by `stops`, if given
+    /// (`kibends_core::members::Rigid`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -200,12 +201,16 @@ impl Member {
         weighs_as: Option<f64>,
         body: Option<usize>,
         pair: Option<(String, f64)>,
+        stops: Option<FieldArg>,
     ) -> PyResult<Self> {
         let parts = if section.is_some() { 2 } else { 1 };
         if body.is_none() && pair.is_some() {
             return Err(PyValueError::new_err(
                 "only a rigid outline keeps a pair's gap",
             ));
+        }
+        if body.is_none() && stops.is_some() {
+            return Err(PyValueError::new_err("only a rigid outline has stops"));
         }
         if body.is_some() && section.is_some() {
             return Err(PyValueError::new_err("a section is not rigid"));
@@ -241,6 +246,7 @@ impl Member {
                         nets: vec![net],
                         gap,
                     }),
+                    stops: stops.map(|s| s.0),
                 }),
             },
         })

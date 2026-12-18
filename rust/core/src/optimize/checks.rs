@@ -61,7 +61,13 @@
 //! A rigid member is judged as any member, edge by edge, and the chain
 //! ends a body carries as any chain's; what moves back of a body's points
 //! moves the whole body back, its translation and its turn
-//! (`problem::Layout::variables_back`).
+//! (`problem::Layout::variables_back`). What only stops a rigid member
+//! (`members::Rigid::stops`), the outside of where the zones of its net
+//! connect it and the rings of its net's vias standing still, is judged
+//! both ways: an edge as its static copper is, and each vertex as a moving
+//! via's centre is, obstacle by obstacle, by its distance to each
+//! (`state::Shared::stopped_deeper`), so that a vertex that starts outside
+//! a zone goes no further out, and none goes newly out.
 //!
 //! A rigid member's ring sees only copper near its edge, so a burst that
 //! ends with a point wholly inside a moving outline (`outlines::holdings`)
@@ -87,7 +93,7 @@ use crate::geometry::V2;
 use crate::numeric::minimum;
 use crate::polylines::SelfCheck;
 use crate::seen::{EdgeList, EdgesClear, Seen};
-use crate::vias::free::{FreeDistances, newly_inside};
+use crate::vias::free::{FreeDistances, StaticFree, newly_inside};
 use crate::vias::sight::SightList;
 
 /// What one check of a burst found: per member, its edges that newly
@@ -193,6 +199,12 @@ pub struct Check {
     layout: Layout,
     seen: Arc<Seen>,
     static_before: Vec<Vec<bool>>,
+    /// Per member, which of its edges are clear of what only stops it,
+    /// None for one nothing stops.
+    stops_before: Vec<Option<Vec<bool>>>,
+    /// Each stopped vertex of a rigid member at the burst's start
+    /// (`state::Shared::vertex_stops`).
+    vertices_before: StaticFree,
     crossed_before: Vec<Crossed>,
     stride: usize,
     member_of: Vec<usize>,
@@ -234,6 +246,15 @@ impl Check {
             .zip(starts)
             .map(|(m, s)| m.field.segments_clear(&s[..s.len() - 1], &s[1..], 0.0))
             .collect();
+        let stops_before = members
+            .iter()
+            .zip(starts)
+            .map(|(m, s)| {
+                m.stops()
+                    .map(|f| f.segments_clear(&s[..s.len() - 1], &s[1..], 0.0))
+            })
+            .collect();
+        let vertices_before = shared.vertex_stops(starts, -INSIDE_TOLERANCE);
         let mut listed = EdgeList::new(GUARD_SKIN);
         let others_before =
             seen.segments_clear_listed(&mut listed, &refs(starts), &flat_start, 0.0);
@@ -269,6 +290,8 @@ impl Check {
             layout,
             seen,
             static_before,
+            stops_before,
+            vertices_before,
             crossed_before,
             stride,
             member_of,
@@ -339,6 +362,14 @@ impl Check {
                 .zip(&now_clear)
             {
                 *c |= before && !clear;
+            }
+            if let (Some(stops), Some(stops_before)) = (members[i].stops(), &self.stops_before[i]) {
+                let now_clear =
+                    stops.segments_clear(&points[..points.len() - 1], &points[1..], 0.0);
+                for ((c, &before), &clear) in crossing.iter_mut().zip(stops_before).zip(&now_clear)
+                {
+                    *c |= before && !clear;
+                }
             }
             for (k, &n) in new.iter().enumerate() {
                 if !n {
@@ -420,6 +451,13 @@ impl Check {
                 back[layout.via_index[k]] = true;
                 via_counts[k] += 1;
             }
+        }
+        let vertices = shared.vertex_stops(&polylines, -INSIDE_TOLERANCE);
+        for (i, k) in shared.stopped_deeper(&vertices, &self.vertices_before) {
+            for v in index[i].iter().skip(k).take(1).flatten() {
+                back[*v] = true;
+            }
+            counts[i] += 1;
         }
         for h in shared.holdings(&polylines, &flat, &centres, INSIDE_TOLERANCE) {
             if self.held_before.binary_search(&(h.outline, h.held)).is_ok() {

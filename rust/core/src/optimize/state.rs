@@ -72,7 +72,9 @@
 //! The best state is limited to no more violations per member than the
 //! inputs (`polylines::count_violations`), and to no via newly or deeper
 //! inside its clearance of any obstacle, or its stops, than it started
-//! (`vias::free::newly_inside`), each obstacle judged apart; each point a
+//! (`vias::free::newly_inside`), each obstacle judged apart, nor any
+//! vertex of a rigid member newly or further outside its stops
+//! (`Shared::stopped_deeper`); each point a
 //! moving outline holds whole (`outlines::holdings`) counts as one more
 //! violation of the outline's first ring. Each problem
 //! keeps its best state, taken only from a burst that does not raise its
@@ -186,7 +188,10 @@ use crate::numeric::{python_max, python_min, python_sum};
 use crate::polylines::{self, LayoutLimits, count_violations, shape_change, subdivide};
 use crate::seen::Seen;
 use crate::simplify::{Merging, Optimised, simplified_vertices};
-use crate::vias::free::{FreeDistances, free_distances, newly_inside};
+use crate::vias::free::{
+    FreeDistances, StaticFree, StaticParts, deeper_inside, fixed_distances, free_distances,
+    newly_inside,
+};
 use crate::vias::sight::{SightList, ViaSight};
 
 /// Whose copper is inside a clearance (`Shared::insides`).
@@ -314,6 +319,11 @@ pub struct Shared {
     pub body_ends: Vec<Vec<End>>,
     /// The rigid members' outlines (`outlines`).
     pub outlines: Vec<Outline>,
+    /// Each vertex of a rigid member that something only stops, by its
+    /// member and its place there (`members::Rigid::stops`).
+    pub stopped: Vec<(usize, usize)>,
+    /// What only stops each of `stopped`.
+    stopped_parts: Vec<StaticParts>,
 }
 
 /// The members' shapes and the vias' centres of a problem.
@@ -489,6 +499,35 @@ impl Shared {
             below,
             list,
         )
+    }
+
+    /// Each vertex of `stopped` at `polylines`: its distance to each
+    /// obstacle of what only stops it nearer than `below`, numbered by its
+    /// place in `stopped` (`vias::free::fixed_distances`). A rigid member
+    /// keeps its vertices, so a vertex is the same one at every state.
+    pub fn vertex_stops(&self, polylines: &[Vec<V2>], below: f64) -> StaticFree {
+        let at: Vec<V2> = self.stopped.iter().map(|&(i, k)| polylines[i][k]).collect();
+        fixed_distances(&self.stopped_parts, &at, below)
+    }
+
+    /// Which of `stopped` at `now` (`vertex_stops`) are newly outside a
+    /// stop by more than the tolerance, or deeper outside than at `start`,
+    /// each obstacle of the stops judged apart, as a moving via's centre
+    /// is; each by its member and its place there.
+    pub fn stopped_deeper(&self, now: &StaticFree, start: &StaticFree) -> Vec<(usize, usize)> {
+        deeper_inside(
+            &now.key,
+            &now.distance,
+            &start.key,
+            &start.distance,
+            INSIDE_TOLERANCE,
+            DEEPER_ROUND_OFF,
+        )
+        .into_iter()
+        .zip(&now.via)
+        .filter(|&(deeper, _)| deeper)
+        .map(|(_, &v)| self.stopped[v])
+        .collect()
     }
 
     /// `masks` with the ends the moving vias and the bodies carry loose,
@@ -757,7 +796,9 @@ impl Shared {
     /// field holds, such as a section's end on its pair's via, lies inside
     /// that copper's clearance by design, and is no violation by the rules
     /// the caller judges each place by. Inside means by more than
-    /// `tolerance`. `seen` is what the members see at `polylines`.
+    /// `tolerance`. `seen` is what the members see at `polylines`. What
+    /// only stops a rigid member (`members::Rigid::stops`) holds no rule
+    /// a user sees, so a vertex outside it is no place here.
     pub fn insides(
         &self,
         polylines: &[Vec<V2>],
@@ -1063,6 +1104,9 @@ pub struct State {
     pub allowed: Vec<usize>,
     inside: FreeDistances,
     stopped: FreeDistances,
+    /// Each stopped vertex of a rigid member at the inputs
+    /// (`Shared::vertex_stops`).
+    vertices_stopped: StaticFree,
     /// The members that move, but for rigid ones: those with a free
     /// vertex and those a via or a body carries.
     pub free: Vec<usize>,
@@ -1182,6 +1226,16 @@ impl State {
         }
         let spacing = setup.settings.spacing;
         let outlines = outlines::outlines(&setup.energy.members.members, &setup.energy.rings);
+        let mut stopped = Vec::new();
+        let mut stopped_parts = Vec::new();
+        for (i, member) in setup.energy.members.members.iter().enumerate() {
+            if let Some(stops) = member.stops() {
+                for k in 0..setup.members[i].original.len() {
+                    stopped.push((i, k));
+                    stopped_parts.push(vec![Some(stops.clone())]);
+                }
+            }
+        }
         let shared = Arc::new(Shared {
             setup,
             loose,
@@ -1190,6 +1244,8 @@ impl State {
             bodies,
             body_ends,
             outlines,
+            stopped,
+            stopped_parts,
         });
         // The guard is measured on the inputs at the final spacing.
         let input = shared.inputs(spacing);
@@ -1203,6 +1259,7 @@ impl State {
         let allowed = shared.violations(&input.points, &input.masks, &input.positions, &seen);
         let inside = shared.via_distances(&input.points, &input.positions, -INSIDE_TOLERANCE);
         let stopped = shared.stop_distances(&input.points, &input.positions, -INSIDE_TOLERANCE);
+        let vertices_stopped = shared.vertex_stops(&input.points, -INSIDE_TOLERANCE);
         let vias = shared.setup.vias.len();
         let level = shared.final_level();
         let unstarted = moving && level > 0;
@@ -1234,6 +1291,7 @@ impl State {
             allowed,
             inside,
             stopped,
+            vertices_stopped,
             free,
             moving,
             moved: false,
@@ -1558,8 +1616,9 @@ impl State {
     /// `positions` it has more
     /// violations than `allowed`, or, for a via, is newly inside, or deeper
     /// inside, its clearance of any obstacle or any of its stops than it
-    /// started, or is a member or via a via is so inside. `seen` is what
-    /// the members see at `polylines`.
+    /// started, or is a member or via a via is so inside, or, for a rigid
+    /// member, has a vertex so outside a stop (`Shared::stopped_deeper`).
+    /// `seen` is what the members see at `polylines`.
     pub fn overstepping(
         &self,
         polylines: &[Vec<V2>],
@@ -1597,6 +1656,13 @@ impl State {
                     over[now.by_obstacle.obstacle[k]] = true;
                 }
             }
+        }
+        let vertices = self.shared.vertex_stops(polylines, -INSIDE_TOLERANCE);
+        for (i, _) in self
+            .shared
+            .stopped_deeper(&vertices, &self.vertices_stopped)
+        {
+            over[i] = true;
         }
         over
     }
@@ -4589,7 +4655,11 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
-            rigid: body.map(|body| crate::members::Rigid { body, pair: None }),
+            rigid: body.map(|body| crate::members::Rigid {
+                body,
+                pair: None,
+                stops: None,
+            }),
         }
     }
 
@@ -5109,6 +5179,94 @@ mod tests {
         let p = parts.state(settings());
         let (moved, _) = moved_back(&p, ABOVE);
         assert_eq!(moved, Vec::<usize>::new());
+    }
+
+    /// The outside of the polygon of `corners` as a field that only stops
+    /// what it holds, as a zone's region holds a moving via's centre.
+    fn outside_of(corners: &[(f64, f64)]) -> Arc<dyn Field> {
+        let mut ring: Vec<V2> = corners.iter().map(|&(x, y)| V2::new(x, y)).collect();
+        ring.push(ring[0]);
+        Arc::new(crate::field::obstacles::Obstacles::new(
+            vec![],
+            Some(crate::geometry::Shape::polygon(vec![ring])),
+            0.0,
+        ))
+    }
+
+    /// `big_pad` stopped by `stops`.
+    fn stopped_pad(stops: Arc<dyn Field>) -> State {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.members[0].rigid.as_mut().expect("rigid").stops = Some(stops);
+        parts.state(settings())
+    }
+
+    #[test]
+    fn a_pad_vertex_newly_or_further_outside_its_stops_moves_its_body_back() {
+        // A region 0.5 mm beyond the pad on every side.
+        let inside = stopped_pad(outside_of(&[
+            (-1.5, -1.5),
+            (1.5, -1.5),
+            (1.5, 1.5),
+            (-1.5, 1.5),
+        ]));
+        let (moved, layout) = moved_back(&inside, V2::new(0.0, 0.8));
+        let body = &layout.bodies[0];
+        let whole = vec![body.translation, body.turn];
+        assert_eq!(moved, whole);
+        assert_eq!(
+            moved_back(&inside, V2::new(0.0, 0.4)).0,
+            Vec::<usize>::new()
+        );
+        // The pad's top 0.5 mm above the region: it slides along it and
+        // goes back in, but no further out.
+        let half = stopped_pad(outside_of(&[
+            (-5.0, -1.5),
+            (5.0, -1.5),
+            (5.0, 0.5),
+            (-5.0, 0.5),
+        ]));
+        assert_eq!(moved_back(&half, V2::new(0.0, 0.2)).0, whole);
+        assert_eq!(moved_back(&half, V2::new(2.0, 0.0)).0, Vec::<usize>::new());
+        assert_eq!(moved_back(&half, V2::new(0.0, -0.3)).0, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_pad_edge_newly_into_a_stop_between_vertices_outside_it_moves_back() {
+        // A notch 0.1 mm above the pad's top edge, between its corners.
+        let notched = stopped_pad(outside_of(&[
+            (-1.5, -1.5),
+            (1.5, -1.5),
+            (1.5, 1.5),
+            (0.2, 1.5),
+            (0.2, 1.1),
+            (-0.2, 1.1),
+            (-0.2, 1.5),
+            (-1.5, 1.5),
+        ]));
+        let (moved, layout) = moved_back(&notched, V2::new(0.0, 0.2));
+        let body = &layout.bodies[0];
+        assert_eq!(moved, vec![body.translation, body.turn]);
+    }
+
+    #[test]
+    fn the_guard_holds_a_pad_vertex_to_how_far_outside_its_stops_it_started() {
+        let half = stopped_pad(outside_of(&[
+            (-5.0, -1.5),
+            (5.0, -1.5),
+            (5.0, 0.5),
+            (-5.0, 0.5),
+        ]));
+        let shifted = |by: V2| -> Vec<Vec<V2>> {
+            half.input
+                .points
+                .iter()
+                .map(|p| p.iter().map(|&v| v + by).collect())
+                .collect()
+        };
+        let seen = half.shared().seeing(&half.input.points);
+        let guard = |by: V2| half.guard(&shifted(by), &half.input.masks, &[], &seen);
+        assert!(guard(V2::new(1.0, -0.1)));
+        assert!(!guard(V2::new(0.0, 0.1)));
     }
 
     #[test]

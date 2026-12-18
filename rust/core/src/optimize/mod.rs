@@ -61,7 +61,10 @@
 //! of one body do not see each other (`members::Members::seen`). Being of
 //! no width, a ring sees only copper near its edge, so the checks also
 //! keep what an outline did not hold from ending wholly inside it
-//! (`outlines`).
+//! (`outlines`). What only stops a ring, without repelling it
+//! (`members::Rigid::stops`), holds each of its vertices as a moving via's
+//! stops hold its centre: where zones of its net connect it, each vertex
+//! stays inside them, or goes no further out than it started.
 //!
 //! When it stops
 //! -------------

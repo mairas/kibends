@@ -30,7 +30,11 @@ static field (`obstacles.build_rigid_obstacles`) and through what the
 members and moving vias see of each other, and no burst ends with copper
 of another net, a moving via's centre or a hole wholly inside an outline
 that did not start there (`kibends_core::optimize::outlines`), since a
-ring of no width sees only copper near its edge. Each body's result is its pose
+ring of no width sees only copper near its edge. What only stops an
+outline (`Outline.stops`) holds each of its vertices as a moving via's
+stops hold its centre: the zones of its net that connect it keep each
+vertex inside them, or no further outside than it started, while the
+outline keeps its own clearance, not theirs. Each body's result is its pose
 as a rigid motion of the board frame, fitted from its drawn to its final
 outlines (`results.BodyResult`). Footprint copper takes no attraction,
 which pulls only between vias and plated through-hole pads.
@@ -95,6 +99,8 @@ from kibends.obstacles import (
     HOLE_CLEARANCE,
     HOLE_TO_HOLE,
     ChainCentreline,
+    CompositeField,
+    containment,
     core_field,
 )
 from kibends.pair_blocks import Hold, PairBlock, PairInput, pair_block
@@ -110,6 +116,7 @@ from kibends.results import (
     ViaResult,
 )
 from kibends.seen import Seen, ViaSight
+from kibends.snapshot import ViaZone
 from kibends.via_moves import FreeDistances, MovingVias
 from kibends.via_pairs import ViaPairs
 from kibends.vias import ChainEnd, StaticPad, StaticVia, ViaInput
@@ -233,6 +240,24 @@ class Outline:
     """Whether `clearance` is its pad's own override, which replaces its
     diff pair's gap as it replaces its netclass clearance, as in KiCad's
     DRC."""
+    zones: tuple[ViaZone, ...] = ()
+    """The zones of its net that connect it on its layer, which hold each
+    of its vertices as they hold a moving via's centre, taken together
+    (`obstacles.containment`): a vertex may start outside them, but no
+    burst takes it newly or further outside. Their clearance is not its
+    to keep: the refill connects copper it reaches only in part, and
+    KiCad's DRC reports a connection the fill starves."""
+    own_net: ObstacleField | None = None
+    """What of its net stands still and only stops it, as
+    `obstacles.build_rigid_stops` gives it: the rings of its net's vias,
+    unless Allow via in pad."""
+
+    @property
+    def stops(self) -> ObstacleField | None:
+        """What only stops it, without repelling it: the outside of where
+        its `zones` connect it on its layer, and `own_net`."""
+        parts = [f for f in (containment(self.zones, self.layer), self.own_net) if f]
+        return CompositeField(parts) if parts else None
 
     @property
     def rings(self) -> list[FloatArray]:
@@ -293,6 +318,7 @@ def _rigid_outlines(
     rigid: list[RigidOutline] = []
     for b, body in enumerate(bodies):
         for outline in body.outlines:
+            stops = outline.stops
             other = complementary_net(outline.net)
             gap = pair_gaps.get(outline.net)
             pair = (
@@ -317,6 +343,7 @@ def _rigid_outlines(
                         body=b,
                         pair=pair,
                         copper=outline.geometry,
+                        stops=stops,
                     )
                 )
     return rigid
