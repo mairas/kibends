@@ -1062,6 +1062,8 @@ class FakeBoard:
     sizes: dict[str, list[int]] = field(default_factory=dict[str, list[int]])
     """The number of items in each request, by kind: `get_items_by_id`, and
     on a `CommitBoard` also `delete` and `create`."""
+    read_ids: list[str] = field(default_factory=list[str])
+    """The ids of every `get_items_by_id` request, in order."""
     read_error: ApiError | None = None
     """What `get_items_by_id` raises instead of answering, if set."""
 
@@ -1091,6 +1093,7 @@ class FakeBoard:
         assert command.header.document == self.document
         self.reads["get_items_by_id"] += 1
         self.sizes.setdefault("get_items_by_id", []).append(len(command.items))
+        self.read_ids += (i.value for i in command.items)
         wanted = {i.value for i in command.items}
         items = [*self.tracks, *self.vias, *self.groups, *self.patterns]
         response = GetItemsResponse()
@@ -1459,6 +1462,24 @@ def hop(
         kipy_via(f"{name}.v2", net, *last, diameter),
     ]
     return Hop([*joins, *path], vias)
+
+
+def in_a_row(*xs: float, y: float = 5.0) -> Hop:
+    """A route of SIG along `y` that changes layer at each of `xs`, through
+    the vias `v0`, `v1`, ...: in on F.Cu, then the paths `p0`, `p1`, ...
+    on B.Cu, F.Cu, B.Cu, ... between them, and out on the other layer, each
+    of `in` and `out` `HOP_JOIN` long."""
+    points = [(x, y) for x in xs]
+    layers = [BL.BL_B_Cu if k % 2 == 0 else BL.BL_F_Cu for k in range(len(xs))]
+    tracks: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"p{k}", "SIG", a, b, layer=layers[k])
+        for k, (a, b) in enumerate(pairwise(points))
+    ]
+    tracks += [
+        kipy_track("in", "SIG", (xs[0] - HOP_JOIN, y), points[0]),
+        kipy_track("out", "SIG", points[-1], (xs[-1] + HOP_JOIN, y), layer=layers[-1]),
+    ]
+    return Hop(tracks, [kipy_via(f"v{k}", "SIG", *p) for k, p in enumerate(points)])
 
 
 NEUTRAL_TOLERANCE = 1e-12

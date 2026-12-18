@@ -12,6 +12,7 @@ from conftest import (
     CommitBoard,
     Hop,
     hop,
+    in_a_row,
     kipy_arc,
     kipy_track,
     kipy_via,
@@ -761,6 +762,17 @@ class TestCommitDetours:
             "k.v2",
         ]
         assert board.reads["get_items_by_id"] == 1
+
+    def test_a_path_that_is_an_a_track_of_two_detours_is_read_once(self) -> None:
+        """Of three hops in a row the outer ones move; the middle path p1
+        is an A track of both."""
+        board = detour_board(in_a_row(5, 10, 18, 23))
+        outer = [d for d in found(board) if d.order in {("v0", "v1"), ("v2", "v3")}]
+
+        commit.commit_detours(cast(kipy.board.Board, board), outer)
+
+        assert board.read_ids.count("p1") == 1
+        assert len(board.read_ids) == len(set(board.read_ids))
 
     def test_the_moved_track_leaves_its_group(self) -> None:
         board = detour_board(hop("h", HOP_POINTS))

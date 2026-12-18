@@ -9,6 +9,7 @@ from conftest import (
     FakeKiCad,
     Hop,
     hop,
+    in_a_row,
     kipy_pad,
     kipy_track,
     kipy_via,
@@ -204,6 +205,32 @@ class TestRunUnhop:
         assert removed_pairs(report) == [("SIG", (5.0, 5.0))]
         assert report.left == 1
         assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+
+    @pytest.mark.parametrize(
+        ("xs", "removed"),
+        [
+            ((5, 10, 18), ["p0", "v0", "v1"]),
+            ((5, 10, 18, 23), ["p0", "p2", "v0", "v1", "v2", "v3"]),
+        ],
+        ids=["two", "three, the outer ones shorter"],
+    )
+    def test_of_hops_in_a_row_the_shorter_are_removed(
+        self, connect: Connect, xs: tuple[float, ...], removed: list[str]
+    ) -> None:
+        """The middle path of three, the A track of both moved ones, stays
+        on F.Cu and meets both where the vias were."""
+        board = connect(detour_board(in_a_row(*xs)))
+
+        report = unhop.run_unhop()
+
+        assert report.left == 0
+        assert sorted(board.deleted) == removed
+        created = [t for t in board.created if isinstance(t, kbt.Track)]
+        assert {t.layer for t in created} == {BL.BL_F_Cu}
+        assert (created[0].end.x, created[0].end.y) == (nm(10), nm(5))
+        assert [(t.start.x, t.end.x) for t in created[1:]] == (
+            [(nm(18), nm(23))] if len(xs) > 3 else []
+        )
 
     def test_two_removed_and_one_left_for_clearance(
         self, connect: Connect, log: list[str]

@@ -10,6 +10,7 @@ from conftest import (
     FakeBoard,
     Hop,
     hop,
+    in_a_row,
     kipy_arc,
     kipy_copper_zone,
     kipy_pad,
@@ -164,19 +165,8 @@ def two_paths() -> FakeBoard:
 
 
 def two_hops() -> FakeBoard:
-    """F, B, F, B, F: vias v0 to v3 along y = 5."""
-    points = [(5.0, 5.0), (10.0, 5.0), (15.0, 5.0), (20.0, 5.0)]
-    layers = [B, F, B]
-    tracks: list[kbt.Track | kbt.ArcTrack] = [
-        kipy_track(f"p{k}", "SIG", a, b, layer=layer)
-        for k, ((a, b), layer) in enumerate(zip(pairwise(points), layers, strict=True))
-    ]
-    tracks += [
-        kipy_track("in", "SIG", (0, 5), (5, 5)),
-        kipy_track("out", "SIG", (20, 5), (25, 5)),
-    ]
-    vias = [kipy_via(f"v{k}", "SIG", *p) for k, p in enumerate(points)]
-    return board_of(tracks=tracks, vias=vias)
+    """F, B, F, B, F: vias v0 to v3 along y = 5, each path 5 mm."""
+    return board_of(in_a_row(5, 10, 15, 20))
 
 
 class TestFind:
@@ -274,15 +264,22 @@ class TestFind:
         assert find(board_of(both)).detours == ()
         assert find(board_of(both, tracks=[tee(at=(5, 5))])).detours == ()
 
-    def test_two_hops_in_a_row_are_all_overlapping(self) -> None:
+    def test_two_hops_in_a_row_are_all_judged(self) -> None:
         found = find(two_hops())
 
-        assert found.detours == ()
-        assert [(pair(d), d.layer) for d in found.overlapping] == [
+        assert [(pair(d), d.layer) for d in found.detours] == [
             (("v0", "v1"), "B.Cu"),
             (("v1", "v2"), "F.Cu"),
             (("v2", "v3"), "B.Cu"),
         ]
+        assert found.overlapping == ()
+        assert found.moved_tracks == ["p0", "p1", "p2"]
+
+    def test_two_paths_on_one_layer_from_a_via_are_overlapping(self) -> None:
+        found = find(two_paths())
+
+        assert found.detours == ()
+        assert [pair(d) for d in found.overlapping] == [HOP, ("h.v1", "w")]
 
     def test_hops_on_either_side_of_a_branching_one_are_not_overlapping(
         self,
@@ -423,10 +420,11 @@ class TestJudge:
             [(("v2", "v3"), Reason.BRANCH)],
         )
 
-    def test_a_detour_whose_a_track_is_a_hop_to_a_tee_is_left(self) -> None:
+    def test_of_a_detour_and_a_hop_on_its_a_track_one_moves(self) -> None:
         """h's A track h.a2 runs to a via whose T on B makes it a hop
-        too, so the two overlap and both stay (docs/unhop.md, Two hops in
-        a row). Selecting h whole moves it."""
+        too, so the two overlap (docs/unhop.md, Several hops in a row).
+        Both paths are 5 mm long, so h moves, by its vias' ids, and
+        deletes h.v2. Selecting h whole moves it too."""
         fake = board_of(
             straight(),
             tracks=[
@@ -436,16 +434,21 @@ class TestJudge:
             vias=[kipy_via("v3", "SIG", 15, 5)],
         )
 
-        assert outcome(judge(fake)) == (
-            [],
-            [(HOP, Reason.OVERLAPPING), (("h.v2", "v3"), Reason.OVERLAPPING)],
-        )
+        assert outcome(judge(fake)) == ([HOP], [])
         assert outcome(judge(fake, {"h.v1", "h.v2", "h.p0"})) == ([HOP], [])
 
-    def test_two_paths_from_one_via_are_both_left_overlapping(self) -> None:
-        judged = judge(two_paths())
+    @pytest.mark.parametrize(
+        "extra",
+        [[], [kipy_track("x", "PWR", (7.5, 0), (7.5, 10))]],
+        ids=["both clear", "one inside a clearance"],
+    )
+    def test_two_paths_from_one_via_are_both_left_overlapping(
+        self, extra: list[kbt.Track]
+    ) -> None:
+        fake = two_paths()
+        fake.tracks += extra
 
-        assert outcome(judged) == (
+        assert outcome(judge(fake)) == (
             [],
             [(HOP, Reason.OVERLAPPING), (("h.v1", "w"), Reason.OVERLAPPING)],
         )
@@ -634,31 +637,133 @@ class TestJudge:
 
         assert moved(judge(fake)) == [HOP, ("k.v1", "k.v2")]
 
-    def test_two_hops_in_a_row_are_left_overlapping(self) -> None:
-        judged = judge(two_hops())
 
-        assert moved(judged) == []
-        assert {reason for _, reason in judged.left} == {Reason.OVERLAPPING}
-        assert len(judged.left) == 3
+class TestHopsInARow:
+    """Hops that share a via, each path on the other's A layer: the
+    shorter path moves, ties by `Detour.order`, and deletes the via, so
+    the other is gone and not listed."""
 
-    def test_a_selected_hop_moves_and_takes_the_via_of_one_beside_it(
+    @pytest.mark.parametrize(
+        ("xs", "moves"),
+        [((5, 10, 18), ("v0", "v1")), ((5, 13, 18), ("v1", "v2"))],
+        ids=["the first shorter", "the second shorter"],
+    )
+    def test_of_two_the_shorter_moves(
+        self, xs: tuple[float, ...], moves: tuple[str, str]
+    ) -> None:
+        assert outcome(judge(board_of(in_a_row(*xs)))) == ([moves], [])
+
+    def test_of_two_the_shorter_by_path_length_moves(self) -> None:
+        """v0 and v1 are 5 mm apart and v1 and v2 6 mm, but p0 bends
+        down to y = 10 and back, about 11.2 mm, so v1 to v2 moves."""
+        fake = board_of(
+            tracks=[
+                kipy_track("in", "SIG", (0, 5), (5, 5)),
+                kipy_track("p0a", "SIG", (5, 5), (7.5, 10), layer=B),
+                kipy_track("p0b", "SIG", (7.5, 10), (10, 5), layer=B),
+                kipy_track("p1", "SIG", (10, 5), (16, 5)),
+                kipy_track("out", "SIG", (16, 5), (21, 5), layer=B),
+            ],
+            vias=[
+                kipy_via("v0", "SIG", 5, 5),
+                kipy_via("v1", "SIG", 10, 5),
+                kipy_via("v2", "SIG", 16, 5),
+            ],
+        )
+
+        assert outcome(judge(fake)) == ([("v1", "v2")], [])
+
+    def test_of_two_of_one_length_the_first_by_via_ids_moves(self) -> None:
+        assert outcome(judge(board_of(in_a_row(5, 10, 15)))) == ([("v0", "v1")], [])
+
+    def test_the_longer_moves_where_the_shorter_is_inside_a_clearance(
         self,
     ) -> None:
-        """v1 to v2 is partly selected, but moving v0 to v1 deletes v1, so
-        it is gone after the run and not left."""
-        judged = judge(two_hops(), {"v0", "v1", "p0"})
+        """p0 would land across x on F.Cu; it is left for clearance, but
+        moving v1 to v2 deletes v1, so it is not listed."""
+        crossing = kipy_track("x", "PWR", (7.5, 0), (7.5, 10))
 
-        assert outcome(judged) == ([("v0", "v1")], [])
+        judged = judge(board_of(in_a_row(5, 10, 18), tracks=[crossing]))
 
-    def test_two_selected_hops_in_a_row_are_left_overlapping(self) -> None:
+        assert outcome(judged) == ([("v1", "v2")], [])
+
+    def test_the_longer_moves_where_the_shorter_conflicts(self) -> None:
+        """k, of another net, would land across p0 on F.Cu, so both are
+        left for conflict, which does not hold back v1 to v2. Moving that
+        deletes v1, so v0 to v1 is not listed."""
+        k = hop("k", [(7.5, 2.5), (7.5, 7.5)], "PWR", layer=B, to=F)
+
+        judged = judge(board_of(in_a_row(5, 10, 18), k))
+
+        assert outcome(judged) == (
+            [("v1", "v2")],
+            [(("k.v1", "k.v2"), Reason.CONFLICT)],
+        )
+
+    @pytest.mark.parametrize(
+        ("xs", "moves"),
+        [
+            ((5, 10, 18, 23), [("v0", "v1"), ("v2", "v3")]),
+            ((5, 13, 18, 26), [("v1", "v2")]),
+        ],
+        ids=["the outer ones shorter", "the middle one shorter"],
+    )
+    def test_of_three_the_shorter_move_where_they_share_no_via(
+        self, xs: tuple[float, ...], moves: list[tuple[str, str]]
+    ) -> None:
+        assert outcome(judge(board_of(in_a_row(*xs)))) == (moves, [])
+
+    def test_two_hops_in_a_row_of_one_length_move_the_outer_ones(self) -> None:
+        assert outcome(judge(two_hops())) == ([("v0", "v1"), ("v2", "v3")], [])
+
+    def test_a_hop_on_the_other_layer_moves_from_a_via_two_paths_leave(
+        self,
+    ) -> None:
+        """Two B.Cu paths leave a, to b and to w, so neither moves; the
+        F.Cu path from a to u moves and deletes a, its moved path meeting
+        both there, so they are not listed."""
+        fake = board_of(
+            tracks=[
+                kipy_track("pb", "SIG", (10, 10), (15, 10), layer=B),
+                kipy_track("pw", "SIG", (10, 10), (10, 15), layer=B),
+                kipy_track("fb", "SIG", (15, 10), (20, 10)),
+                kipy_track("fw", "SIG", (10, 15), (10, 20)),
+                kipy_track("pu", "SIG", (10, 10), (5, 10)),
+                kipy_track("bu", "SIG", (5, 10), (0, 10), layer=B),
+            ],
+            vias=[
+                kipy_via("a", "SIG", 10, 10),
+                kipy_via("b", "SIG", 15, 10),
+                kipy_via("w", "SIG", 10, 15),
+                kipy_via("u", "SIG", 5, 10),
+            ],
+        )
+
+        assert outcome(judge(fake)) == ([("a", "u")], [])
+
+    @pytest.mark.parametrize(
+        "selected",
+        [{"v0", "v1", "p0"}, {"v1", "v2", "p1"}],
+        ids=["the shorter", "the longer"],
+    )
+    def test_a_hop_selected_whole_moves_beside_a_partly_selected_one(
+        self, selected: set[str]
+    ) -> None:
+        """The other is partly selected, but its via is deleted, so it is
+        gone after the run and not left."""
+        moves = tuple(sorted(v for v in selected if v.startswith("v")))
+
+        judged = judge(board_of(in_a_row(5, 10, 18)), selected)
+
+        assert outcome(judged) == ([moves], [])
+
+    def test_of_two_selected_hops_in_a_row_one_moves(self) -> None:
         judged = judge(two_hops(), {"v0", "v1", "v2", "p0", "p1"})
 
-        assert moved(judged) == []
-        assert sorted((pair(d), reason.value) for d, reason in judged.left) == [
-            (("v0", "v1"), "overlapping"),
-            (("v1", "v2"), "overlapping"),
-            (("v2", "v3"), "partly selected"),
-        ]
+        assert outcome(judged) == (
+            [("v0", "v1")],
+            [(("v2", "v3"), Reason.PARTLY_SELECTED)],
+        )
 
 
 class TestClearance:

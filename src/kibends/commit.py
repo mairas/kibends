@@ -226,7 +226,8 @@ def commit_detours(
     path = [p for d in detours for p in d.path]
     joins = [j for d in detours for j in d.a_tracks]
     vias = [v for d in detours for v in d.vias]
-    pieces = [*path, *joins]
+    # Of two moved hops in a row, the path between them is an A track of both.
+    pieces = list({p.id: p for p in [*path, *joins]}.values())
     current, _ = _unchanged_items(
         board,
         [p.id for p in pieces],
