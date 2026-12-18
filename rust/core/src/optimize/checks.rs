@@ -63,6 +63,12 @@
 //! moves the whole body back, its translation and its turn
 //! (`problem::Layout::variables_back`).
 //!
+//! A rigid member's ring sees only copper near its edge, so a burst that
+//! ends with a point wholly inside a moving outline (`outlines::holdings`)
+//! that the outline did not hold at the burst's start moves both back as a
+//! crossing does: the body, and the member's vertex or the via that holds
+//! the point. A static point moves the body back alone.
+//!
 //! A crossing between two members, a via and a member or two vias moves
 //! back both sides: a member or via that a via newly or more deeply enters
 //! moves back too, the member's edge nearest the via, and a member's edge
@@ -73,6 +79,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::outlines::Held;
 use super::problem::Layout;
 use super::state::Shared;
 use super::{DEEPER_ROUND_OFF, INSIDE_TOLERANCE, Settings};
@@ -193,6 +200,9 @@ pub struct Check {
     self_checks: Vec<Option<SelfCheck>>,
     free_before: FreeDistances,
     stopped_before: FreeDistances,
+    /// What each outline holds at the burst's start, each by its outline,
+    /// ascending (`outlines::holdings`).
+    held_before: Vec<(usize, Held)>,
     vias_from: usize,
     /// The burst's start, flat.
     start: Vec<f64>,
@@ -247,6 +257,12 @@ impl Check {
             shared.via_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut free));
         let stopped_before =
             shared.stop_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut stopped));
+        let mut held_before: Vec<(usize, Held)> = shared
+            .holdings(starts, &flat_start, positions, INSIDE_TOLERANCE)
+            .into_iter()
+            .map(|h| (h.outline, h.held))
+            .collect();
+        held_before.sort_unstable();
         let vias_from = flat_start.len() - 2 * positions.len();
         Self {
             shared,
@@ -260,6 +276,7 @@ impl Check {
             self_checks,
             free_before,
             stopped_before,
+            held_before,
             vias_from,
             start,
             listed: Mutex::new(listed),
@@ -403,6 +420,27 @@ impl Check {
                 back[layout.via_index[k]] = true;
                 via_counts[k] += 1;
             }
+        }
+        for h in shared.holdings(&polylines, &flat, &centres, INSIDE_TOLERANCE) {
+            if self.held_before.binary_search(&(h.outline, h.held)).is_ok() {
+                continue;
+            }
+            let ring = shared.outlines[h.outline].rings[0];
+            // Any point of the outline moves its whole body back.
+            for v in index[ring].iter().take(1).flatten() {
+                back[*v] = true;
+            }
+            match h.held {
+                Held::Shown(v) => {
+                    let (member, vertex) = (self.member_of[v], self.vertex_of[v]);
+                    for i in index[member].iter().skip(vertex).take(1).flatten() {
+                        back[*i] = true;
+                    }
+                }
+                Held::Via(k) => back[layout.via_index[k]] = true,
+                Held::Static { .. } => {}
+            }
+            counts[ring] += 1;
         }
         let back = layout.variables_back(back);
         (

@@ -1094,10 +1094,11 @@ def body_board(
     vias: Sequence[Via] = (),
     graphics: Sequence[Graphic] = (),
     pair_gaps: Mapping[str, float] = MappingProxyType({}),
+    cutouts: Sequence[Polygon] = (),
 ) -> LayerSnapshot:
-    """BODY_LAYER of a board in BODY_BOARD with this copper, every net
-    keeping PAIR_CLEARANCE, and each net of `pair_gaps` that gap from the
-    other net of its diff pair."""
+    """BODY_LAYER of a board in BODY_BOARD, less `cutouts`, with this
+    copper, every net keeping PAIR_CLEARANCE, and each net of `pair_gaps`
+    that gap from the other net of its diff pair."""
     return LayerSnapshot(
         BODY_LAYER,
         tuple(pads),
@@ -1106,7 +1107,10 @@ def body_board(
         tuple(graphics),
         (),
         (),
-        (BODY_BOARD,),
+        (
+            BODY_BOARD,
+            *(tuple((x, y) for x, y in c.exterior.coords) for c in cutouts),
+        ),
         {},
         PAIR_CLEARANCE,
         dict(pair_gaps),
@@ -1581,3 +1585,80 @@ def part_with_shape_and_text() -> tuple[BodiesScenario, Graphic, Graphic]:
         "part-with-shape-and-text", chains, (body,), drawn=(pads,)
     )
     return scenario, shape, text
+
+
+BIG_PAD = (2.0, 2.0)
+"""mm, a square pad large enough to hold a via whole."""
+BIG_PAD_AT = (5.0, 0.0)
+SLIDE_FROM = (8.0, 2.0)
+"""Where `sliding_pad`'s pad starts, mm: from there a coarse burst turns
+it and lands it on SLIDE_TO, but for what it may not cover there."""
+SLIDE_TO = (0.0, 0.0)
+"""Where `sliding_pad`'s chain pulls its pad's anchor, the pad's centre."""
+IN_THE_WAY = (0.3, 0.0)
+"""Where what `sliding_pad`'s pad would cover whole lies, mm: 0.7 mm inside
+its right edge once it reaches SLIDE_TO, beyond any clearance of it."""
+VIA_ABOVE = (5.0, 3.0)
+"""Where `via_onto_pad`'s via starts, mm: 2 mm above BIG_PAD_AT's pad."""
+
+
+def big_pad(pad_id: str, net: str, centre: Point2, size: Point2 = BIG_PAD) -> Pad:
+    """A rectangular surface-mount pad of `size` anchored at its centre."""
+    return smd_pad(
+        pad_id, net, centre, 0.0, (0.0, 0.0), rect(centre, 0.0, (0.0, 0.0), size)
+    )
+
+
+def sliding_pad(
+    pads: Sequence[Pad] = (),
+    vias: Sequence[Via] = (),
+    cutouts: Sequence[Polygon] = (),
+) -> BodiesScenario:
+    """A body of one BIG_PAD pad of net A at SLIDE_FROM carrying the last
+    end of chain "in", on B.Cu from SLIDE_TO, which pulls the pad over
+    IN_THE_WAY; on a board holding the static `pads` and `vias`, with
+    `cutouts`."""
+    pad = big_pad("R1-1", "A", SLIDE_FROM)
+    snapshot = body_board((pad, *pads), vias=vias, cutouts=cutouts)
+    board = BodyBoard.of(snapshot, [pad.id])
+    chain = selected("in", "A", FreeSpace(), SLIDE_TO, SLIDE_FROM, layer="B.Cu")
+    body = board.body("R1", (pad,), (ChainEnd(0, True),))
+    return BodiesScenario("sliding-pad", (chain,), (body,), drawn=((pad,),))
+
+
+def via_onto_pad(pad: Pad | None = None, start: Point2 = VIA_ABOVE) -> BodiesScenario:
+    """A body of `pad`, else of one BIG_PAD pad of net A at BIG_PAD_AT,
+    carrying nothing, and a moving via of net V at `start` joining a B.Cu
+    chain from (0, 0) to one on to (10, 0): their straight line runs
+    through the pad's middle."""
+    pad = pad or big_pad("R1-1", "A", BIG_PAD_AT)
+    board = BodyBoard.of(body_board((pad,)), [pad.id])
+    via = through_via("v", "V", start)
+    chains = (
+        selected("V left", "V", FreeSpace(), (0.0, 0.0), start, layer="B.Cu"),
+        selected("V right", "V", FreeSpace(), start, (10.0, 0.0), layer="B.Cu"),
+    )
+    body = board.body("R1", (pad,))
+    return BodiesScenario(
+        "via-onto-pad", chains, (body,), drawn=((pad,),), vias=(joining(via, 0),)
+    )
+
+
+SMALL_PAD = (0.3, 0.3)
+
+
+def small_pad_into_big() -> BodiesScenario:
+    """Two bodies: one BIG_PAD pad of net A at SLIDE_TO carrying nothing,
+    and one SMALL_PAD pad of net B at BIG_PAD_AT carrying the last end of a
+    chain on B.Cu from IN_THE_WAY, which pulls it inside the big pad."""
+    big = big_pad("R1-1", "A", SLIDE_TO)
+    small = big_pad("R2-1", "B", BIG_PAD_AT, SMALL_PAD)
+    board = BodyBoard.of(body_board((big, small)), [big.id, small.id])
+    chain = selected("in", "B", FreeSpace(), IN_THE_WAY, BIG_PAD_AT, layer="B.Cu")
+    bodies = (
+        board.body("R1", (big,)),
+        board.body("R2", (small,), (ChainEnd(0, True),)),
+    )
+    return BodiesScenario(
+        "small-pad-into-big", (chain,), bodies, drawn=((big,), (small,))
+    )

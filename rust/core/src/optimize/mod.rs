@@ -58,7 +58,10 @@
 //! and a turn, its variables (`layout`). Its copper is rigid members,
 //! zero-width closed rings that its pose moves whole, and the chain ends
 //! on its pads move with it as a via's do with the via; the rigid members
-//! of one body do not see each other (`members::Members::seen`).
+//! of one body do not see each other (`members::Members::seen`). Being of
+//! no width, a ring sees only copper near its edge, so the checks also
+//! keep what an outline did not hold from ending wholly inside it
+//! (`outlines`).
 //!
 //! When it stops
 //! -------------
@@ -107,6 +110,7 @@
 
 pub mod checks;
 pub mod layout;
+pub mod outlines;
 pub mod problem;
 pub mod state;
 

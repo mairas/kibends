@@ -2615,3 +2615,102 @@ def test_a_run_beside_a_slot_keeps_clearance_to_its_side() -> None:
     segment = LineString([(0.0, -reach), (0.0, reach)])
     assert line.distance(segment) >= SLOT_KEEP - INSIDE_TOLERANCE
     assert line.distance(Point(0.0, 0.0)) < SLOT_LENGTH / 2 + SLOT_KEEP - SLOT_WIDTH / 2
+
+
+def start_bodies(scenario: scenarios.BodiesScenario) -> RunResult:
+    return optimize_chains(
+        scenario.chains,
+        scenario.params,
+        START_ONLY,
+        bodies=scenario.bodies,
+        vias=scenario.vias,
+        pair_gaps=scenario.pair_gaps,
+    )
+
+
+HELD_AT = (8.3, 2.0)
+"""Inside `scenarios.sliding_pad`'s pad as drawn, 0.7 mm from its nearest
+edge, mm."""
+HELD_DEPTH = 0.7
+
+
+def test_a_via_wholly_inside_a_moving_pad_is_refused_naming_both() -> None:
+    inside = (scenarios.BIG_PAD_AT[0] + 0.3, 0.0)
+    scenario = scenarios.via_onto_pad(start=inside)
+
+    (violation,) = refused(lambda: start_bodies(scenario))
+
+    assert (violation.subject, violation.obstacle) == ("via v", "pad R1-1")
+    assert violation.at == inside
+    assert violation.required == pytest.approx(PAIR_CLEARANCE)
+    # Its copper reaches its radius past its centre's depth in the pad.
+    overlap = HELD_DEPTH + scenarios.VIA_DIAMETER / 2
+    assert violation.distance == pytest.approx(-overlap)
+
+
+def test_a_moving_pad_over_another_net_s_chain_whole_is_refused() -> None:
+    pad = scenarios.big_pad("R1-1", "A", scenarios.SLIDE_FROM)
+    board = scenarios.BodyBoard.of(scenarios.body_board((pad,)), [pad.id])
+    x, y = HELD_AT
+    chain = board.chain("short", "Z", (x - 0.1, y), (x + 0.1, y))
+    scenario = scenarios.BodiesScenario("over", (chain,), (board.body("R1", (pad,)),))
+
+    (violation,) = refused(lambda: start_bodies(scenario))
+
+    assert (violation.subject, violation.obstacle) == ("short", "pad R1-1")
+    assert violation.required == pytest.approx(PAIR_CLEARANCE)
+    # Named at its deeper end, 0.1 mm further in than HELD_AT.
+    assert violation.at == pytest.approx((x - 0.1, y))
+    overlap = HELD_DEPTH + 0.1 + PAIR_WIDTH / 2
+    assert violation.distance == pytest.approx(-overlap)
+
+
+def held_static(what: str) -> tuple[scenarios.BodiesScenario, str]:
+    """`scenarios.sliding_pad` with `what` at HELD_AT, static, inside its
+    pad as drawn, and the name the start check gives it."""
+    x, y = HELD_AT
+    if what == "via":
+        via = Via("s", "S", HELD_AT, scenarios.VIA_DIAMETER, 0.3, ("F.Cu", "In1.Cu"))
+        return scenarios.sliding_pad(vias=(via,)), "via s"
+    if what == "cutout":
+        cutout = box(x - 0.2, y - 0.2, x + 0.2, y + 0.2)
+        return scenarios.sliding_pad(cutouts=(cutout,)), ("the board edge")
+    if what == "pad":
+        small = scenarios.big_pad("U1-1", "D", HELD_AT, (0.2, 0.2))
+        return scenarios.sliding_pad(pads=(small,)), "pad U1-1"
+    slot = (0.15, 0.0) if what == "slot" else (0.0, 0.0)
+    hole = Pad("H1", "H1", "", PadKind.NPTH, HELD_AT, 0.3, None, slot=slot)
+    return scenarios.sliding_pad(pads=(hole,)), "hole of pad H1"
+
+
+@pytest.mark.parametrize("what", ["via", "round hole", "slot", "cutout", "pad"])
+def test_static_copper_wholly_inside_a_moving_pad_is_refused_naming_both(
+    what: str,
+) -> None:
+    scenario, name = held_static(what)
+
+    found = refused(lambda: start_bodies(scenario))
+
+    assert {(v.subject, v.obstacle) for v in found} == {("pad R1-1", name)}
+
+
+def test_another_net_s_pad_anchored_under_a_moving_pad_outside_its_copper_starts() -> (
+    None
+):
+    x, y = HELD_AT
+    away = box(x - 0.25, y - 3.25, x + 0.25, y - 2.75)
+    anchored = Pad("U1-1", "1", "D", PadKind.SMD, HELD_AT, 0.0, away)
+
+    start_bodies(scenarios.sliding_pad(pads=(anchored,)))
+
+
+def test_a_via_in_a_moving_pad_s_interior_ring_starts() -> None:
+    # Both rings turn the same way, as a polygon may give them.
+    x, y = scenarios.BIG_PAD_AT
+    ring = Polygon(
+        box(x - 1.0, y - 1.0, x + 1.0, y + 1.0).exterior.coords,
+        [box(x - 0.7, y - 0.7, x + 0.7, y + 0.7).exterior.coords],
+    )
+    pad = scenarios.smd_pad("R1-1", "A", scenarios.BIG_PAD_AT, 0.0, (0.0, 0.0), ring)
+
+    start_bodies(scenarios.via_onto_pad(pad, start=(x, y + 0.2)))
