@@ -88,8 +88,10 @@
 //! shape's or the board edge's, on its concave side within the arc's
 //! offset from them, and what is inside only the optimizer's own
 //! keep-outs: a section's widened stand-in, a via's zone clearance and
-//! margin. A point a moving outline holds whole is refused too, once for
-//! each member, via or static item and outline, at its deepest. A run of vertices inside such chords and a run inside other
+//! margin, what only stops a rigid member, its zones' outside, and the
+//! vias of its net a pad's outline may not cover. A point a moving outline holds whole is refused too, once
+//! for each member, via or static item and outline, at its deepest. A run
+//! of vertices inside such chords and a run inside other
 //! copper beside it are one run to `count_violations`, so the guard does
 //! not tell a burst that joins them, nor does the edge check, since the
 //! run's edges start across static copper: there only the energy's

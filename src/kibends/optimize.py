@@ -1,5 +1,5 @@
-"""The optimizer: every chain, coupled section and moving via of a run as
-one L-BFGS problem.
+"""The optimizer: every chain, coupled section, moving via and moving
+footprint of a run as one L-BFGS problem.
 
 The run loop is Rust's (`kibends._core.advance`, `kibends._core.ProblemState`;
 the design is in `kibends_core::optimize` and its modules `state`, `checks`
@@ -476,8 +476,8 @@ def optimize_chains(
     moving footprints (`bodies`), and returns each chain's, section's and
     via's best state and each body's pose; a junction's ends come back at
     one point, loose. Raises ValueError for a body that carries an end
-    that is not a pinned chain end, or one a via or another body carries
-    (`_check_carried`). A via keeps `hole_clearance` and
+    that is not a pinned chain end, an end of a held chain, or one a via
+    or another body carries (`_check_carried`). A via keeps `hole_clearance` and
     `hole_to_hole` where holes are involved, and keeps `pair_gaps`, by net,
     from the other net of its diff pair. `static_vias` are the board's
     vias that are none of `vias`; the problem keeps those its moving vias
@@ -504,17 +504,19 @@ def optimize_chains(
     `coarse_spacings` in turn, then at the final spacing, a level handing
     over when the problem settles at it (`kibends_core::optimize::state`).
     It keeps its best state, replaced only after a
-    burst that does not raise its energy, leaves no chain or section with
-    more violations than it started with, and leaves no via deeper inside
-    its clearance or its stops than it started. It goes on at the final
+    burst that does not raise its energy, leaves no chain, section or
+    outline with more violations than it started with, a point an outline
+    newly holds whole counting as one, and leaves no via deeper inside its
+    clearance or its stops than it started, nor an outline's vertex
+    further outside its stops. It goes on at the final
     spacing from the coarse levels' best state only if some coarse burst
     ended normally and that state passes the guard there; else from the
     inputs.
 
     The problem settles after MAX_ABNORMAL_BURSTS abnormal bursts in a row;
     at a level a descending coarser one handed over to, when its first burst
-    ends abnormally and moves nothing; at a coarse level with no via, once
-    every chain is held; or, after any burst that ends normally and is not
+    ends abnormally and moves nothing; at a coarse level with no via and
+    no body, once every chain is held; or, after any burst that ends normally and is not
     cut, from a level's first on, when that burst moved no shape or via by
     `settled_change` and moved nothing back, or, once the level has run
     LEVEL_WINDOW bursts or after a burst L-BFGS ended by its own convergence
