@@ -18,7 +18,7 @@ import numpy as np
 from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
-from kibends.energy import BoolArray, EnergyParams, FloatArray
+from kibends.energy import BoolArray, EnergyParams, FloatArray, ObstacleField
 from kibends.neighbours import ChainInput
 from kibends.obstacles import core_field
 from kibends.pair_blocks import PairBlock
@@ -43,6 +43,16 @@ class RigidOutline(ChainInput):
     """The polygons of its outline, which its rings bound with the others
     of its body's copper of its net on its layer: what the start check
     measures a point the outline holds against (`inside`)."""
+    stops: ObstacleField | None = None
+    """What only stops it, without repelling it (`optimize.Outline.stops`)."""
+    own_net: ObstacleField | None = None
+    """The rings of its net's vias standing still that its pad may not
+    newly cover, nor cover deeper (`optimize.Outline.own_net`); None with
+    Allow via in pad, or for no pad's."""
+    pad: int | None = None
+    """The pad whose copper it rings, by a number its pad's other rings
+    share and no other pad's, which a via of its net may not overlap
+    (`optimize.Outline.pad`); None for a copper shape's or text's."""
 
 
 Member = ChainInput | PairBlock
@@ -87,7 +97,8 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
     (`shown`), its body's field and width (`body_of`), and a
     section's offset, its bend-radius limit and spacing, which set its fold
     length, and, `hinged`, its bend-radius hinge; the width it weighs as
-    (`ChainCentreline.weighs_as`); a rigid outline's body and pair gap."""
+    (`ChainCentreline.weighs_as`); a rigid outline's body and pair gap,
+    what only stops it and its net's vias it may not cover."""
     own, ignored = viewer_of(member)
     body = body_of(member)
     section: _core.PairOffset | None = None
@@ -113,7 +124,15 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
         body.centreline.weighs_as,
         member.body if isinstance(member, RigidOutline) else None,
         member.pair if isinstance(member, RigidOutline) else None,
+        _core_of(member.stops if isinstance(member, RigidOutline) else None),
+        _core_of(member.own_net if isinstance(member, RigidOutline) else None),
+        member.pad if isinstance(member, RigidOutline) else None,
     )
+
+
+def _core_of(field: ObstacleField | None) -> _core.Field | None:
+    """A rigid outline's field as the Rust energy takes it, else None."""
+    return None if field is None else core_field(field)
 
 
 def core_members(members: Sequence[Member]) -> _core.Members:

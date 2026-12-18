@@ -61,7 +61,14 @@
 //! of one body do not see each other (`members::Members::seen`). Being of
 //! no width, a ring sees only copper near its edge, so the checks also
 //! keep what an outline did not hold from ending wholly inside it
-//! (`outlines`).
+//! (`outlines`). What only stops a ring, without repelling it
+//! (`members::Rigid::stops`), holds each of its vertices as a moving via's
+//! stops hold its centre: where zones of its net connect it, each vertex
+//! stays inside them, or goes no further out than it started. Unless Allow
+//! via in pad, a pad's outline and a via of its net, moving or standing
+//! still, never newly overlap, judged as a moving via and a pad standing
+//! still are, by area: one that starts overlapping may move apart and goes
+//! no deeper (`outlines`).
 //!
 //! When it stops
 //! -------------

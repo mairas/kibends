@@ -9,10 +9,16 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import scenarios
-from conftest import NM_ROUNDING, POSITION_ROUND_OFF, STRAIGHT_TOLERANCE, off_straight
+from conftest import (
+    NM_ROUNDING,
+    POSITION_ROUND_OFF,
+    REPORTED,
+    STRAIGHT_TOLERANCE,
+    off_straight,
+)
 from scenarios import BodiesScenario, BodyBoard, ChainEnd
 from shapely import affinity
-from shapely.geometry import LinearRing, LineString, Point, Polygon
+from shapely.geometry import LinearRing, LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 from kibends.bursts import OptimizerSettings
@@ -27,7 +33,7 @@ from kibends.optimize import (
 )
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, RunResult, Termination
-from kibends.snapshot import Pad, PadKind, Via
+from kibends.snapshot import Pad, PadKind, Track, Via, ViaZone, zone_unions
 from kibends.vias import ViaInput
 
 COARSE = OptimizerSettings(spacing=0.3, settled_change=0.003, burst_maxiter=30)
@@ -61,6 +67,7 @@ def run(
         scenario.vias,
         bodies=scenario.bodies if bodies is None else bodies,
         pair_gaps=scenario.pair_gaps,
+        allow_via_in_pad=scenario.allow_via_in_pad,
         on_progress=None if on_progress is None else on_progress.append,
     )
 
@@ -317,7 +324,7 @@ def test_an_l_shaped_pad_s_chain_end_turns_with_it_off_its_anchor() -> None:
 
 
 def test_a_pad_pulled_onto_a_static_via_leaves_its_chain_a_track() -> None:
-    scenario = scenarios.pad_to_via()
+    scenario = scenarios.pad_to_via(allow_via_in_pad=True)
 
     result = run(scenario)
 
@@ -351,7 +358,7 @@ def test_a_chain_two_parts_pull_together_leaves_a_track() -> None:
 
 
 def test_a_fan_out_its_via_and_its_part_pull_together_leaves_a_track() -> None:
-    scenario = scenarios.fan_out_to_part()
+    scenario = scenarios.fan_out_to_part(allow_via_in_pad=True)
 
     result = run(scenario)
 
@@ -542,8 +549,8 @@ VIA_KEEPS = scenarios.VIA_DIAMETER / 2 + scenarios.PAIR_CLEARANCE
 
 
 def pad_at_end(result: RunResult, scenario: BodiesScenario, b: int = 0) -> BaseGeometry:
-    """Body b's one pad's copper where the run leaves it."""
-    (pad,) = scenario.drawn[b]
+    """Body b's first pad's copper where the run leaves it."""
+    pad = scenario.drawn[b][0]
     return moved(result.bodies[b], copper(pad))
 
 
@@ -662,3 +669,308 @@ class TestContainment:
         result = run(scenario)
 
         assert pad_at_end(result, scenario).contains(Point(scenarios.IN_THE_WAY))
+
+
+ZONE_WIDTH = 0.25
+"""mm, the zones' minimum fill width."""
+ZONE_MARGIN = ViaZone("", {}, ZONE_WIDTH, 0.0).margin
+"""mm inside its region a zone holds its copper's vertices."""
+
+
+def plane(region: Polygon, clearance: float = scenarios.PAIR_CLEARANCE) -> ViaZone:
+    """A zone of `region` on the body scenarios' layer."""
+    return ViaZone("plane", {scenarios.BODY_LAYER: region}, ZONE_WIDTH, clearance)
+
+
+def held(zone: ViaZone) -> BaseGeometry:
+    """Where `zone` holds each vertex of copper it connects."""
+    return zone_unions([zone])[scenarios.BODY_LAYER].centres
+
+
+def depths(region: BaseGeometry, copper: BaseGeometry) -> list[float]:
+    """How far inside `region` each corner of `copper` lies, negative
+    outside."""
+    assert isinstance(copper, Polygon)
+    return [
+        (1.0 if region.contains(Point(p)) else -1.0)
+        * region.boundary.distance(Point(p))
+        for p in copper.exterior.coords[:-1]
+    ]
+
+
+class TestZones:
+    """Copper that zones of its net connect stays where they connect it,
+    each vertex as a moving via's centre does."""
+
+    def test_a_pad_its_route_pulls_toward_its_zone_s_edge_stops_inside(self) -> None:
+        zone = plane(box(1.0, 0.2, 9.0, 4.0))
+        scenario = scenarios.part_in_route(zones={"A": (zone,)})
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        first, _ = scenario.drawn[0]
+        pad = moved(pose, copper(first))
+        region = held(zone)
+        assert region.buffer(NM_ROUNDING).contains(pad)
+        # Its route would take it to the route's line, below the region.
+        assert pad.bounds[1] < region.bounds[1] + PRESSED
+
+    @pytest.mark.parametrize("shape", [False, True], ids=["pad", "copper shape"])
+    def test_one_half_outside_its_zone_goes_no_further_out(self, shape: bool) -> None:
+        # Where the zone holds its vertices is the pad's bottom half, y
+        # pointing down, its top edge through the pad's middle: the chain
+        # pulls the pad toward SLIDE_TO, its top corners further outside.
+        # The hinge is too weak to hold them: only the check does.
+        x, y = scenarios.SLIDE_FROM
+        bottom = y + scenarios.BIG_PAD[1]
+        zone = plane(box(-4.0, y - ZONE_MARGIN, 14.0, bottom + ZONE_MARGIN))
+        scenario = scenarios.sliding_pad(zones=(zone,), shape=shape)
+        params = replace(scenario.params, clearance_weight=0.1)
+        scenario = replace(scenario, params=params)
+        (pad,) = scenario.drawn[0]
+        region = held(zone)
+        start = depths(region, copper(pad))
+        assert min(start) < -0.5
+        goal = affinity.translate(
+            copper(pad), scenarios.SLIDE_TO[0] - x, scenarios.SLIDE_TO[1] - y
+        )
+        assert min(depths(region, goal)) < min(start) - 1.0
+
+        result = run(scenario)
+
+        end = depths(region, pad_at_end(result, scenario))
+        # Inside it stays inside; outside it goes no further out.
+        for before, after in zip(start, end, strict=True):
+            assert after >= min(before, 0.0) - NM_ROUNDING
+        # Its chain slides it toward SLIDE_TO, pressing a top corner on the
+        # depth it started at.
+        assert image(result.bodies[0], scenarios.SLIDE_FROM)[0] < x - 1.0
+        assert min(end) < min(start) + PRESSED
+
+    def test_a_pad_in_its_zone_keeps_its_clearance_not_the_zone_s(self) -> None:
+        # A track of net C at the pad's clearance above it, nearer than the
+        # zone's clearance: the zone neither refuses the run nor pushes.
+        top = scenarios.SLIDE_FROM[1] + scenarios.BIG_PAD[1] / 2
+        y = top + TRACK_KEEPS
+        near = Track("c", "C", scenarios.PAIR_WIDTH, LineString([(7.0, y), (9.0, y)]))
+        zone = plane(box(-4.9, -4.9, 14.9, 4.9), clearance=2 * TRACK_KEEPS)
+
+        held_by_zone = run(scenarios.sliding_pad(tracks=(near,), zones=(zone,)))
+        free = run(scenarios.sliding_pad(tracks=(near,)))
+
+        assert held_by_zone.bodies == free.bodies
+
+
+VIA_RADIUS = scenarios.VIA_DIAMETER / 2
+"""How far a via's centre keeps from a pad of its net, mm, with Allow via
+in pad off: its ring may touch the pad, not overlap it."""
+
+
+PARTLY_OFF = 1.2
+"""mm from a BIG_PAD pad's centre to a via whose ring overlaps its edge
+however the pad turns: its centre at most 1.5 mm from the edge, half the
+pad's diagonal, and at least 1 mm, half its side."""
+
+
+class TestViaInPad:
+    """With Allow via in pad off, a moving pad and a via of its net,
+    standing still or moving, never overlap."""
+
+    def test_a_pad_pulled_toward_a_static_via_of_its_net_stops_at_its_ring(
+        self,
+    ) -> None:
+        scenario = scenarios.pad_to_via()
+        first, _ = scenario.drawn[0]
+        assert copper(first).distance(Point(scenarios.VIA_BESIDE)) > 1.0
+
+        result = run(scenario)
+
+        pad = moved(result.bodies[0], copper(first))
+        distance = pad.distance(Point(scenarios.VIA_BESIDE))
+        assert distance >= VIA_RADIUS - NM_ROUNDING
+        assert distance < VIA_RADIUS + PRESSED
+
+    def test_with_it_on_the_pad_covers_the_via(self) -> None:
+        scenario = scenarios.pad_to_via(allow_via_in_pad=True)
+        first, _ = scenario.drawn[0]
+
+        result = run(scenario)
+
+        pad = moved(result.bodies[0], copper(first))
+        assert pad.contains(Point(scenarios.VIA_BESIDE).buffer(VIA_RADIUS))
+
+    def test_a_pad_slides_over_no_static_via_of_its_net(self) -> None:
+        via = scenarios.through_via("a", "A", scenarios.IN_THE_WAY)
+        scenario = scenarios.sliding_pad(vias=(via,))
+
+        result = run(scenario)
+
+        pad = pad_at_end(result, scenario)
+        assert pad.distance(Point(scenarios.IN_THE_WAY)) >= VIA_RADIUS - NM_ROUNDING
+
+    def test_a_moving_fan_out_via_stops_with_its_ring_outside_its_pad(self) -> None:
+        scenario = scenarios.fan_out_to_part()
+        first, _ = scenario.drawn[0]
+
+        result = run(scenario)
+
+        pad = moved(result.bodies[0], copper(first))
+        distance = pad.distance(Point(result.vias[0].position))
+        assert distance >= VIA_RADIUS - NM_ROUNDING
+        assert distance < VIA_RADIUS + PRESSED
+
+    def test_a_moving_via_of_its_net_a_burst_would_carry_inside_ends_outside(
+        self,
+    ) -> None:
+        scenario = scenarios.via_onto_pad(net="A")
+
+        result = run(scenario)
+
+        pad = pad_at_end(result, scenario)
+        (via,) = result.vias
+        assert pad.distance(Point(via.position)) >= VIA_RADIUS - NM_ROUNDING
+
+    def test_a_via_of_its_net_its_pad_starts_over_is_no_refusal(self) -> None:
+        # Its chain pulls the pad's anchor onto the via, deeper over it.
+        scenario = scenarios.pad_to_via(scenarios.OVER_THE_VIA)
+        first, _ = scenario.drawn[0]
+        assert copper(first).contains(Point(scenarios.VIA_BESIDE))
+
+        result = run(scenario)
+
+        before = overlap(copper(first), scenarios.VIA_BESIDE)
+        after = overlap(moved(result.bodies[0], copper(first)), scenarios.VIA_BESIDE)
+        assert after >= before - NM_ROUNDING
+
+    def test_a_moving_via_of_its_net_its_pad_starts_over_goes_no_deeper(
+        self,
+    ) -> None:
+        # The via's chains pull it to the pad's middle, deeper inside it.
+        x, y = scenarios.BIG_PAD_AT
+        start = (x, y + VIA_RADIUS)
+        scenario = scenarios.via_onto_pad(start=start, net="A")
+        (pad,) = scenario.drawn[0]
+
+        result = run(scenario)
+
+        (via,) = result.vias
+        before = overlap(copper(pad), start)
+        after = overlap(pad_at_end(result, scenario), via.position)
+        assert after >= before - NM_ROUNDING
+
+    def test_a_via_of_its_net_leaves_a_moving_pad_as_it_leaves_a_still_one(
+        self,
+    ) -> None:
+        still = run(scenarios.via_in_pad(still=True))
+        scenario = scenarios.via_in_pad()
+
+        result = run(scenario)
+
+        (left,) = still.vias
+        (via,) = result.vias
+        assert overlap(pad_at_end(result, scenario), via.position) >= -NM_ROUNDING
+        assert via.position[1] <= left.position[1] + REPORTED
+
+    def test_a_pad_starting_over_a_still_via_of_its_net_moves_partly_off_it(
+        self,
+    ) -> None:
+        # The pad starts centred on the via, and its chain pulls its centre
+        # to SLIDE_TO, where it still overlaps the via's ring, but less.
+        assert scenarios.BIG_PAD[0] / 2 > PARTLY_OFF - VIA_RADIUS
+        assert math.hypot(*scenarios.BIG_PAD) / 2 < PARTLY_OFF + VIA_RADIUS
+        x, y = scenarios.SLIDE_TO
+        at = (x + PARTLY_OFF, y)
+        via = scenarios.through_via("a", "A", at)
+        scenario = scenarios.sliding_pad(vias=(via,), start=at)
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        assert math.dist(image(pose, at), scenarios.SLIDE_TO) < 2 * MIN_TRACK_LENGTH
+
+    def test_a_moving_via_passes_over_a_moving_copper_shape_of_its_net(
+        self,
+    ) -> None:
+        scenario = scenarios.via_onto_pad(net="A", shape=True)
+
+        result = run(scenario)
+
+        (via,) = result.vias
+        shape = pad_at_end(result, scenario)
+        assert shape.contains(Point(via.position).buffer(VIA_RADIUS))
+
+    def test_a_moving_via_passes_over_a_copper_shape_beside_a_pad_of_its_net(
+        self,
+    ) -> None:
+        # The body's pad of the via's net lies far from the via's path.
+        far = scenarios.big_pad("R1-2", "A", (8.0, -3.0), scenarios.SMALL_PAD)
+        scenario = scenarios.via_onto_pad(net="A", shape=True, also=(far,))
+
+        result = run(scenario)
+
+        (via,) = result.vias
+        shape = pad_at_end(result, scenario)
+        assert shape.contains(Point(via.position).buffer(VIA_RADIUS))
+
+    def test_a_copper_shape_slides_over_a_static_via_of_its_net(self) -> None:
+        via = scenarios.through_via("a", "A", scenarios.IN_THE_WAY)
+        scenario = scenarios.sliding_pad(vias=(via,), shape=True)
+
+        result = run(scenario)
+
+        shape = pad_at_end(result, scenario)
+        assert shape.contains(Point(scenarios.IN_THE_WAY).buffer(VIA_RADIUS))
+
+    def test_a_copper_shape_beside_a_pad_of_its_net_slides_over_a_static_via(
+        self,
+    ) -> None:
+        # The body's pad of the via's net ends 2.5 mm from the via.
+        x, y = scenarios.SLIDE_FROM
+        far = scenarios.big_pad("R1-2", "A", (x, y + 2.5), scenarios.SMALL_PAD)
+        via = scenarios.through_via("a", "A", scenarios.IN_THE_WAY)
+        scenario = scenarios.sliding_pad(vias=(via,), shape=True, also=(far,))
+
+        result = run(scenario)
+
+        shape = pad_at_end(result, scenario)
+        assert shape.contains(Point(scenarios.IN_THE_WAY).buffer(VIA_RADIUS))
+
+    def test_a_moving_via_starting_in_one_pad_enters_no_other_pad_of_its_net(
+        self,
+    ) -> None:
+        # Two pads of its net 0.5 mm apart, narrower than the via: its
+        # chains pull it out of the upper one toward y = 0, inside the lower.
+        start = (5.0, 1.6)
+        upper = scenarios.big_pad("R1-1", "A", (5.0, 2.0))
+        lower = scenarios.big_pad("R1-2", "A", (5.0, -0.5))
+        scenario = scenarios.via_onto_pad(upper, start, "A", also=(lower,))
+        assert overlap(copper(upper), start) < 0.0
+        assert overlap(copper(lower), start) > 0.0
+        assert copper(lower).contains(Point(5.0, 0.0))
+
+        result = run(scenario)
+
+        (via,) = result.vias
+        lower_at_end = moved(result.bodies[0], copper(lower))
+        assert overlap(lower_at_end, via.position) >= -NM_ROUNDING
+
+    def test_a_pad_in_its_zone_slides_over_no_static_via_of_its_net(self) -> None:
+        via = scenarios.through_via("a", "A", scenarios.IN_THE_WAY)
+        zone = plane(box(-4.9, -4.9, 14.9, 4.9))
+        scenario = scenarios.sliding_pad(vias=(via,), zones=(zone,))
+
+        result = run(scenario)
+
+        pad = pad_at_end(result, scenario)
+        assert overlap(pad, scenarios.IN_THE_WAY) >= -NM_ROUNDING
+        assert held(zone).buffer(NM_ROUNDING).contains(pad)
+
+
+def overlap(pad: BaseGeometry, centre: tuple[float, float] | np.ndarray) -> float:
+    """How far a via's ring at `centre` lies outside `pad`, negative where
+    it overlaps the pad: its centre's signed distance from the pad,
+    negative inside, less its radius."""
+    at = Point(centre)
+    distance = pad.boundary.distance(at)
+    return (-distance if pad.contains(at) else distance) - VIA_RADIUS
