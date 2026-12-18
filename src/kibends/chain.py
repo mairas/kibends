@@ -238,10 +238,12 @@ class _Target:
         """Whether `p` lies inside its copper."""
         return math.dist(p, self.anchor) <= self.radius or self.pads.covers(Point(p))
 
-    def joined(self, half_width: float) -> bool:
-        """Whether copper of `half_width`, nm, on the anchor reaches its
-        copper, which a pad anchored outside it may not."""
-        return self.radius > 0 or self.pads.distance(Point(self.anchor)) <= half_width
+    def joins(self, p: NmPoint, half_width: float) -> bool:
+        """Whether copper of `half_width`, nm, on `p` reaches its copper,
+        which on the anchor of a pad anchored outside it may not."""
+        return (
+            self.radius > 0 and math.dist(p, self.anchor) <= self.radius + half_width
+        ) or (not self.pads.is_empty and self.pads.distance(Point(p)) <= half_width)
 
 
 Targets = dict[NmPoint, _Target]
@@ -332,7 +334,8 @@ def _anchor_cuts(
     """By track of `segments`, of one layer and net, its two ends, the
     anchors of `targets`, the vias and pads of its net there, that its
     centreline as drawn passes within `reach`, nm, where its copper
-    overlaps theirs.
+    overlaps theirs, there too: a pad anchored outside its copper splits no
+    track whose copper on the anchor misses the pad.
 
     KiCad snaps a via dragged onto a track to the track's centreline, on
     its nanometre grid, but leaves the track whole, so the track only
@@ -360,7 +363,12 @@ def _anchor_cuts(
     limit = Fraction(reach) ** 2
     for i, j in zip(map(int, anchor_index), map(int, edge_index), strict=True):
         s, anchor = edges[j], anchors[i]
-        if _passes(s, anchor, limit) and targets[anchor].reached_by(s):
+        target = targets[anchor]
+        if (
+            _passes(s, anchor, limit)
+            and target.reached_by(s)
+            and target.joins(anchor, s.width / 2)
+        ):
             cuts[frozenset((s.start, s.end))].add(anchor)
     return cuts
 
@@ -460,41 +468,55 @@ class _Foot(NamedTuple):
     nearest: bool = True
 
 
+Connections = dict[NmPoint, set[NmPoint]]
+"""By anchor of a target, the points off it where a group of selected
+copper that no stub joins to it connects to it (`_stubs`)."""
+
+
 def _stubs(
     segments: Sequence[Segment],
     targets: Targets,
     *,
     cuts: TrackSplits,
     joins: Mapping[NmPoint, _Reach],
-) -> tuple[list[_Stub], TrackSplits]:
+    movable: Collection[NmPoint],
+) -> tuple[list[_Stub], TrackSplits, Connections]:
     """The stubs from `segments`, of one layer and net and as drawn, to the
-    anchors of `targets`, the vias and pads of their net there, and `cuts`,
-    the anchors on each track (`_anchor_cuts`), with the stubs' feet inside
-    a track added.
+    anchors of `targets`, the vias and pads of their net there, and the
+    connection points off the anchors, with `cuts`, the anchors on each
+    track (`_anchor_cuts`), and the stubs' feet and the connection points
+    inside a track added.
 
     The segments that are not held form groups: pieces connected end to
     end, together with the pieces whose ends move to join their tracks
     (`joins`, `_join_point`); an end that stays where it is, since fixed
-    copper reaches it, connects its piece to no other group. A group gets
-    one stub to each anchor whose copper its copper overlaps, unless it has
-    a vertex on the anchor already or
-    its tracks pass it on their centreline (`cuts`). The stub leaves the
-    group where its copper overlapping the target's is nearest the anchor
-    (`_foot`), by the smaller point, then the wider track, then the smaller
-    id, so that the order of `segments` does not matter. A foot within
-    `JUNCTION_TOLERANCE_NM` of a cut on its track is that cut, so that each
-    track is split once there. The stub is as wide as the copper allows
-    (`_stub_width`): it adds no copper, so no clearance changes. The stub
-    hangs off the track it leaves and shares its id. A stub of no width, or
-    shorter than `JUNCTION_TOLERANCE_NM`, is not made, and the target then
-    holds the group as copper with no stub does (`AnchoredCopper`).
+    copper reaches it, connects its piece to no other group. A group whose
+    copper overlaps a target's connects to it at one point. That is its
+    vertex on the anchor where it has one whose copper reaches the
+    target's, its tracks passing the anchor on their centreline included
+    (`cuts`). Else it is the anchor, which a stub joins the group to: the
+    widest of those from the feet `_feet` gives, then the one from the
+    foot nearest the anchor, by the smaller point, then the wider track,
+    then the smaller id, so that the order of `segments` does not matter.
+    The stub is as wide as the copper allows (`_stub_width`): it adds no
+    copper, so no clearance changes. It hangs off the track it leaves and
+    shares its id. A stub of no width, shorter than
+    `JUNCTION_TOLERANCE_NM` or whose copper on the anchor misses the
+    target's is not made, nor is one where the group has a vertex on the
+    anchor already. The connection point is then the foot whose copper
+    reaches the target's nearest the anchor, then the smaller point
+    (`_connection`), unless the anchor is the centre of a via that may
+    move, `movable`, which owns only the chain ends on its centre. A foot
+    within `JUNCTION_TOLERANCE_NM` of a cut on its track is that cut, so
+    that each track is split once there.
     """
     edges, _ = _unique_edges([s for s in segments if not s.held])
     cut_at: TrackSplits = defaultdict(
         set, {track: set(at) for track, at in cuts.items()}
     )
+    connections: Connections = defaultdict(set)
     if not edges or not targets:
-        return [], cut_at
+        return [], cut_at, connections
     adjacency = _adjacency(edges, ())
     group_of = _groups(adjacency, joins)
     anchors = list(targets)
@@ -512,62 +534,137 @@ def _stubs(
         near[anchors[i], group_of[edges[j].start]].append(edges[j])
     stubs: list[_Stub] = []
     for (anchor, _), tracks in sorted(near.items(), key=lambda item: item[0]):
-        if any(
-            anchor in (s.start, s.end) or anchor in cut_at.get(_key(s), ())
-            for s in tracks
-        ):
-            continue
         target = targets[anchor]
-        copper = (
-            None
-            if target.pads.is_empty
-            else shapely.union_all(
-                [
-                    target.pads,
-                    *(
-                        LineString([s.start, s.end]).buffer(
-                            s.width / 2, quad_segs=CAP_QUAD_SEGS
-                        )
-                        for s in tracks
-                    ),
-                ]
-            )
-        )
-        widths: list[tuple[_Foot, int]] = []
-        for foot in (f for s in tracks for f in _feet(s, target)):
+        on_anchor = [
+            s
+            for s in tracks
+            if anchor in (s.start, s.end) or anchor in cut_at.get(_key(s), ())
+        ]
+        if any(target.joins(anchor, s.width / 2) for s in on_anchor):
+            continue
+        feet = [_snapped(f, cut_at) for s in tracks for f in _feet(s, target)]
+        stub = None if on_anchor else _widest(feet, target, tracks, adjacency)
+        if stub is not None:
+            foot, width = stub
             if foot.beside:
-                foot = foot._replace(
-                    at=next(
-                        (
-                            c
-                            for c in sorted(cut_at.get(_key(foot.track), ()))
-                            if not _apart(c, foot.at)
-                        ),
-                        foot.at,
-                    )
-                )
-            if _apart(foot.at, anchor):
-                widths.append(
-                    (foot, round(_stub_width(foot, target, copper, adjacency)))
-                )
-        if not widths:
+                cut_at[_key(foot.track)].add(foot.at)
+            stubs.append(_Stub(foot.track, foot.at, anchor, width))
             continue
-        foot, width = min(
-            widths,
-            key=lambda fw: (
-                -fw[1],
-                fw[0].distance_sq,
-                fw[0].at,
-                -fw[0].track.width,
-                fw[0].track.id,
+        if anchor in movable:
+            continue
+        point = _connection(feet, target, tracks, cut_at)
+        if point is None:
+            continue
+        if point.beside:
+            cut_at[_key(point.track)].add(point.at)
+        connections[anchor].add(point.at)
+    return stubs, cut_at, connections
+
+
+def _snapped(foot: _Foot, cut_at: TrackSplits) -> _Foot:
+    """`foot`, moved onto a cut on its track within
+    `JUNCTION_TOLERANCE_NM` of it if it lies inside the track, so that the
+    track is split once there."""
+    if not foot.beside:
+        return foot
+    return foot._replace(
+        at=next(
+            (
+                c
+                for c in sorted(cut_at.get(_key(foot.track), ()))
+                if not _apart(c, foot.at)
             ),
+            foot.at,
         )
-        if width < 1:
-            continue
-        if foot.beside:
-            cut_at[_key(foot.track)].add(foot.at)
-        stubs.append(_Stub(foot.track, foot.at, anchor, width))
-    return stubs, cut_at
+    )
+
+
+def _widest(
+    feet: Sequence[_Foot],
+    target: _Target,
+    tracks: Sequence[Segment],
+    adjacency: Adjacency,
+) -> tuple[_Foot, int] | None:
+    """The foot among `feet`, on `tracks`, of the widest stub to `target`'s
+    anchor and that stub's width, nm, or None where none is made: no stub
+    has width, every foot is within `JUNCTION_TOLERANCE_NM` of the anchor,
+    or the stub's copper on the anchor misses the target's (`_stubs`)."""
+    anchor = target.anchor
+    copper = (
+        None
+        if target.pads.is_empty
+        else shapely.union_all(
+            [
+                target.pads,
+                *(
+                    LineString([s.start, s.end]).buffer(
+                        s.width / 2, quad_segs=CAP_QUAD_SEGS
+                    )
+                    for s in tracks
+                ),
+            ]
+        )
+    )
+    widths = [
+        (foot, round(_stub_width(foot, target, copper, adjacency)))
+        for foot in feet
+        if _apart(foot.at, anchor)
+    ]
+    if not widths:
+        return None
+    foot, width = min(
+        widths,
+        key=lambda fw: (
+            -fw[1],
+            fw[0].distance_sq,
+            fw[0].at,
+            -fw[0].track.width,
+            fw[0].track.id,
+        ),
+    )
+    if width < 1 or not target.joins(anchor, width / 2):
+        return None
+    return foot, width
+
+
+def _connection(
+    feet: Sequence[_Foot],
+    target: _Target,
+    tracks: Sequence[Segment],
+    cut_at: TrackSplits,
+) -> _Foot | None:
+    """Where a group of `tracks` that no stub joins to `target` connects to
+    it: of `feet`, the one whose copper reaches the target's nearest its
+    anchor, then the smaller point; or, where none reaches, as where a
+    track's copper only grazes a pad, of the points of the tracks'
+    centrelines nearest the pads; None where none reaches either."""
+    anchor = target.anchor
+    reaching = [f for f in feet if target.joins(f.at, f.track.width / 2)]
+    if not reaching and not target.pads.is_empty:
+        grazing = [
+            _snapped(_foot_at(s, _nearest_to(s, target.pads), anchor), cut_at)
+            for s in tracks
+            if target.reached_by(s)
+        ]
+        reaching = [f for f in grazing if target.joins(f.at, f.track.width / 2)]
+    return min(reaching, key=lambda f: (f.distance_sq, f.at), default=None)
+
+
+def _nearest_to(s: Segment, copper: BaseGeometry) -> NmPoint:
+    """The point of `s`'s centreline nearest `copper`, on the nanometre
+    grid."""
+    at, _ = nearest_points(LineString([s.start, s.end]), copper)
+    return round(at.x), round(at.y)
+
+
+def _foot_at(s: Segment, q: NmPoint, anchor: NmPoint) -> _Foot:
+    """A foot on `s` at `q`, or at the end of `s` within
+    `JUNCTION_TOLERANCE_NM` of it, toward `anchor`."""
+    end = next((e for e in (s.start, s.end) if not _apart(q, e)), None)
+    at = q if end is None else end
+    return _Foot(
+        Fraction(_distance_sq(at, anchor)), at, s, beside=end is None, nearest=False
+    )
 
 
 def _stub_width(
@@ -672,18 +769,9 @@ def _feet(s: Segment, target: _Target) -> list[_Foot]:
     points = [(round(q.x), round(q.y)) for q in inside]
     points += [q for q in (s.start, s.end) if target.pads.covers(Point(q))]
     for q in points:
-        end = next((e for e in (s.start, s.end) if not _apart(q, e)), None)
-        at = q if end is None else end
-        if all(f.at != at for f in feet):
-            feet.append(
-                _Foot(
-                    Fraction(_distance_sq(at, anchor)),
-                    at,
-                    s,
-                    beside=end is None,
-                    nearest=False,
-                )
-            )
+        foot = _foot_at(s, q, anchor)
+        if all(f.at != foot.at for f in feet):
+            feet.append(foot)
     return feet
 
 
@@ -784,7 +872,16 @@ def split_chains(
             for p, best in joins.items()
             if _join_point(p, best, fixed, widths[p], at_anchors) is not None
         }
-        stubs, cut_at = _stubs(given, targets, cuts=at_anchors, joins=moving)
+        stubs, cut_at, off_anchor = _stubs(
+            given,
+            targets,
+            cuts=at_anchors,
+            joins=moving,
+            movable={_nm(ring.centre) for ring in cut.rings},
+        )
+        # Where selected copper connects to each target: its anchor, and the
+        # points off it where no stub joins a group to it.
+        connections = {a: {a, *off_anchor.get(a, ())} for a in targets}
         of_net, moved = _join_mid_track_ends(given, fixed, joins, cut_at)
         of_net += [
             replace(
@@ -818,10 +915,11 @@ def split_chains(
         # Exact float equality is nanometre equality: see
         # `AnchoredCopper.anchor`.
         cut_mm = {ring.centre for ring in cut.rings}
+        off_anchors = {p for at in off_anchor.values() for p in at}
         cut_vertices = {
             p
             for p, segs in adjacency.items()
-            if _mm(p) in cut_mm or len({s.held for s in segs}) > 1
+            if _mm(p) in cut_mm or len({s.held for s in segs}) > 1 or p in off_anchors
         } - junctions
         pieces: list[tuple[int, Adjacency, list[str]]] = []
         for width, (of_width, edges, dots) in by_width.items():
@@ -868,7 +966,9 @@ def split_chains(
             if not all(s.held for s in _edges_of(adjacency))
             for p, at in adjacency.items()
             if len(at) == 1
-            and _inside_reached_copper(p, targets, piece_parts[k], half_widths)
+            and _inside_reached_copper(
+                p, targets, connections, piece_parts[k], half_widths
+            )
             and not _reaches(
                 [
                     *(c for c in fixed if not isinstance(c, AnchoredCopper)),
@@ -879,13 +979,17 @@ def split_chains(
             )
         }
         part_ids = [part_of.get(min(piece)) for _, piece, _ in pieces]
+        joined = {
+            c
+            for a, at in connections.items()
+            for c in at
+            if c in half_widths and targets[a].joins(c, half_widths[c])
+        }
         ends = [
             (
                 k,
                 SameNetTrack(Point(_mm(p)), width / NM_PER_MM),
-                part_ids[k]
-                if p in targets and targets[p].joined(half_widths[p])
-                else None,
+                part_ids[k] if p in joined else None,
             )
             for k, (width, adjacency, _) in enumerate(pieces)
             for p, at in adjacency.items()
@@ -917,6 +1021,7 @@ def split_chains(
                     part_id=part_ids[k],
                     loose_inside=loose_inside,
                     half_widths=half_widths,
+                    connections=connections,
                 )
             )
             is not None
@@ -1080,6 +1185,7 @@ def _chain(
     part_id: int | None,
     loose_inside: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
+    connections: Mapping[NmPoint, Collection[NmPoint]],
 ) -> Chain | None:
     """The chain of one piece, or None, said to `left_out`, for a piece the
     run leaves out. The piece ends at its `cut_vertices` as at any other
@@ -1113,7 +1219,11 @@ def _chain(
         [LineString(walked), *(_reached_from(p, o) for p, o in loose.items())]
     )
     near, anchors = _anchored_holds(
-        copper.near(reached, half_width, piece, part_id), walked, part, half_widths
+        copper.near(reached, half_width, piece, part_id),
+        walked,
+        part,
+        half_widths,
+        connections,
     )
     points, pinned = _pin_touches(walked, near, half_width, loose, closed=closed)
     pinned = [pin or p in anchors for p, pin in zip(points, pinned, strict=True)]
@@ -1137,6 +1247,7 @@ def _chain(
 def _inside_reached_copper(
     p: NmPoint,
     targets: Targets,
+    connections: Mapping[NmPoint, Collection[NmPoint]],
     part: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
 ) -> bool:
@@ -1152,11 +1263,11 @@ def _inside_reached_copper(
     joins already, through its anchor, so it may move, and a chain that
     ends nowhere else shrinks into the via or the pad."""
     return any(
-        anchor != p
-        and anchor in part
+        p not in at
         and target.holds(p)
-        and target.joined(half_widths[anchor])
+        and any(c in part and target.joins(c, half_widths[c]) for c in at)
         for anchor, target in targets.items()
+        for at in (connections[anchor],)
     )
 
 
@@ -1165,33 +1276,36 @@ def _anchored_holds(
     vertices: Collection[Point2],
     part: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
+    connections: Mapping[NmPoint, Collection[NmPoint]],
 ) -> tuple[list[tuple[SameNetCopper, bool]], set[Point2]]:
     """`near` without the pads and the vias that stay (`AnchoredCopper`),
     the copper of those added back that hold a chain of `vertices`, whose
-    selected copper connects `part`, where it touches, and the anchors of
-    those that pin the vertex there. Each pins the vertex on its anchor; it
-    does not hold the chain where the part reaches the anchor otherwise;
-    else it pins as copper does. The part reaches it only where its copper
-    on the anchor, of the half widths `half_widths`, nm, by point, reaches
-    the item's: a pad anchored outside its copper also holds a chain with
-    a vertex on its anchor where their copper touches."""
+    selected copper connects `part`, where it touches, and the connection
+    points of those that pin the vertex there. An item's connection points
+    are its anchor and those `connections` gives by anchor (`_stubs`); the
+    part reaches one where its copper there, of the half widths
+    `half_widths`, nm, by point, reaches the item's. The item pins each
+    vertex on a connection point the part reaches, and holds the chain
+    nowhere else; where the part reaches none, as only a run that finds no
+    point for it gives, it pins as copper does."""
     held: list[tuple[SameNetCopper, bool]] = []
-    anchors: set[Point2] = set()
+    pins: set[Point2] = set()
     for item, selected in near:
         if not isinstance(item, AnchoredCopper):
             held.append((item, selected))
             continue
         at = _nm(item.anchor)
-        joined = (
-            at in part
-            and item.shape.distance(Point(item.anchor))
-            <= half_widths.get(at, 0.0) / NM_PER_MM
-        )
-        if item.anchor in vertices:
-            anchors.add(item.anchor)
-        if not joined:
+        reached = [
+            _mm(c)
+            for c in connections.get(at, (at,))
+            if c in part
+            and item.shape.distance(Point(_mm(c)))
+            <= half_widths.get(c, 0.0) / NM_PER_MM
+        ]
+        pins.update(p for p in reached if p in vertices)
+        if not reached:
             held.append((item.shape, False))
-    return held, anchors
+    return held, pins
 
 
 def _group[Item, Key](
