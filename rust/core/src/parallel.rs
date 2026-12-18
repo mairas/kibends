@@ -70,6 +70,7 @@ mod tests {
             section: None,
             weighs_as: None,
             weight: 1.0,
+            rigid: None,
         }
     }
 
