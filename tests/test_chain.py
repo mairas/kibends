@@ -2557,6 +2557,32 @@ class TestConnectionPoints:
         assert crossing.pinned == (True, False, False)
         assert inside(chains, L_PAD) == {L_ANCHOR}
 
+    def test_two_groups_a_held_track_joins_share_one_point(self) -> None:
+        # Both free tracks cross the far arm and the held track joins them
+        # off the pad: one point connects the part, the other crossing is free.
+        tracks = [
+            seg("g1", (1.8, -1), (1.8, 3)),
+            replace(seg("h", (1.8, 3), (1.5, 3)), held=True),
+            seg("g2", (1.5, 3), (1.5, -1)),
+        ]
+
+        chains = on_pad(tracks, (L_PAD, L_ANCHOR))
+
+        assert len(inside(chains, L_PAD)) == 1
+
+    def test_a_group_a_held_track_joins_to_a_stub_gets_no_point(self) -> None:
+        # Track a crosses the arm along y and gets a stub to the anchor; the
+        # held track joins it to b, which crosses the far arm.
+        tracks = [
+            seg("a", (-1, 1.7), (1, 1.7)),
+            replace(seg("h", (1, 1.7), (1.8, 1)), held=True),
+            seg("b", (1.8, 1), (1.8, -1)),
+        ]
+
+        chains = on_pad(tracks, (L_PAD, L_ANCHOR))
+
+        assert inside(chains, L_PAD) == {L_ANCHOR}
+
 
 CORNER_ANCHOR = (5.0, 0.9)
 """A pad's anchor or a via's centre 0.1 mm inside `corner_route`'s corner."""
