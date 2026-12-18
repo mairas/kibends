@@ -546,7 +546,7 @@ class Member:
     A chain, or a coupled section as its centreline
     (`kibends_core::members::Member`).
     """
-    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None) -> Member:
+    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None) -> Member:
         r"""
         On `layer`, keeping clear of the others as the track `viewer`,
         ignoring the tracks of the nets `ignored`, showing the others the
@@ -558,6 +558,9 @@ class Member:
         `hinged` its energy's bend-radius hinge at the limit, each edge
         weighed by the spacing; weighed by width as `weighs_as` wide, none
         for its track width (`kibends_core::members::Member::weighs_as`).
+        With `body`, a rigid outline of a footprint's copper that body
+        carries whole, keeping `pair`'s gap, if given, from copper of its
+        other net (`kibends_core::members::Rigid`).
         """
 
 @typing.final
@@ -761,7 +764,7 @@ class Problem:
     The members, moving vias and terms of one problem
     (`kibends_core::optimize::problem::Problem`).
     """
-    def __new__(cls, members: Members, rings: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], diameters: typing.Sequence[builtins.float], fields: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stops: typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]], repel: ViaSight, stop: ViaSight, pairs: typing.Optional[ViaPairs], params: energy.EnergyParams, carried: typing.Sequence[typing.Sequence[builtins.int]] = [], weight_by_width: builtins.bool = False) -> Problem:
+    def __new__(cls, members: Members, rings: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], diameters: typing.Sequence[builtins.float], fields: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stops: typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]], repel: ViaSight, stop: ViaSight, pairs: typing.Optional[ViaPairs], params: energy.EnergyParams, carried: typing.Sequence[typing.Sequence[builtins.int]] = [], weight_by_width: builtins.bool = False, bodies: typing.Sequence[typing.Sequence[builtins.int]] = []) -> Problem:
         r"""
         The problem of `members`, the vias seen by the members `rings`
         names at those distances, each moving via with its `diameter`, its
@@ -769,7 +772,8 @@ class Problem:
         (`repel`) and what their stops see (`stop`), the pairwise term
         `pairs` and the energy's `params`. With `weight_by_width`, its
         members and vias are weighed by width, each via by the members
-        whose ends `carried` lists for it
+        whose ends `carried` lists for it and each rigid member by those
+        `bodies` lists for its body
         (`kibends_core::optimize::problem::Problem::weigh_by_width`).
         """
     def seen(self, polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]]) -> Seen:
@@ -902,7 +906,7 @@ class ProblemState:
         Whether it has not reached the final level
         (`kibends_core::optimize::state::State::before_final`).
         """
-    def __new__(cls, energy: Problem, originals: typing.Sequence[numpy.typing.NDArray[numpy.float64]], anchors: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], held: typing.Sequence[builtins.bool], starts: numpy.typing.NDArray[numpy.float64], carried: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool, tuple[builtins.float, builtins.float]]]], copper: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stop_parts: typing.Sequence[typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]]], groups: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], sight: ViaSight, spacing: builtins.float, coarse_spacings: typing.Sequence[builtins.float], settled_change: builtins.float, stall_window: builtins.int, stall_tolerance: builtins.float, burst_maxiter: builtins.int, ftol: builtins.float, gtol: builtins.float) -> ProblemState:
+    def __new__(cls, energy: Problem, originals: typing.Sequence[numpy.typing.NDArray[numpy.float64]], anchors: typing.Sequence[numpy.typing.NDArray[numpy.bool_]], held: typing.Sequence[builtins.bool], starts: numpy.typing.NDArray[numpy.float64], carried: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool, tuple[builtins.float, builtins.float]]]], copper: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stop_parts: typing.Sequence[typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]]], groups: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], bodies: typing.Sequence[tuple[typing.Sequence[tuple[builtins.int, builtins.bool]], builtins.bool]], sight: ViaSight, spacing: builtins.float, coarse_spacings: typing.Sequence[builtins.float], settled_change: builtins.float, stall_window: builtins.int, stall_tolerance: builtins.float, burst_maxiter: builtins.int, ftol: builtins.float, gtol: builtins.float) -> ProblemState:
         r"""
         The problem of `energy`'s members and moving vias: per member, its
         centreline as given (`originals`), its pinned vertices (`anchors`)
@@ -911,9 +915,12 @@ class ProblemState:
         whether it is its last point and its offset from the centre, its
         static `copper` and what only stops it in parts (`stop_parts`); the
         loose ends that share a point (`groups`, each member and whether it
-        is its last point), what the vias' checks see (`sight`) and the
-        run's settings, the final `spacing` after the `coarse_spacings`.
-        Raises ValueError if its energy is not finite or there are more
+        is its last point); per rigid body, the chain ends it carries, each
+        the member and whether it is its last point, and whether it turns
+        (`bodies`), its rigid members those of `energy` that name it; what
+        the vias' checks see (`sight`) and the run's settings, the final
+        `spacing` after the `coarse_spacings`. Raises ValueError if its
+        energy is not finite, a body has no rigid member, or there are more
         than `MAX_COARSE_LEVELS` coarse spacings.
         """
     def length(self) -> builtins.float:
