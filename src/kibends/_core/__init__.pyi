@@ -80,6 +80,7 @@ __all__ = [
     "bend_radius_limit",
     "build_obstacles",
     "build_pair_obstacles",
+    "build_rigid_obstacles",
     "chains_field",
     "check_bend_radius",
     "combine_fields",
@@ -160,7 +161,7 @@ class AbnormalNotice:
 class BoardItems:
     r"""
     The board's layers' items as a run's fields share them, without the
-    vias whose ids are in `moving`
+    vias, pads and graphics whose ids are in `moving`
     (`kibends_core::field::build::BoardItems`).
     """
     def __new__(cls, layers: typing.Sequence[BoardLayer], moving: typing.Sequence[builtins.str]) -> BoardItems: ...
@@ -176,13 +177,13 @@ class BoardLayer:
         r"""
         Whether the layer has the board outline: Edge.Cuts is closed.
         """
-    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_slots: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
+    def __new__(cls, name: builtins.str, ordinal: builtins.int, pad_ids: typing.Sequence[builtins.str], pad_nets: typing.Sequence[builtins.str], pad_positions: numpy.typing.NDArray[numpy.float64], pad_drills: numpy.typing.NDArray[numpy.float64], pad_slots: numpy.typing.NDArray[numpy.float64], pad_plated: numpy.typing.NDArray[numpy.bool_], pad_overrides: numpy.typing.NDArray[numpy.float64], pad_shape_of: numpy.typing.NDArray[numpy.intp], pad_shapes: Shapes, track_nets: typing.Sequence[builtins.str], track_widths: numpy.typing.NDArray[numpy.float64], track_shapes: Shapes, vias: typing.Sequence[Via], graphic_ids: typing.Sequence[builtins.str], graphic_nets: typing.Sequence[builtins.str], graphic_shapes: Shapes, track_keepouts: Shapes, via_keepouts: Shapes, outline: typing.Optional[Shapes], clearances: typing.Mapping[builtins.str, builtins.float], default_clearance: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> BoardLayer:
         r"""
-        The layer `name` of `ordinal`: its pads, each with its net,
+        The layer `name` of `ordinal`: its pads, each with its id, net,
         position, drill, slot (`build::Pad`), whether plated, clearance override (NaN for none)
         and the index of its copper among `pad_shapes`, -1 for none; its
-        tracks' nets, widths and centrelines; its vias; its graphics' nets
-        and shapes; its keepouts of tracks and of vias; the board outline,
+        tracks' nets, widths and centrelines; its vias; its graphics' ids,
+        nets and shapes; its keepouts of tracks and of vias; the board outline,
         None if Edge.Cuts is not closed; the netclass clearance per net,
         `default_clearance` for any other; and by net, the gap it keeps from
         the other net of its diff pair (`rules::PairGap`).
@@ -1391,6 +1392,14 @@ def build_pair_obstacles(board: BoardItems, layer: builtins.int, a_net: builtins
     `gap` mm apart, of nets `a_net` and `b_net` at `a_points` and
     `b_points`, but the moving vias
     (`kibends_core::field::build::pair_obstacles`).
+    """
+
+def build_rigid_obstacles(board: BoardItems, layer: builtins.int, net: builtins.str, clearance: typing.Optional[builtins.float], edge_clearance: builtins.float, hole_clearance: builtins.float) -> Obstacles:
+    r"""
+    Obstacles for a rigid outline of a footprint's copper, of `net`, on the
+    board's layer of index `layer`, keeping its pad's own `clearance`, None
+    for its netclass's and its pair's gap, but the moving copper
+    (`kibends_core::field::build::rigid_obstacles`).
     """
 
 def chains_field(polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], inflations: numpy.typing.NDArray[numpy.float64], obstacles: numpy.typing.NDArray[numpy.intp]) -> ChainField:
