@@ -81,6 +81,7 @@ __all__ = [
     "build_obstacles",
     "build_pair_obstacles",
     "build_rigid_obstacles",
+    "build_rigid_stops",
     "chains_field",
     "check_bend_radius",
     "combine_fields",
@@ -1417,6 +1418,14 @@ def build_rigid_obstacles(board: BoardItems, layer: builtins.int, net: builtins.
     board's layer of index `layer`, keeping its pad's own `clearance`, None
     for its netclass's and its pair's gap, but the moving copper
     (`kibends_core::field::build::rigid_obstacles`).
+    """
+
+def build_rigid_stops(board: BoardItems, layer: builtins.int, net: builtins.str, allow_via_in_pad: builtins.bool) -> typing.Optional[Obstacles]:
+    r"""
+    What only stops a rigid outline of `net` on the board's layer of index
+    `layer`: the rings of its net's vias standing still, none with
+    `allow_via_in_pad`; None if nothing does
+    (`kibends_core::field::build::rigid_stops`).
     """
 
 def chains_field(polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], inflations: numpy.typing.NDArray[numpy.float64], obstacles: numpy.typing.NDArray[numpy.intp]) -> ChainField:

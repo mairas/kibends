@@ -20,7 +20,8 @@ A chain's static field is one per (layer, net, width), from other nets'
 copper, holes, keepouts and the board edge (`build_obstacles`); no copper
 of the chain's net is an obstacle. A rigid outline of a moving body's
 copper gets a chain's field of its net and no width, without track
-keepouts (`build_rigid_obstacles`). The moving vias and the moving bodies'
+keepouts (`build_rigid_obstacles`), and the rings of its net's vias only
+stop it (`build_rigid_stops`). The moving vias and the moving bodies'
 copper are no item of any static field (`board_items`), since the
 optimizer adds them where they are. A moving via's field spans every layer
 it spans (`split_via_obstacles`). What only limits a via without
@@ -884,6 +885,28 @@ def build_rigid_obstacles(
     return _named(core, board, layer)
 
 
+def build_rigid_stops(
+    snapshot: LayerSnapshot,
+    net: str,
+    *,
+    allow_via_in_pad: bool = False,
+    moving: Collection[str] | None = None,
+    board: Board | None = None,
+) -> Obstacles | None:
+    """What only stops a rigid outline of `net` on the snapshot's layer,
+    without repelling it, of `board`'s items given one, or None if nothing
+    does (`kibends_core::field::build::rigid_stops`): the rings of its
+    net's vias standing still, which its copper may touch but not overlap,
+    unless `allow_via_in_pad`, as `own_net_stops` holds a moving via from
+    its net's pads. The vias in `moving`, or the board's moving vias, are
+    left out: a moving via of its net keeps its ring out of the outline by
+    what it sees (`optimize.optimize_chains`)."""
+    board = _board(board, None if board else [snapshot], moving)
+    layer = board.index(snapshot)
+    core = _core.build_rigid_stops(board.core, layer, net, allow_via_in_pad)
+    return None if core is None else _named(core, board, layer)
+
+
 def build_pair_obstacles(
     snapshot: LayerSnapshot,
     a: ChainCentreline,
@@ -1017,12 +1040,15 @@ def own_net_vias(
     return tuple(found.values())
 
 
-def containment(zones: Iterable[ViaZone]) -> ObstacleField | None:
+def containment(
+    zones: Iterable[ViaZone], layer: str | None = None
+) -> ObstacleField | None:
     """The outside of where `zones` connect a via, as one field for its
     centre, or None without zones: on each layer where they reach the via's
     ring, the outside of where its centre may lie for the next refill to
     connect it again through one of them (`ZoneUnion.centres`), held as the
-    board edge is.
+    board edge is. Given `layer`, on that layer alone, as for each vertex
+    of a rigid outline there (`optimize.Outline.zones`).
 
     The regions are built from outlines alone; kibends never reads a fill.
     The clearance the refill keeps from other nets' copper in a zone is the
@@ -1030,7 +1056,10 @@ def containment(zones: Iterable[ViaZone]) -> ObstacleField | None:
     (`kibends_core::rules::zone_inflation`).
     """
     # A region the same on several layers is one obstacle, not one per layer.
-    regions = {u.centres.wkb: u.centres for u in zone_unions(zones).values()}
+    unions = zone_unions(zones)
+    if layer is not None:
+        unions = {layer: unions[layer]} if layer in unions else {}
+    regions = {u.centres.wkb: u.centres for u in unions.values()}
     parts = [Obstacles((), region) for region in regions.values()]
     return CompositeField(parts) if parts else None
 
