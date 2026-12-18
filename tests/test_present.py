@@ -599,6 +599,15 @@ class TestUnhopHeadline:
             "(19.000, 3.000) and (24.000, 3.000)",
         ]
 
+    def test_names_the_one_via_deleted_where_the_other_stays(self) -> None:
+        report = unhopped(RemovedDetour("SIG", ((5.0, 5.0),), "B.Cu", "F.Cu", 3))
+
+        assert present.unhop_headline(report) == "Removed 1 detour (1 via) on 1 net"
+        assert present.removed_detours(report) == [
+            "SIG: moved 3 tracks from B.Cu to F.Cu and deleted the via at "
+            "(4.000, 3.000)"
+        ]
+
 
 class TestUnhopErrorMessage:
     def test_an_empty_selection_names_unhop(self) -> None:

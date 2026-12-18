@@ -183,7 +183,8 @@ defaults
 
 `kibends unhop` removes layer-change detours: a track that drops to the
 other outer layer through a via and comes straight back through another
-moves back onto the layer it left, as drawn, and both vias go. It covers
+moves back onto the layer it left, as drawn, and its vias go, but one
+that other copper of the net needs. It covers
 the selection, or the whole board when nothing is selected; smooth the
 changed nets afterwards. See
 [Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md).

@@ -211,12 +211,13 @@ def commit_detours(
     select: bool = True,
     push_board: kipy.board.Board | None = None,
 ) -> None:
-    """Move each detour's path to its A layer as drawn and delete both its
-    vias, in one KiCad commit, then select the moved tracks if `select`.
+    """Move each detour's path to its A layer as drawn and delete its vias
+    but those it keeps (`Detour.deleted`), in one KiCad commit, then select
+    the moved tracks if `select`.
 
-    Every path track, both vias and every A track at them are re-read
-    first, in chunks of at most `CHUNK_SIZE` items, and the run refuses if
-    any changed. A moved track is a copy of the path track on the A tracks'
+    Every path track, both vias, kept or not, and every A track at them
+    are re-read first, in chunks of at most `CHUNK_SIZE` items, and the run
+    refuses if any changed. A moved track is a copy of the path track on the A tracks'
     layer, which KiCad gives a new id.
     Empty `detours` raise ValueError, since they would push an empty undo
     step. The push goes through `push_board` when one is given, as in
@@ -240,11 +241,12 @@ def commit_detours(
         for d in detours
         for p in d.path
     ]
+    deleted = [v.id for d in detours for v in d.deleted]
     label = commit_label("unhop")
 
     commit = board.begin_commit()
     try:
-        delete_checked(board, [*(p.id for p in path), *(v.id for v in vias)])
+        delete_checked(board, [*(p.id for p in path), *deleted])
         created = create_checked(board, moved)
     except BaseException:
         board.drop_commit(commit)
@@ -255,7 +257,7 @@ def commit_detours(
         _select(board, created)
     logger.info(
         f"Committed '{label}': moved {_count(len(moved), 'track')} and "
-        f"deleted {_count(len(vias), 'via')}"
+        f"deleted {_count(len(deleted), 'via')}"
     )
 
 

@@ -122,6 +122,11 @@ def left(judged: Judged) -> list[tuple[tuple[str, str], Reason]]:
     return [(pair(d), reason) for d, reason in judged.left]
 
 
+def kept(judged: Judged) -> list[set[str]]:
+    """The ids of the vias each moved detour keeps."""
+    return [set(d.kept) for d in judged.moved]
+
+
 def outcome(
     judged: Judged,
 ) -> tuple[list[tuple[str, str]], list[tuple[tuple[str, str], Reason]]]:
@@ -532,10 +537,13 @@ class TestJudge:
 
         assert outcome(judge(board_of(straight(), pads=[pad]))) == ([HOP], [])
 
-    def test_a_track_touching_a_ring_off_its_centre_makes_it_none(self) -> None:
+    def test_a_track_touching_a_ring_off_its_centre_keeps_that_via(self) -> None:
         near = kipy_track("near", "SIG", (5, 8), (5, 5.4))
 
-        assert outcome(judge(board_of(straight(), tracks=[near]))) == NOTHING
+        judged = judge(board_of(straight(), tracks=[near]))
+
+        assert outcome(judged) == ([HOP], [])
+        assert kept(judged) == [{"h.v1"}]
 
     @pytest.mark.parametrize(
         "pads",
@@ -550,7 +558,20 @@ class TestJudge:
     def test_a_pad_meeting_a_vias_a_track_does_not_keep_it(
         self, pads: list[kbt.Pad]
     ) -> None:
-        assert outcome(judge(board_of(straight(), pads=pads))) == ([HOP], [])
+        judged = judge(board_of(straight(), pads=pads))
+
+        assert outcome(judged) == ([HOP], [])
+        assert kept(judged) == [set()]
+
+    def test_a_pad_meeting_the_moved_path_does_not_keep_a_via(self) -> None:
+        """It reaches h.v2's ring on F and lies across the path's line,
+        but stops short of h.a2, which starts on h.v2's centre."""
+        pad = kipy_pad("pad", "SIG", 9.5, 5)
+
+        judged = judge(board_of(straight(), pads=[pad]))
+
+        assert outcome(judged) == ([HOP], [])
+        assert kept(judged) == [set()]
 
     @pytest.mark.parametrize(
         "pad",
@@ -562,10 +583,21 @@ class TestJudge:
         ],
         ids=["on the path's layer only", "on a beside its a track"],
     )
-    def test_a_pad_at_a_via_meeting_none_of_its_a_tracks_makes_it_none(
+    def test_a_pad_at_a_via_meeting_none_of_its_a_tracks_keeps_that_via(
         self, pad: kbt.Pad
     ) -> None:
-        assert outcome(judge(board_of(straight(), pads=[pad]))) == NOTHING
+        judged = judge(board_of(straight(), pads=[pad]))
+
+        assert outcome(judged) == ([HOP], [])
+        assert kept(judged) == [{"h.v2"}]
+
+    def test_copper_that_needs_both_vias_makes_it_none(self) -> None:
+        pads = [
+            kipy_pad("pad1", "SIG", 4.5, 5, (B,)),
+            kipy_pad("pad2", "SIG", 10.5, 5, (B,)),
+        ]
+
+        assert outcome(judge(board_of(straight(), pads=pads))) == NOTHING
 
     def test_a_zone_of_its_net_reaching_a_via_leaves_it(self) -> None:
         zone = kipy_copper_zone("z", "SIG", kipy_rect(9.8, 5.2, 12, 8), [F])
@@ -711,6 +743,20 @@ class TestHopsInARow:
         judged = judge(board_of(in_a_row(5, 10, 18), tracks=[crossing]))
 
         assert outcome(judged) == ([("v1", "v2")], [])
+
+    def test_a_hop_left_beside_one_that_keeps_their_via_is_not_listed(
+        self,
+    ) -> None:
+        """p0 would land across x on F.Cu, so v1 to v2 moves, and a pad on
+        F.Cu beside v1's centre keeps v1. The moved p1 then meets p0 on
+        B.Cu there, so p0 is no longer a detour after the run."""
+        crossing = kipy_track("x", "PWR", (7.5, 0), (7.5, 10))
+        pad = kipy_pad("pad", "SIG", 10, 5.5)
+
+        judged = judge(board_of(in_a_row(5, 10, 18), tracks=[crossing], pads=[pad]))
+
+        assert outcome(judged) == ([("v1", "v2")], [])
+        assert kept(judged) == [{"v1"}]
 
     def test_the_longer_moves_where_the_shorter_conflicts(self) -> None:
         """k, of another net, would land across p0 on F.Cu, so both are

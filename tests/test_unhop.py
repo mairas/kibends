@@ -190,6 +190,20 @@ class TestRunUnhop:
         assert {t.layer for t in moved} == {BL.BL_F_Cu}
         assert (moved[-1].end.x, moved[-1].end.y) == (nm(10), nm(5))
 
+    def test_a_via_a_pad_on_b_needs_stays_while_the_path_moves(
+        self, connect: Connect
+    ) -> None:
+        """The pad reaches h.v2's ring on B.Cu only, so h.v2 joins it to
+        the moved path's end on F.Cu."""
+        pad = kipy_pad("pad", "SIG", 10.5, 5, (BL.BL_B_Cu,))
+        board = connect(detour_board(bent("h", 5), pads=[pad]))
+
+        report = unhop.run_unhop()
+
+        assert [r.vias for r in report.removed] == [((5.0, 5.0),)]
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1"]
+        assert {cast(kbt.Track, t).layer for t in board.created} == {BL.BL_F_Cu}
+
     def test_a_branched_hop_is_left_without_reading_the_board(
         self, connect: Connect, log: list[str]
     ) -> None:

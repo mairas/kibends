@@ -592,8 +592,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Remove layer-change detours from the selection, or from the whole "
         "board when nothing is selected",
         description="Move each track that hops to the other outer layer and "
-        "straight back onto the layer it left, as drawn, and delete both vias, "
-        "where the moved copper keeps clearance there. In a selection, select "
+        "straight back onto the layer it left, as drawn, and delete its vias, "
+        "but one other copper of its net needs, where the moved copper keeps "
+        "clearance there. In a selection, select "
         "both vias and every track of the hop. Refill the zones afterwards.",
     )
     _add_verbose(unhop_parser)

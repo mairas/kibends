@@ -66,8 +66,8 @@ __all__ = ["RemovedDetour", "SelectionError", "UnhopReport", "run_unhop"]
 @dataclass(frozen=True)
 class RemovedDetour:
     net: str
-    vias: tuple[Point2, Point2]
-    """The deleted vias' centres, the smaller id first, mm."""
+    vias: tuple[Point2, ...]
+    """The deleted vias' centres, one or two, the smaller id first, mm."""
     layer: str
     """The layer the path left, B."""
     to_layer: str
@@ -186,10 +186,9 @@ def _judged(
 
 
 def _removed(detour: Detour) -> RemovedDetour:
-    first, second = detour.vias
     return RemovedDetour(
         detour.net,
-        (first.position, second.position),
+        tuple(v.position for v in detour.deleted),
         detour.layer,
         detour.to_layer,
         len(detour.path),

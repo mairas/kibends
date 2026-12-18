@@ -172,7 +172,8 @@ SOURCE_GAP = 4
 """px above the settings file's line, beyond the grid's spacing."""
 UNHOP_TEXT = (
     "Moves a track that hops to the other outer layer and straight back, and "
-    "deletes both vias. In a selection, select both vias and the whole hop. "
+    "deletes its vias, but one other copper of its net needs. In a selection, "
+    "select both vias and the whole hop. "
     "Refill zones afterwards."
 )
 

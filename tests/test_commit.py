@@ -1,5 +1,6 @@
 import math
 import re
+from dataclasses import replace
 from typing import cast
 
 import kipy.board
@@ -730,6 +731,17 @@ class TestCommitDetours:
             (*ends(cast(kbt.Track, t))[:4], BL.BL_F_Cu) for t in path
         ]
         assert all(t.id.value in board.assigned_ids for t in created)
+
+    def test_a_kept_via_stays(self) -> None:
+        board = detour_board(hop("h", HOP_POINTS))
+        (detour,) = found(board)
+
+        commit.commit_detours(
+            cast(kipy.board.Board, board), [replace(detour, kept=frozenset({"h.v2"}))]
+        )
+
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1"]
+        assert "h.v2" in board.read_ids
 
     def test_pushes_through_the_push_board(self) -> None:
         board = detour_board(hop("h", HOP_POINTS, widths=(0.25, 0.4)))
