@@ -14,16 +14,17 @@ grids one of their stitching vias' spacing, and the return sweep one of
 where return vias rest.
 
 Usage: ./run bench [--tree TREE]
-                   [--only grid|proto|crossed|scenarios|bus|return|joint|rest]
+                   [--only grid|proto|crossed|scenarios|bus|return|joint|rest|body]
                    [--case TEXT] [--plot DIR]
                    [-- SMOOTH_ARGS]
 
-`--case` runs only the planes, proto, grids, buses, joint and return sweep
-cases whose names contain TEXT. `--plot` saves each joint case's per-chain
+`--case` runs only the planes, proto, grids, buses, joint, return sweep
+and body cases whose names contain TEXT. `--plot` saves each joint case's per-chain
 length against outer iteration as a PNG in DIR.
 Arguments after `--` go to `kibends smooth` for the runs through a fake
-KiCad and give the crossed grids' energy parameters and optimizer settings
-and the buses' and joint cases' optimizer settings, a `--time-limit` among
+KiCad and give the crossed grids' and the body cases' energy parameters
+and optimizer settings and the buses' and joint cases' optimizer settings,
+a `--time-limit` among
 them overriding TIME_LIMIT, so a run can be measured at other settings:
 `-- --spacing 0.1`, for one, runs those without coarse levels. The time
 limit counts again at each spacing a problem reaches, so a run at the
@@ -113,6 +114,27 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   clearances, each from a near and a far start; with the GND via standing
   still across its straight route, as `return` runs the first of its
   cases; and alone beside a GND plated through-hole pad.
+- body: moving footprints as rigid bodies (`optimize.BodyInput`), each
+  case once through the optimizer at `kibends smooth`'s defaults, stopped
+  after TIME_LIMIT seconds at each spacing unless it converges first, and
+  each beside its fixed twin, the same copper static and no body: a 0603
+  off its route with a track and a pad of other nets in range
+  (`scenarios.part_in_route`), turning and with its turn held; a QFN-48,
+  0.25 x 0.8 mm pads at 0.5 mm pitch around an exposed pad, drawn off the
+  centre and the angle its 48 fanned-out chains pull it to; two 0603s,
+  and PASSIVES of them, chained pad to pad along a route, drawn off it
+  and turned. The table gives wall time from the optimizer's call, the
+  milliseconds per energy evaluation that the evaluations themselves took,
+  the rigid outlines' vertices among all at the end, and the outlines'
+  share of the evaluations' time at each level, coarsest first: 1 less the
+  ratio of the fixed twin's milliseconds per evaluation at that level to
+  the case's, since the core reports no time by member. A share is
+  rough where a level ran few evaluations, and it includes the cost of
+  the chains seeing the pads as members instead of in their static fields.
+  It gives too the edges the bursts' checks moved back (a moved-back point
+  of a body moves the whole body back), the line-search trials they
+  rejected, and the median and last of the outer iterations' largest
+  change.
 
 The gaps are those the optimizer judges by: a point's exact distance past
 the distance it keeps from copper, each track sampled at points
@@ -154,6 +176,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
             "return",
             "joint",
             "rest",
+            "body",
         ),
     )
     parser.add_argument("--case", default="", help="run only the cases naming this")
@@ -292,7 +315,13 @@ from kipy.board_types import Pad, Track, Via  # noqa: E402
 from kipy.geometry import PolygonWithHoles  # noqa: E402
 from kipy.proto.board.board_types_pb2 import BoardLayer, PadType  # noqa: E402
 from loguru import logger  # noqa: E402
-from scenarios import ChainsScenario, PairsScenario, ViasScenario  # noqa: E402
+from scenarios import (  # noqa: E402
+    BodiesScenario,
+    BodyBoard,
+    ChainsScenario,
+    PairsScenario,
+    ViasScenario,
+)
 from shapely.geometry import LineString, Point, box  # noqa: E402
 
 import kibends  # noqa: E402
@@ -327,7 +356,7 @@ from kibends.optimize import (  # noqa: E402
 from kibends.present import DEFAULT_RANGE, DEFAULT_REPULSION  # noqa: E402
 from kibends.simplify import simplify_chains  # noqa: E402
 from kibends.snapshot import LayerSnapshot, PadKind, ViaZone  # noqa: E402
-from kibends.vias import StaticPad, ViaInput  # noqa: E402
+from kibends.vias import ChainEnd, StaticPad, ViaInput  # noqa: E402
 
 Problem = optimize_module._Problem  # pyright: ignore[reportPrivateUsage]
 
@@ -1946,6 +1975,311 @@ def rest_sweep() -> None:
         )
 
 
+QFN_SIDE_PADS = 12
+QFN_PITCH = 0.5
+QFN_PAD = (0.25, 0.8)
+"""mm, a QFN-48's pads across and along their row's outward direction."""
+QFN_ROW = 3.4
+"""mm from the part's centre to each row of its pads' anchors."""
+QFN_EXPOSED = 5.15
+"""mm, the side of its square exposed pad."""
+QFN_KNEE = 1.2
+"""mm past its pad's anchor, outward, where each fan-out track turns."""
+QFN_REACH = 7.0
+"""mm past its pad's anchor, outward, where each fan-out track ends."""
+QFN_SPREAD = 1.6
+"""How many times their pads' pitch the fan-out tracks' far ends lie apart."""
+QFN_AT = (0.3, 0.2)
+QFN_TURN = 5.0
+"""Where the QFN is drawn, mm, and turned by how many degrees, off the
+centre and the angle its fan-out pulls it to."""
+QFN_BOARD = ((-13.0, -13.0), (13.0, -13.0), (13.0, 13.0), (-13.0, 13.0), (-13.0, -13.0))
+
+PASSIVE_PITCH = 3.5
+"""mm along the route between chained passives' centres."""
+PASSIVE_OFFSET = 0.6
+PASSIVE_TURN = 15.0
+"""How far each chained passive is drawn off the route, mm, and turned by
+how many degrees, alternately to either side."""
+PASSIVES = 24
+"""How many passives the long chain holds."""
+
+
+def qfn(*, fixed: bool) -> BodiesScenario:
+    """A QFN-48 at QFN_AT turned QFN_TURN degrees: twelve pads of their own
+    nets on each side, an exposed GND pad, and from each side pad a chain
+    that runs out QFN_KNEE in the part's frame and on to a far end fanned
+    out about the board's origin, so that the chains pull the part toward
+    the origin unturned. With `fixed` its copper is static and no body."""
+    sides = ((0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0))
+    first = -(QFN_SIDE_PADS - 1) / 2 * QFN_PITCH
+    pads: list[snapshot.Pad] = []
+    routes: list[tuple[str, Point2, Point2]] = []
+    for (ox, oy), k in itertools.product(sides, range(QFN_SIDE_PADS)):
+        along = first + k * QFN_PITCH
+        across = (-oy, ox)
+        at = (QFN_ROW * ox + along * across[0], QFN_ROW * oy + along * across[1])
+        net = f"Q{len(pads)}"
+        size = QFN_PAD if ox == 0.0 else (QFN_PAD[1], QFN_PAD[0])
+        pads.append(
+            scenarios.smd_pad(
+                f"U1-{len(pads) + 1}",
+                net,
+                QFN_AT,
+                QFN_TURN,
+                at,
+                scenarios.rect(QFN_AT, QFN_TURN, at, size),
+            )
+        )
+        knee = scenarios.turned(
+            QFN_AT, QFN_TURN, (at[0] + QFN_KNEE * ox, at[1] + QFN_KNEE * oy)
+        )
+        reach = QFN_ROW + QFN_REACH
+        spread = QFN_SPREAD * along
+        far = (reach * ox + spread * across[0], reach * oy + spread * across[1])
+        routes.append((net, knee, far))
+    exposed = (0.0, 0.0)
+    pads.append(
+        scenarios.smd_pad(
+            "U1-49",
+            "GND",
+            QFN_AT,
+            QFN_TURN,
+            exposed,
+            scenarios.rect(QFN_AT, QFN_TURN, exposed, (QFN_EXPOSED, QFN_EXPOSED)),
+        )
+    )
+    snapshot = scenarios.body_board(pads, outline=QFN_BOARD)
+    board = BodyBoard.of(snapshot, () if fixed else [p.id for p in pads])
+    chains = tuple(
+        board.chain(f"fan {k}", net, pad.position, knee, far)
+        for k, (pad, (net, knee, far)) in enumerate(zip(pads, routes, strict=False))
+    )
+    ends = tuple(ChainEnd(k, False) for k in range(len(chains)))
+    bodies = () if fixed else (board.body("U1", pads, ends),)
+    return BodiesScenario("qfn", chains, bodies, drawn=() if fixed else (tuple(pads),))
+
+
+def chained_passives(count: int, *, fixed: bool) -> BodiesScenario:
+    """`count` 0603 parts in a row along the route from (0, 0), each
+    PASSIVE_PITCH from the last, drawn PASSIVE_OFFSET off the route and
+    turned PASSIVE_TURN degrees, alternately to either side, chained pad to
+    pad: a chain from (0, 0) to the first part's pad 1, one from each
+    part's pad 2 to the next one's pad 1, each of its own net, and one from
+    the last part's pad 2 to the route's end. With `fixed` their copper is
+    static and no body."""
+    parts = [
+        scenarios.part_0603(
+            f"R{k + 1}",
+            (f"N{k}", f"N{k + 1}"),
+            (PASSIVE_PITCH * (k + 1), PASSIVE_OFFSET * (-1) ** k),
+            PASSIVE_TURN * (-1) ** k,
+        )
+        for k in range(count)
+    ]
+    pads = [pad for part in parts for pad in part]
+    end = (PASSIVE_PITCH * (count + 1), 0.0)
+    outline = (
+        (-2.0, -5.0),
+        (end[0] + 2.0, -5.0),
+        (end[0] + 2.0, 5.0),
+        (-2.0, 5.0),
+        (-2.0, -5.0),
+    )
+    snapshot = scenarios.body_board(pads, outline=outline)
+    board = BodyBoard.of(snapshot, () if fixed else [p.id for p in pads])
+    stops = [(0.0, 0.0), *(p.position for p in pads), end]
+    chains = tuple(
+        board.chain(f"link {k}", f"N{k}", stops[2 * k], stops[2 * k + 1])
+        for k in range(count + 1)
+    )
+    bodies = (
+        ()
+        if fixed
+        else tuple(
+            board.body(f"R{k + 1}", part, (ChainEnd(k, True), ChainEnd(k + 1, False)))
+            for k, part in enumerate(parts)
+        )
+    )
+    return BodiesScenario(
+        "chained passives", chains, bodies, drawn=() if fixed else tuple(parts)
+    )
+
+
+@dataclass
+class BurstCosts:
+    """What a run's bursts cost and moved, as its report gives them."""
+
+    by_level: dict[int, tuple[int, float]]
+    """Per level of the schedule, its bursts' energy evaluations and the
+    seconds they took."""
+    changes: list[float]
+    """Each outer iteration's largest change, mm."""
+
+    def per_evaluation(self, level: int | None = None) -> float:
+        """Seconds per energy evaluation, at `level` or over the run."""
+        costs = (
+            list(self.by_level.values())
+            if level is None
+            else [self.by_level.get(level, (0, 0.0))]
+        )
+        evaluations = sum(n for n, _ in costs)
+        return sum(s for _, s in costs) / evaluations if evaluations else math.nan
+
+
+@contextmanager
+def burst_costs() -> Generator[BurstCosts]:
+    """The cost of each burst the optimizer reports, by level, and the
+    change of each outer iteration."""
+    costs = BurstCosts({}, [])
+    done = cast(
+        Callable[[Problem, _core.BurstNotice], None],
+        getattr(optimize_module, "_burst_done"),  # noqa: B009
+    )
+    progress = cast(
+        Callable[[_core.ProgressNotice, float], str],
+        getattr(optimize_module, "_progress"),  # noqa: B009
+    )
+
+    def burst_done(problem: Problem, notice: _core.BurstNotice) -> None:
+        n, seconds = costs.by_level.get(notice.level, (0, 0.0))
+        costs.by_level[notice.level] = (
+            n + notice.evaluations,
+            seconds + notice.evaluating,
+        )
+        done(problem, notice)
+
+    def progressed(notice: _core.ProgressNotice, elapsed: float) -> str:
+        costs.changes.append(notice.change)
+        return progress(notice, elapsed)
+
+    setattr(optimize_module, "_burst_done", burst_done)  # noqa: B010
+    setattr(optimize_module, "_progress", progressed)  # noqa: B010
+    try:
+        yield costs
+    finally:
+        setattr(optimize_module, "_burst_done", done)  # noqa: B010
+        setattr(optimize_module, "_progress", progress)  # noqa: B010
+
+
+def body_cases() -> dict[str, tuple[Callable[[], BodiesScenario], str | None]]:
+    """The body group's cases by name, each with the name of its fixed
+    twin, the same copper static and no body, or None for a twin."""
+    return {
+        "0603 in a route, fixed": (
+            partial(scenarios.part_in_route, others=True, fixed=True),
+            None,
+        ),
+        "0603 in a route, turning": (
+            partial(scenarios.part_in_route, others=True),
+            "0603 in a route, fixed",
+        ),
+        "0603 in a route, turn held": (
+            partial(scenarios.part_in_route, others=True, turns=False),
+            "0603 in a route, fixed",
+        ),
+        "QFN-48 fanned out, fixed": (partial(qfn, fixed=True), None),
+        "QFN-48 fanned out, turning": (
+            partial(qfn, fixed=False),
+            "QFN-48 fanned out, fixed",
+        ),
+        "two 0603s joined, fixed": (partial(chained_passives, 2, fixed=True), None),
+        "two 0603s joined, moving": (
+            partial(chained_passives, 2, fixed=False),
+            "two 0603s joined, fixed",
+        ),
+        f"{PASSIVES} 0603s chained, fixed": (
+            partial(chained_passives, PASSIVES, fixed=True),
+            None,
+        ),
+        f"{PASSIVES} 0603s chained, moving": (
+            partial(chained_passives, PASSIVES, fixed=False),
+            f"{PASSIVES} 0603s chained, fixed",
+        ),
+    }
+
+
+BODY_HEADER = (
+    "| case | wall s | evaluations | bursts | ms per evaluation "
+    "| outline vertices | outline share by level | edges moved back "
+    "| rejected trials | change per burst mm | result |\n"
+    "|---|---|---|---|---|---|---|---|---|---|---|"
+)
+
+
+def body_note(scenario: BodiesScenario, result: RunResult) -> str:
+    """How a body run ended: its termination, its chains' summed length,
+    and how far its bodies turned and their pads' anchors moved at most."""
+    total = sum(length(c.polyline) for c in result.chains)
+    note = f"{result.termination.value}; chains {total:.3f} mm"
+    if result.bodies:
+        turned = max(abs(math.degrees(b.angle)) for b in result.bodies)
+        moved = max(
+            float(np.linalg.norm(pose.apply(anchors) - anchors, axis=1).max())
+            for pose, pads in zip(result.bodies, scenario.drawn, strict=True)
+            for anchors in [np.array([p.position for p in pads])]
+        )
+        note += f"; turned up to {turned:.1f}°, anchors moved up to {moved:.2f} mm"
+    return note
+
+
+def bodies() -> None:
+    """Each body case once at `kibends smooth`'s defaults, TIME_LIMIT at
+    each spacing; the share of its evaluations' time that its outlines
+    take is measured against its fixed twin, level by level."""
+    options = smooth_options()
+    print(BODY_HEADER)
+    measured: dict[str, BurstCosts] = {}
+    for name, (make, twin) in body_cases().items():
+        if ARGS.case not in name:
+            continue
+        scenario = make()
+        with counted() as count, burst_costs() as costs, built() as problems:
+            began = time.perf_counter()
+            result = optimize_chains(
+                scenario.chains,
+                options.params,
+                options.settings,
+                scenario.vias,
+                bodies=scenario.bodies,
+                pair_gaps=scenario.pair_gaps,
+                allow_via_in_pad=scenario.allow_via_in_pad,
+            )
+            wall = time.perf_counter() - began
+        measured[name] = costs
+        problem = problems[-1]
+        state = problem.state
+        members = range(len(problem.members))
+        rigid = sum(len(state.member(i, True)[0]) for b in problem.outlines for i in b)
+        vertices = sum(len(state.member(i, True)[0]) for i in members)
+        back = sum(state.member(i, True)[2] for i in members) + sum(
+            state.via(k, True)[1] for k in range(len(problem.vias))
+        )
+        fixed = None if twin is None else measured.get(twin)
+        shares = (
+            "—"
+            if fixed is None
+            else " / ".join(
+                f"{1 - fixed.per_evaluation(level) / costs.per_evaluation(level):.0%}"
+                for level in sorted(costs.by_level)
+                if level in fixed.by_level
+            )
+        )
+        changes = costs.changes
+        change = (
+            f"median {float(np.median(changes)):.4f}, last {changes[-1]:.4f}"
+            if changes
+            else "—"
+        )
+        print(
+            f"| {name} | {wall:.2f} | {count.evaluations} | {count.bursts} "
+            f"| {1000 * costs.per_evaluation():.3f} | {rigid} of {vertices} "
+            f"| {shares} | {back} | {count.rejected} | {change} "
+            f"| {body_note(scenario, result)} |",
+            flush=True,
+        )
+
+
 def main() -> None:
     logger.remove()
     print(f"Source: {ROOT}\n")
@@ -1972,6 +2306,9 @@ def main() -> None:
         print()
     if ARGS.only in (None, "rest"):
         rest_sweep()
+        print()
+    if ARGS.only in (None, "body"):
+        bodies()
 
 
 if __name__ == "__main__":
