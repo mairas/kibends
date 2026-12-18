@@ -254,13 +254,15 @@ class CarriedDisc(NamedTuple):
 
 class ViaContact(NamedTuple):
     """Same-net copper that touches a via on the copper layer `layer`;
-    `track_id` is set for tracks, `via_id` for vias. Copper touching it on
-    several layers, a pad's or another via's, is one contact on each."""
+    `track_id` is set for tracks, `via_id` for vias, `pad_id` for pads.
+    Copper touching it on several layers, a pad's or another via's, is one
+    contact on each."""
 
     description: str
     layer: str
     track_id: str | None = None
     via_id: str | None = None
+    pad_id: str | None = None
 
 
 KICAD_MAX_ERROR = 0.005
@@ -1476,7 +1478,11 @@ def _via_copper(
     ]
     found += [
         _Copper(
-            p.net.name, layer, shape, 0.0, ViaContact(f"pad {names[p.id.value]}", layer)
+            p.net.name,
+            layer,
+            shape,
+            0.0,
+            ViaContact(f"pad {names[p.id.value]}", layer, pad_id=p.id.value),
         )
         for p in of_nets
         for layer, on_layer in pad_shapes.items()
