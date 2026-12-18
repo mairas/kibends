@@ -484,11 +484,12 @@ class LayerSnapshot:
         via pins a vertex on its anchor, its position, and holds no chain
         its selected copper reaches the anchor through otherwise
         (`chain.AnchoredCopper`); selected copper that overlaps a pad off
-        its anchor reaches it through a stub. A plated pad's drill may come
-        as a hole in its copper, which would put the anchor outside it, so
-        that hole is filled: a track over it still connects to the pad
-        (`_drill_filled`). Any other hole, as in a drill-less ring pad, is
-        no copper.
+        its anchor reaches it through a stub, or, where none fits, connects
+        to it at one point, which it pins as it does the anchor. A plated
+        pad's drill may come as a hole in its copper, which would put the
+        anchor outside it, so that hole is filled: a track over it still
+        connects to the pad (`_drill_filled`). Any other hole, as in a
+        drill-less ring pad, is no copper.
         """
         return [
             *(

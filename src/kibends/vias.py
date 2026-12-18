@@ -5,7 +5,10 @@ reaches its layer and on whose centre the end lies, the smaller id among
 vias stacked there (`end_owner`, `owned_ends`). Selected copper that
 overlaps a via's ring off its centre reaches the centre through a stub
 (`chain.split_chains`), so every connection between a selected track and a
-via is an end on its centre. Locked vias and those of a diff pair own ends
+via that moves is an end on its centre: a track no stub fits touches the
+via off its centre, which keeps the via fixed unless the selection joins
+that track to it otherwise (below), and then connects to it at a point
+there. Locked vias and those of a diff pair own ends
 too. A via that moves carries the ends it owns;
 one that stays pins them, and they pin other chains as copper standing
 still does (`chain_cuts`); no other via carries them.
