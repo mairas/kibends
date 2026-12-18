@@ -75,30 +75,38 @@ deletes is gone after the run, and is neither counted nor logged.
 | grouped | A via or a path track belongs to a group, such as a length-tuning pattern. |
 | diff pair | The net is one of a differential pair; removing its vias alone would make the pair asymmetric. |
 | arc | The path holds an arc track. |
-| overlapping | The detour shares a via with another, or its path is another's track on the shared layer (below). |
+| overlapping | The detour shares a via with another whose path leaves that via on the same layer (below). |
 | partly selected | Only some of its vias and path tracks are selected. |
 | branch | A via also holds a track of the net, on its centre, on the path's layer or on a third layer, which would lose its connection (above). It takes precedence over every other reason. Where that track is the path of another hop that does not branch itself, selecting both whole leaves both overlapping instead. |
 
-## Two hops in a row
+## Several hops in a row
 
-A route that hops twice, F.Cu → B.Cu → F.Cu → B.Cu → F.Cu, holds three
-overlapping detours that share their vias. unhop leaves all three, with
-reason "overlapping", and a second run finds them again. Select one of
-them whole, its two vias and its path, and run unhop on the selection: a
-selection run counts only the detours it selects whole, so the selected
-one moves and deletes its two vias. A detour that shared one of them is
-gone, and is not counted; a second run finds the route's remaining hops.
+A route that changes layer at every via, F.Cu → B.Cu → F.Cu → B.Cu →
+F.Cu, holds a detour between each two vias in a row, each sharing a via
+with the next: each path is the next one's track on the shared layer.
+Only one of two detours that share a via can move, since moving it
+deletes that via. unhop judges every one of them for everything else
+first, clearance and conflict included, and only then picks among those
+that may move: the shorter path moves, and of two of equal length the
+one their vias' ids pick, so that every run picks the same. The other
+stays as it is, its end on the moved path's layer where the via was, so
+the two meet end to end and the route stays connected; with that via
+gone it is no longer a detour, and is neither counted nor logged. A
+detour that shares no via with a moved one may move too: of three hops
+in a row whose outer paths are the shorter, both outer ones move, and
+the middle path joins them on their layer. A detour that may not move,
+for clearance or any other reason, does not hold back its neighbour.
+
+In a selection run, a detour counts only when it is selected whole, so a
+partly selected neighbour does not hold back a detour selected whole;
+select one detour of a route to move that one.
 
 Two paths on the path's layer that leave one via, each to a via of its
 own, are two overlapping detours, and unhop never removes that via:
 moving one path alone would leave the other's end where the via was.
+Both are left with reason "overlapping", whatever else holds for either.
 Selecting one of them whole does not free it either; both are then left
 with reason "branch".
-
-The same holds where a detour's track on the shared layer runs on to a
-via that is a T or a star on the detour's layer: that track is the path
-of a second detour, and the two are left "overlapping". Select the first
-one whole to remove it.
 
 ## One pass
 
