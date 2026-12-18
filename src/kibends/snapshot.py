@@ -44,8 +44,9 @@ the centres of its round ends, inflated by half its width (`Pad.drill`,
 its pad (`_drill`).
 
 Copper of no net reads with the empty net name and counts as one net, as
-KiCad's DRC counts it, but copper text matches no net (`TEXT_NET`) and a
-zone with no net connects nothing (`_zone_net`).
+KiCad's DRC counts it, but each copper text item reads with a net of its
+own that no other copper shares, not even another text (`text_net`), and
+a zone with no net connects nothing (`_zone_net`).
 
 The same read records the copper layers each net's zones cover
 (`zone_layers`, rule areas left out) and the nets with zones, vias or pads
@@ -422,17 +423,24 @@ class Selection:
     """Read from the whole board rather than the selection (`read_board`)."""
 
 
-TEXT_NET = "<copper text>"
-"""The net copper text reads with. KiCad's DRC counts copper text as
-sharing no net, not even with copper of no net, so text gets a name that
-no copper's net equals and that pairs with no net (`pairs.complementary_net`).
-The netclass request leaves it out, so text keeps the Default clearance."""
+TEXT_NET_PREFIX = "<copper text "
+"""How the net of each copper text item starts (`text_net`)."""
+
+
+def text_net(index: int) -> str:
+    """The net copper text item `index` of a read reads with, also its id.
+    KiCad's DRC counts copper text as sharing no net, not even with copper
+    of no net or with other text, so each text item gets a name that no
+    other copper's net equals and that pairs with no net
+    (`pairs.complementary_net`). The netclass request leaves it out, so
+    text keeps the Default clearance."""
+    return f"{TEXT_NET_PREFIX}{index}>"
 
 
 @dataclass(frozen=True, eq=False)
 class Graphic:
     """Copper drawn as a shape or text. A shape's `net` is empty for no
-    net; text's is `TEXT_NET`."""
+    net; a text item's is its own (`text_net`)."""
 
     description: str
     net: str
@@ -443,6 +451,9 @@ class Graphic:
     arc_radius: float = 0.0
     """With `arc_centre`, the radius of the inside of its stroke, which
     the buffer's chords on that side stand for (`_arc_of`)."""
+    id: str = ""
+    """A shape's KiCad id, a text item's net (`text_net`), by which a run
+    names the copper that moves (`obstacles.board_items`)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -645,8 +656,13 @@ class BoardSnapshot:
             *(p.net for p in shapeless),
             *(t.net.name for t in all_tracks),
             *(v.net for v in vias),
-            *(g.net for gs in graphics.values() for g in gs),
-        } - {"", TEXT_NET}
+            *(
+                g.net
+                for gs in graphics.values()
+                for g in gs
+                if not g.net.startswith(TEXT_NET_PREFIX)
+            ),
+        } - {""}
         classes = _read_netclasses(board, sorted(nets))
         clearances = _clearances(classes, default_clearance)
         tracks = {
@@ -1238,11 +1254,13 @@ def _read_copper_shapes(shapes: Iterable[kbt.BoardShape], layer: str) -> list[Gr
         description = f"copper shape {s.id.value}"
         arc = _arc_of(s)
         if arc is None:
-            graphics.append(Graphic(description, s.net.name, geometry))
+            graphics.append(Graphic(description, s.net.name, geometry, id=s.id.value))
             continue
         centre, radius = arc
         inner = radius - s.attributes.stroke.width / NM_PER_MM / 2
-        graphics.append(Graphic(description, s.net.name, geometry, centre, inner))
+        graphics.append(
+            Graphic(description, s.net.name, geometry, centre, inner, s.id.value)
+        )
     return graphics
 
 
@@ -1279,12 +1297,15 @@ def _read_copper_text(
     all_texts: Sequence[kbt.BoardText | kbt.BoardTextBox],
     layer: str,
 ) -> list[Graphic]:
-    """Copper text on `layer` as polygons, rendered by KiCad's GetTextAsShapes."""
-    texts = [t for t in all_texts if canonical_name(t.layer) == layer]
+    """Copper text on `layer` as polygons, rendered by KiCad's GetTextAsShapes,
+    each item of the net of its index among `all_texts` (`text_net`)."""
+    texts = [
+        (k, t) for k, t in enumerate(all_texts) if canonical_name(t.layer) == layer
+    ]
     if not texts:
         return []
     command = base_commands_pb2.GetTextAsShapes()
-    for t in texts:
+    for _, t in texts:
         entry = command.text.add()
         if isinstance(t, kbt.BoardText):
             entry.text.CopyFrom(t.as_text().proto)
@@ -1303,7 +1324,7 @@ def _read_copper_text(
         )
         return []
     graphics: list[Graphic] = []
-    for t, rendered in zip(texts, reply.text_with_shapes, strict=True):
+    for (k, t), rendered in zip(texts, reply.text_with_shapes, strict=True):
         stroke = t.attributes.stroke_width / NM_PER_MM
         parts = [
             _shape_geometry(s, stroke)
@@ -1311,7 +1332,8 @@ def _read_copper_text(
         ]
         geometry = unary_union([p for p in parts if p is not None])
         if not geometry.is_empty:
-            graphics.append(Graphic(f"copper text '{t.value}'", TEXT_NET, geometry))
+            net = text_net(k)
+            graphics.append(Graphic(f"copper text '{t.value}'", net, geometry, id=net))
     return graphics
 
 
