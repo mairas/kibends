@@ -39,6 +39,7 @@ from kibends.commit import (
     CreateItemsError,
     DeleteItemsError,
 )
+from kibends.coords import UserFrame
 from kibends.energy import DEFAULT_ATTRACTION_RANGE, EnergyParams
 from kibends.inside import InsideClearanceError
 from kibends.results import Termination
@@ -54,7 +55,7 @@ from kibends.run import (
 )
 from kibends.settings import FileSettings, Settings, SettingsError
 from kibends.snapshot import SelectionError
-from kibends.unhop import UnhopReport
+from kibends.unhop import RemovedDetour, UnhopReport
 
 # Chosen on real boards: they spread tracks so that copper fills reach
 # between them. On the Z buses of scripts/benchmark.py, at 0.6 mm pitch, the
@@ -636,13 +637,20 @@ def unhop_headline(report: UnhopReport) -> str:
 
 def removed_detours(report: UnhopReport) -> list[str]:
     """Each detour an unhop run removed, one line each, with its net, its
-    layers and its vias' positions in the run's frame."""
+    layers and the positions of the vias it deleted in the run's frame."""
     return [
         f"{r.net}: moved {counted(r.tracks, 'track')} from {r.layer} to "
-        f"{r.to_layer} and deleted the vias at {report.frame.point(r.vias[0])} "
-        f"and {report.frame.point(r.vias[1])}"
+        f"{r.to_layer} and deleted {_deleted_vias(r, report.frame)}"
         for r in report.removed
     ]
+
+
+def _deleted_vias(removed: RemovedDetour, frame: UserFrame) -> str:
+    """The vias `removed` deleted, by their positions in `frame`."""
+    points = [frame.point(p) for p in removed.vias]
+    if len(points) == 1:
+        return f"the via at {points[0]}"
+    return f"the vias at {' and '.join(points)}"
 
 
 def unhop_error_message(error: BaseException) -> str:

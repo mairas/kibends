@@ -4,8 +4,10 @@ A detour is a path of tracks on an outer layer B between two vias of its
 net, where each via spans B and another layer A, and holds on its centre
 the path's end on B and any number of track ends on A, at least one, and
 nothing else; and each joint of the path is exactly two track ends of the
-net on B. Unhop moves the path to A as drawn and deletes both vias, so the
-path's ends meet the A tracks end to end at the former via centres.
+net on B. Unhop moves the path to A as drawn and deletes its vias, so the
+path's ends meet the A tracks end to end at the former via centres; a via
+other copper of the net needs stays, and the moved path's end meets it on
+A. At least one via goes.
 
 `find` works before the board read, on every track, arc and via in
 integer nanometres, so that ends match exactly; it does not go through
@@ -35,11 +37,12 @@ after the run, and `judge` does not list it.
 
 `judge` works on the board as read for the found detours' layers and vias
 (`Found.layers`, `Found.vias`, `Found.moved_tracks`); the branched hops
-need no read. It first drops what is not a detour after all
-(`_is_detour`): a via that same-net copper other than the detour's own
-tracks, the paths of detours sharing it, and its partner via touches,
-unless that copper, a track or a pad, meets one of the via's A tracks on A
-and so stays connected once the via goes; or a path whose copper touches
+need no read. It first finds the vias that stay (`_kept_vias`, `Detour.kept`):
+those that same-net copper other than the detour's own tracks, the paths
+of detours sharing them, and the partner via touches, unless that copper,
+a track or a pad, meets on A one of the via's A tracks or the moved path,
+and so stays connected once the via goes. It drops what is not a detour
+after all: one both of whose vias stay, or whose path's copper touches
 same-net copper on B other than its own tracks, those paths and the two
 vias, since moving it would drop that connection. Then it leaves, with a
 reason, what may not move (`_reason`): a partly selected detour, a path
@@ -53,7 +56,9 @@ different nets on one layer that would come inside each other's clearance
 last, among the detours still to move (`_shorter_first`): by path length,
 ties by `Detour.order`, each moves unless it shares a via with one that
 does. The path left there is on the moved one's A layer and meets it end
-to end, and the detour left is gone with the via, so it is not listed. Of
+to end. The detour left is not listed: it is gone with the via, or, where
+the via stays, its path shares the via with the moved one on its own layer,
+so it branches there. Of
 three hops in a row whose outer paths are the shorter, both outer ones
 move.
 
@@ -66,7 +71,7 @@ import enum
 import math
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
 from typing import NamedTuple
@@ -135,6 +140,14 @@ class Detour:
     """B, an outer layer."""
     to_layer: str
     """A."""
+    kept: frozenset[str] = frozenset()
+    """The ids of its vias that stay, since other copper of its net needs
+    them (`judge`)."""
+
+    @property
+    def deleted(self) -> tuple[Via, ...]:
+        """The vias the move deletes."""
+        return tuple(v for v in self.vias if v.id not in self.kept)
 
     @cached_property
     def path_ids(self) -> frozenset[str]:
@@ -389,12 +402,13 @@ def judge(
     left += [
         Left(d, Reason.OVERLAPPING)
         for d in found.overlapping
-        if _is_detour(d, snapshot, sharing)
+        if _kept_vias(d, snapshot, sharing) is not None
     ]
     candidates: list[Detour] = []
     for d in found.detours:
-        if not _is_detour(d, snapshot, sharing):
+        if (keep := _kept_vias(d, snapshot, sharing)) is None:
             continue
+        d = replace(d, kept=keep)
         reason = _reason(d, snapshot, found.selected, nets, grouped)
         if reason is None:
             candidates.append(d)
@@ -407,7 +421,7 @@ def judge(
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
     moved = _shorter_first([d for d in clear if d not in conflicting])
     # A hop a via of which a moved detour deletes is gone after the run.
-    deleted = {v.id for d in moved for v in d.vias}
+    deleted = {v.id for d in moved for v in d.deleted}
     kept = [k for k in left if not any(v.id in deleted for v in k.detour.vias)]
     return Judged(moved, tuple(sorted(kept, key=lambda k: k.detour.order)))
 
@@ -433,27 +447,37 @@ def _length(detour: Detour) -> float:
     return sum(math.dist(p.start, p.end) for p in _straight(detour)) / NM_PER_MM
 
 
-def _is_detour(
+def _kept_vias(
     detour: Detour, snapshot: BoardSnapshot, sharing: Mapping[str, set[str]]
-) -> bool:
-    """Whether nothing else of its net needs either via or touches the
-    path on B.
+) -> frozenset[str] | None:
+    """The ids of the vias other copper of the net needs, which stay while
+    the path moves; None where both do, or where such copper touches the
+    path on B, since it is not a detour then.
 
     A via's contacts count every same-net track and pad whose copper
     reaches its ring, so every track of the detour and the partner via are
     exempt, and so is a track or a pad whose copper on A meets one of that
-    via's A tracks, which keeps it connected once the via goes: a pad on
-    every layer it touches the via on. So are the paths of the found
-    detours that share a via with it (`sharing`, the path ids by via id),
-    since overlap is judged apart."""
+    via's A tracks or the moved path, which keeps it connected once the
+    via goes: a pad on every layer it touches the via on. So are the paths
+    of the found detours that share a via with it (`sharing`, the path ids
+    by via id), since overlap is judged apart. Any other contact keeps the
+    via, which joins it to the moved path's end on A."""
     others = {i for v in detour.vias for i in sharing[v.id]} - detour.path_ids
+    if _path_touched(detour, snapshot, others):
+        return None
     on_a = {t.id: t for t in snapshot.tracks[detour.to_layer]}
     pads_on_a = {
         p.id: p.shape for p in snapshot.pads[detour.to_layer] if p.shape is not None
     }
-    for k, via in enumerate(detour.vias):
+    moved = [
+        Track(p.id, p.net, p.width / NM_PER_MM, LineString(_mm_points(p)))
+        for p in _straight(detour)
+    ]
+
+    def needs(k: int) -> bool:
+        via = detour.vias[k]
         partner = detour.vias[1 - k].id
-        joins = [on_a[j.id] for j in detour.joins[k]]
+        joins = [*(on_a[j.id] for j in detour.joins[k]), *moved]
         for contact in snapshot.via_contacts[via.id]:
             track, pad = contact.track_id, contact.pad_id
             if contact.via_id == partner or track in detour.track_ids | others:
@@ -463,10 +487,13 @@ def _is_detour(
             elif pad in pads_on_a:
                 copper = pads_on_a[pad], 0.0
             else:
-                return False
+                return True
             if not any(_meet(*copper, j) for j in joins):
-                return False
-    return not _path_touched(detour, snapshot, others)
+                return True
+        return False
+
+    kept = frozenset(v.id for k, v in enumerate(detour.vias) if needs(k))
+    return None if len(kept) == len(detour.vias) else kept
 
 
 def _meet(geometry: BaseGeometry, reach: float, track: Track) -> bool:
@@ -633,7 +660,11 @@ def _mm_ends(tracks: Iterable[Segment]) -> tuple[FloatArray, FloatArray]:
     return starts, ends
 
 
+def _mm_points(track: Segment) -> list[Point2]:
+    """`track`'s start and end, mm."""
+    return [(x / NM_PER_MM, y / NM_PER_MM) for x, y in (track.start, track.end)]
+
+
 def _line(track: Segment) -> LineString | Point:
     """`track`'s centreline, mm, a zero-length one as its point."""
-    start, end = ((x / NM_PER_MM, y / NM_PER_MM) for x, y in (track.start, track.end))
-    return touching_line(LineString([start, end]))
+    return touching_line(LineString(_mm_points(track)))
