@@ -64,7 +64,13 @@
 //! (`outlines`). What only stops a ring, without repelling it
 //! (`members::Rigid::stops`), holds each of its vertices as a moving via's
 //! stops hold its centre: where zones of its net connect it, each vertex
-//! stays inside them, or goes no further out than it started.
+//! stays inside them, or goes no further out than it started. Unless Allow
+//! via in pad, a pad's outline and a via of its net, moving or standing
+//! still, never newly overlap, judged as a moving via and a pad standing
+//! still are, by area: one that starts overlapping may move apart and goes
+//! no deeper than it started (`outlines`). A stop hinge holds each pair
+//! there, so that a body pulled over a via of its net slides along it and
+//! a moving via steps aside (`outlines::PadStops`).
 //!
 //! When it stops
 //! -------------

@@ -662,17 +662,10 @@ pub fn rigid_obstacles(
 /// What of `net` on the board's layer l only stops a rigid outline of
 /// that net, or None if nothing does: the rings of its net's vias standing
 /// still, which its copper may touch but not overlap, since a via in a pad
-/// needs the fabricator to fill and cap it, unless `allow_via_in_pad`, as
-/// `own_net_stops` holds a moving via from its net's pads.
-pub fn rigid_stops(
-    board: &BoardItems,
-    l: usize,
-    net: &str,
-    allow_via_in_pad: bool,
-) -> Option<Obstacles> {
-    if allow_via_in_pad {
-        return None;
-    }
+/// needs the fabricator to fill and cap it, as `own_net_stops` holds a
+/// moving via from its net's pads. The run drops them with Allow via in
+/// pad.
+pub fn rigid_stops(board: &BoardItems, l: usize, net: &str) -> Option<Obstacles> {
     let mut built = Built::new(board);
     for r in board.still_vias(l) {
         let via = &board.layer(l).vias[r.index];
@@ -1455,15 +1448,14 @@ mod tests {
     #[test]
     fn a_rigid_outline_s_stops_are_the_rings_of_its_net_s_vias_standing_still() {
         let board = board(vec![busy("F.Cu", 0)], &["moving"]);
-        let stops = rigid_stops(&board, 0, "GND", false).expect("a still GND via");
+        let stops = rigid_stops(&board, 0, "GND").expect("a still GND via");
         // Not the moving GND via, nor the SIG via, nor any pad of GND.
         assert_eq!(sources(&stops), vec![(Source::ViaRing, 1)]);
         // Its ring may touch the via's, not overlap it.
         let (distance, _) = stops.signed_distance(&[V2::new(9.3, 7.0)], f64::INFINITY);
         assert!(distance[0].abs() < 1e-12, "{distance:?}");
         answers_as_owned(&board, &stops);
-        assert!(rigid_stops(&board, 0, "GND", true).is_none());
-        assert!(rigid_stops(&board, 0, "HV", false).is_none());
+        assert!(rigid_stops(&board, 0, "HV").is_none());
     }
 
     /// Three busy layers, the through via "moving" moving, and a blind

@@ -63,17 +63,22 @@
 //! moves the whole body back, its translation and its turn
 //! (`problem::Layout::variables_back`). What only stops a rigid member
 //! (`members::Rigid::stops`), the outside of where the zones of its net
-//! connect it and the rings of its net's vias standing still, is judged
-//! both ways: an edge as its static copper is, and each vertex as a moving
-//! via's centre is, obstacle by obstacle, by its distance to each
-//! (`state::Shared::stopped_deeper`), so that a vertex that starts outside
-//! a zone goes no further out, and none goes newly out.
+//! connect it, is judged both ways: an edge as its static copper is, and
+//! each vertex as a moving via's centre is, obstacle by obstacle, by its
+//! distance to each (`state::Shared::stopped_deeper`), so that a vertex
+//! that starts outside a zone goes no further out, and none goes newly
+//! out.
 //!
 //! A rigid member's ring sees only copper near its edge, so a burst that
 //! ends with a point wholly inside a moving outline (`outlines::holdings`)
-//! that the outline did not hold at the burst's start moves both back as a
-//! crossing does: the body, and the member's vertex or the via that holds
-//! the point. A static point moves the body back alone.
+//! that the outline did not hold at the burst's start, or holds deeper
+//! than it did, moves both back as a crossing does: the body, and the
+//! member's vertex or the via that holds the point. A static point moves
+//! the body back alone. A via of the outline's net that its outline may
+//! not cover is such a point by how far its ring reaches into the pad's
+//! copper, held to how deep it started the run, not the burst
+//! (`outlines::PadStops::start`), as the pads' stop terms hold it, so that
+//! it may leave the pad it starts in and come back no deeper.
 //!
 //! A crossing between two members, a via and a member or two vias moves
 //! back both sides: a member or via that a via newly or more deeply enters
@@ -213,8 +218,8 @@ pub struct Check {
     free_before: FreeDistances,
     stopped_before: FreeDistances,
     /// What each outline holds at the burst's start, each by its outline,
-    /// ascending (`outlines::holdings`).
-    held_before: Vec<(usize, Held)>,
+    /// ascending, and how deep (`outlines::holdings`).
+    held_before: Vec<((usize, Held), f64)>,
     vias_from: usize,
     /// The burst's start, flat.
     start: Vec<f64>,
@@ -278,12 +283,21 @@ impl Check {
             shared.via_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut free));
         let stopped_before =
             shared.stop_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut stopped));
-        let mut held_before: Vec<(usize, Held)> = shared
+        // A via of an outline's net is held to where it started the run,
+        // as the pads' stop terms hold it.
+        let mut held_before: Vec<((usize, Held), f64)> = shared
             .holdings(starts, &flat_start, positions, INSIDE_TOLERANCE)
             .into_iter()
-            .map(|h| (h.outline, h.held))
+            .filter(|h| !h.held.of_its_net())
+            .map(|h| ((h.outline, h.held), h.depth))
+            .chain(
+                shared
+                    .pad_stops
+                    .iter()
+                    .flat_map(|stops| stops.start().iter().copied()),
+            )
             .collect();
-        held_before.sort_unstable();
+        held_before.sort_unstable_by_key(|&(key, _)| key);
         let vias_from = flat_start.len() - 2 * positions.len();
         Self {
             shared,
@@ -460,7 +474,11 @@ impl Check {
             counts[i] += 1;
         }
         for h in shared.holdings(&polylines, &flat, &centres, INSIDE_TOLERANCE) {
-            if self.held_before.binary_search(&(h.outline, h.held)).is_ok() {
+            let before = self
+                .held_before
+                .binary_search_by_key(&(h.outline, h.held), |&(key, _)| key)
+                .map_or(f64::INFINITY, |at| self.held_before[at].1);
+            if h.depth >= before - DEEPER_ROUND_OFF {
                 continue;
             }
             let ring = shared.outlines[h.outline].rings[0];
@@ -475,8 +493,8 @@ impl Check {
                         back[*i] = true;
                     }
                 }
-                Held::Via(k) => back[layout.via_index[k]] = true,
-                Held::Static { .. } => {}
+                Held::Via(k) | Held::OwnVia { via: k, .. } => back[layout.via_index[k]] = true,
+                Held::Static { .. } | Held::StillVia { .. } => {}
             }
             counts[ring] += 1;
         }

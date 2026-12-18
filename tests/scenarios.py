@@ -25,6 +25,7 @@ from kibends.obstacles import (
     build_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
+    own_net_stops,
 )
 from kibends.optimize import BodyInput, Outline
 from kibends.pair_blocks import PairInput
@@ -1160,15 +1161,13 @@ class BodyBoard:
         geometry: BaseGeometry,
         *,
         zones: Sequence[ViaZone] = (),
-        allow_via_in_pad: bool = False,
+        pad: bool = False,
     ) -> Outline:
-        """`geometry`, copper of `net` a body carries, in its field, held
-        by `zones` and stopped by its net's vias standing still unless
-        `allow_via_in_pad`."""
+        """`geometry`, copper of `net` a body carries, a `pad`'s or else a
+        copper shape's, in its field, held by `zones` and, a pad's, stopped
+        by its net's vias standing still."""
         field = build_rigid_obstacles(self.snapshot, net, board=self.board)
-        own_net = build_rigid_stops(
-            self.snapshot, net, allow_via_in_pad=allow_via_in_pad, board=self.board
-        )
+        own_net = build_rigid_stops(self.snapshot, net, board=self.board)
         return Outline(
             description,
             net,
@@ -1178,6 +1177,7 @@ class BodyBoard:
             field,
             zones=tuple(zones),
             own_net=own_net,
+            pad=pad,
         )
 
     def body(
@@ -1189,24 +1189,17 @@ class BodyBoard:
         graphics: Sequence[Graphic] = (),
         turns: bool = True,
         zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
-        allow_via_in_pad: bool = False,
     ) -> BodyInput:
         """A body of `pads` and `graphics` carrying `ends`, each outline
-        held by the `zones` of its net and, unless `allow_via_in_pad`,
-        stopped by its net's vias."""
+        held by the `zones` of its net and each pad's stopped by its net's
+        vias."""
         copper = [
-            *((f"pad {p.name}", p.net, p.shape) for p in pads if p.shape),
-            *((g.description, g.net, g.geometry) for g in graphics),
+            *((f"pad {p.name}", p.net, p.shape, True) for p in pads if p.shape),
+            *((g.description, g.net, g.geometry, False) for g in graphics),
         ]
         outlines = [
-            self.outline(
-                name,
-                net,
-                geometry,
-                zones=zones.get(net, ()),
-                allow_via_in_pad=allow_via_in_pad,
-            )
-            for name, net, geometry in copper
+            self.outline(name, net, geometry, zones=zones.get(net, ()), pad=pad)
+            for name, net, geometry, pad in copper
         ]
         return BodyInput(description, tuple(outlines), tuple(ends), turns)
 
@@ -1223,6 +1216,8 @@ class BodiesScenario:
     drawn: tuple[tuple[Pad, ...], ...] = ()
     """Each body's pads as drawn."""
     vias: tuple[ViaInput, ...] = ()
+    allow_via_in_pad: bool = False
+    """Whether a pad and a via of its net may overlap."""
 
 
 OTHER_PAD = (2.0, 1.9)
@@ -1482,18 +1477,31 @@ def l_pad_part() -> BodiesScenario:
 
 VIA_BESIDE = (4.0, 0.0)
 """A static via of net A beside pad 1 of `pad_to_via`'s part, mm."""
+PAD_TO_VIA_AT = (6.5, 0.0)
+"""Where `pad_to_via`'s part starts, mm: its pad 1 clear of the via."""
+OVER_THE_VIA = (5.0, 0.0)
+"""Where `pad_to_via`'s part starts over the via, mm: its pad 1 holds it."""
 
 
-def pad_to_via() -> BodiesScenario:
-    """A 0603 part at (5, 0), not turned, whose pad 1, of net A, has a
+def pad_to_via(
+    centre: Point2 = PAD_TO_VIA_AT, *, allow_via_in_pad: bool = False
+) -> BodiesScenario:
+    """A 0603 part at `centre`, not turned, whose pad 1, of net A, has a
     short chain to a static via of net A at VIA_BESIDE, and whose pad 2
-    has no chain: the chain pulls the pad's anchor onto the via."""
-    pads = part_0603("R1", ("A", "B"), (5.0, 0.0), 0.0)
+    has no chain: the chain pulls the pad's anchor toward the via, onto it
+    if `allow_via_in_pad`."""
+    pads = part_0603("R1", ("A", "B"), centre, 0.0)
     via = Via("v", "A", VIA_BESIDE, VIA_DIAMETER, VIA_DRILL, ("F.Cu", "B.Cu"))
     board = BodyBoard.of(body_board(pads, vias=(via,)), [p.id for p in pads])
     chains = (board.chain("to via", "A", VIA_BESIDE, pads[0].position),)
     body = board.body("R1", pads, (ChainEnd(0, True),))
-    return BodiesScenario("pad-to-via", chains, (body,), drawn=(pads,))
+    return BodiesScenario(
+        "pad-to-via",
+        chains,
+        (body,),
+        drawn=(pads,),
+        allow_via_in_pad=allow_via_in_pad,
+    )
 
 
 def chained_parts() -> BodiesScenario:
@@ -1518,11 +1526,12 @@ FAN_WIDTH = 0.5
 width pulls the via onto its pad's anchor."""
 
 
-def fan_out_to_part() -> BodiesScenario:
+def fan_out_to_part(*, allow_via_in_pad: bool = False) -> BodiesScenario:
     """A 0603 part at (5, 0), not turned, between chain "in" of net A from
     (0, 0) to a moving via at FAN_VIA, chain "fan", FAN_WIDTH wide, from
     the via to pad 1's anchor, and chain "out" of net B from pad 2's anchor
-    to (10, 0): the via and the part carry the two ends of "fan"."""
+    to (10, 0): the via and the part carry the two ends of "fan", which
+    pulls the via onto pad 1 if `allow_via_in_pad`."""
     pads = part_0603("R1", ("A", "B"), (5.0, 0.0), 0.0)
     via = Via("v", "A", FAN_VIA, VIA_DIAMETER, VIA_DRILL, ("F.Cu", "B.Cu"))
     snapshot = body_board(pads, vias=(via,))
@@ -1542,7 +1551,12 @@ def fan_out_to_part() -> BodiesScenario:
     )
     body = board.body("R1", pads, (ChainEnd(1, True), ChainEnd(2, False)))
     return BodiesScenario(
-        "fan-out-to-part", chains, (body,), drawn=(pads,), vias=(moving,)
+        "fan-out-to-part",
+        chains,
+        (body,),
+        drawn=(pads,),
+        vias=(moving,),
+        allow_via_in_pad=allow_via_in_pad,
     )
 
 
@@ -1659,56 +1673,154 @@ def sliding_pad(
     zones: Sequence[ViaZone] = (),
     shape: bool = False,
     allow_via_in_pad: bool = False,
+    start: Point2 = SLIDE_FROM,
+    also: Sequence[Pad] = (),
 ) -> BodiesScenario:
-    """A body of one BIG_PAD pad of net A at SLIDE_FROM, or with `shape` a
-    copper shape of net A as large, carrying the last end of chain "in", on
-    B.Cu from SLIDE_TO, which pulls the pad over IN_THE_WAY; on a board
-    holding the static `pads`, `vias` and `tracks`, with `cutouts`. The
-    `zones` of net A hold it, and the vias of net A stop it unless
-    `allow_via_in_pad`."""
-    pad = big_pad("R1-1", "A", SLIDE_FROM)
-    copper = (
-        Graphic(
-            "copper shape", "A", rect(SLIDE_FROM, 0.0, (0.0, 0.0), BIG_PAD), id="shape"
-        )
-        if shape
-        else None
-    )
+    """A body of one BIG_PAD pad of net A at `start`, or with `shape` a
+    copper shape of net A as large, and the pads `also`, carrying the last
+    end of chain "in", on B.Cu from SLIDE_TO, which pulls the pad's centre
+    there, over IN_THE_WAY from SLIDE_FROM; on a board holding the static
+    `pads`, `vias` and `tracks`, with `cutouts`. The `zones` of net A hold
+    it, and the vias of net A stop it unless `allow_via_in_pad`."""
+    pad = big_pad("R1-1", "A", start)
+    outline = rect(start, 0.0, (0.0, 0.0), BIG_PAD)
+    copper = Graphic("copper shape", "A", outline, id="shape") if shape else None
+    own = (*(() if copper else (pad,)), *also)
     snapshot = body_board(
-        (*(() if copper else (pad,)), *pads),
+        (*own, *pads),
         tracks,
         vias,
         () if copper is None else (copper,),
         cutouts=cutouts,
     )
-    board = BodyBoard.of(snapshot, [pad.id if copper is None else copper.id])
-    chain = selected("in", "A", FreeSpace(), SLIDE_TO, SLIDE_FROM, layer="B.Cu")
+    board = BodyBoard.of(
+        snapshot, [*(p.id for p in own), *(() if copper is None else (copper.id,))]
+    )
+    chain = selected("in", "A", FreeSpace(), SLIDE_TO, start, layer="B.Cu")
     body = board.body(
         "R1",
-        () if copper else (pad,),
+        own,
         (ChainEnd(0, True),),
         graphics=() if copper is None else (copper,),
         zones={"A": zones},
+    )
+    return BodiesScenario(
+        "sliding-pad",
+        (chain,),
+        (body,),
+        drawn=((pad, *also),),
         allow_via_in_pad=allow_via_in_pad,
     )
-    return BodiesScenario("sliding-pad", (chain,), (body,), drawn=((pad,),))
 
 
-def via_onto_pad(pad: Pad | None = None, start: Point2 = VIA_ABOVE) -> BodiesScenario:
-    """A body of `pad`, else of one BIG_PAD pad of net A at BIG_PAD_AT,
-    carrying nothing, and a moving via of net V at `start` joining a B.Cu
-    chain from (0, 0) to one on to (10, 0): their straight line runs
-    through the pad's middle."""
-    pad = pad or big_pad("R1-1", "A", BIG_PAD_AT)
-    board = BodyBoard.of(body_board((pad,)), [pad.id])
-    via = through_via("v", "V", start)
-    chains = (
-        selected("V left", "V", FreeSpace(), (0.0, 0.0), start, layer="B.Cu"),
-        selected("V right", "V", FreeSpace(), start, (10.0, 0.0), layer="B.Cu"),
+def via_chains(net: str, start: Point2) -> tuple[ChainInput, ChainInput]:
+    """A B.Cu chain of `net` from (0, 0) to a via at `start` and one on to
+    (10, 0)."""
+    return (
+        selected(f"{net} left", net, FreeSpace(), (0.0, 0.0), start, layer="B.Cu"),
+        selected(f"{net} right", net, FreeSpace(), start, (10.0, 0.0), layer="B.Cu"),
     )
-    body = board.body("R1", (pad,))
+
+
+def via_onto_pad(
+    pad: Pad | None = None,
+    start: Point2 = VIA_ABOVE,
+    net: str = "V",
+    *,
+    shape: bool = False,
+    also: Sequence[Pad] = (),
+) -> BodiesScenario:
+    """A body of `pad`, else of one BIG_PAD pad of net A at BIG_PAD_AT, or
+    with `shape` of a copper shape of its net and outline, and of the pads
+    `also`, carrying nothing, and a moving via of `net` at `start` joining
+    the `via_chains`: their straight line runs through the pad's middle."""
+    pad = pad or big_pad("R1-1", "A", BIG_PAD_AT)
+    assert pad.shape is not None
+    copper = Graphic("copper shape", pad.net, pad.shape, id="shape")
+    pads = (*(() if shape else (pad,)), *also)
+    graphics = (copper,) if shape else ()
+    moving = [item.id for item in (*pads, *graphics)]
+    board = BodyBoard.of(body_board(pads, graphics=graphics), moving)
+    via = through_via("v", net, start)
+    body = board.body("R1", pads, graphics=graphics)
     return BodiesScenario(
-        "via-onto-pad", chains, (body,), drawn=((pad,),), vias=(joining(via, 0),)
+        "via-onto-pad",
+        via_chains(net, start),
+        (body,),
+        drawn=((pad, *also),),
+        vias=(joining(via, 0),),
+    )
+
+
+PAD_OVER_VIA_AT = (5.0, 2.0)
+"""Where `via_in_pad`'s pad lies, mm: its bottom edge 1 mm above the
+`via_chains`' straight line."""
+VIA_IN_PAD = (5.0, 1.5)
+"""Where `via_in_pad`'s via starts, mm: inside its pad, 0.5 mm above its
+bottom edge."""
+
+
+def via_in_pad(*, still: bool = False) -> BodiesScenario:
+    """A BIG_PAD pad of net A at PAD_OVER_VIA_AT and a moving via of net A
+    at VIA_IN_PAD inside it, which the `via_chains` pull out of its bottom
+    edge. The pad is a body's, carrying nothing, or with `still` stands
+    still and stops the via as `own_net_stops` gives it."""
+    pad = big_pad("R1-1", "A", PAD_OVER_VIA_AT)
+    if not still:
+        return replace(via_onto_pad(pad, VIA_IN_PAD, "A"), name="via-in-pad")
+    snapshot = body_board((pad,))
+    via = through_via("v", "A", VIA_IN_PAD)
+    moving = replace(joining(via, 0), own_net=own_net_stops([snapshot], via))
+    return BodiesScenario(
+        "via-in-still-pad", via_chains("A", VIA_IN_PAD), (), vias=(moving,)
+    )
+
+
+PULLED_ANCHOR = (5.0, 4.0)
+"""Where `pulled_over_via`'s anchor pad lies, mm."""
+PULLED_FROM = (9.0, 4.0)
+"""Where `pulled_over_via`'s chain pulls its anchor pad, mm: 4 mm along +x."""
+
+
+def pulled_over_via(
+    pads: Sequence[Pad],
+    via_at: Point2,
+    *,
+    still: bool = False,
+    pull_from: Point2 = PULLED_FROM,
+    allow_via_in_pad: bool = False,
+) -> BodiesScenario:
+    """A body of `pads`, of net A, and a 0.6 mm square pad of net B at
+    PULLED_ANCHOR carrying the last end of a chain from `pull_from`, which
+    pulls the body toward it; and a via of net A at `via_at`, moving
+    between two B.Cu chains of net A level with it, or with `still`
+    standing still. The body only translates."""
+    square = rect(PULLED_ANCHOR, 0.0, (0.0, 0.0), (0.6, 0.6))
+    anchor = smd_pad("R1-3", "B", PULLED_ANCHOR, 0.0, (0.0, 0.0), square)
+    own = (*pads, anchor)
+    via = through_via("v", "A", via_at)
+    snapshot = body_board(own, vias=(via,) if still else ())
+    board = BodyBoard.of(snapshot, [p.id for p in own])
+    pull = board.chain("pull", "B", pull_from, PULLED_ANCHOR)
+    body = board.body("R1", own, (ChainEnd(0, True),), turns=False)
+    if still:
+        chains: tuple[ChainInput, ...] = (pull,)
+        vias: tuple[ViaInput, ...] = ()
+    else:
+        _, y = via_at
+        chains = (
+            pull,
+            selected("A left", "A", FreeSpace(), (0.0, y), via_at, layer="B.Cu"),
+            selected("A right", "A", FreeSpace(), via_at, (10.0, y), layer="B.Cu"),
+        )
+        vias = (joining(via, 1),)
+    return BodiesScenario(
+        "pulled-over-via",
+        chains,
+        (body,),
+        drawn=(tuple(pads),),
+        vias=vias,
+        allow_via_in_pad=allow_via_in_pad,
     )
 
 

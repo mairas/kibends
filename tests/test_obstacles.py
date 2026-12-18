@@ -662,7 +662,6 @@ class TestRigidObstacles:
         assert by_description(stops) == {"via still": pytest.approx(0.3)}
         distance, _ = stops.signed_distance(points((3.3, 0)))
         assert distance[0] == pytest.approx(0.0, abs=NM_TOLERANCE)
-        assert build_rigid_stops(snap, NET, allow_via_in_pad=True, moving={"p"}) is None
         assert build_rigid_stops(snap, "HV", moving={"p"}) is None
 
 

@@ -122,18 +122,30 @@ pub struct Bend {
 }
 
 /// What makes a member rigid: the body whose pose carries it whole
-/// (`optimize::problem::Body`), the gap it keeps from the other net of
-/// its diff pair where that is narrower than the netclass clearance, and
-/// what only stops it.
+/// (`optimize::problem::Body`), the pad whose copper it rings, if any,
+/// the gap it keeps from the other net of its diff pair where that is
+/// narrower than the netclass clearance, what only stops it, and the vias
+/// of its net standing still that its pad may not cover.
 #[derive(Clone)]
 pub struct Rigid {
     pub body: usize,
+    /// The pad whose copper it rings, a number its pad's other rings share
+    /// and no other pad's; None for a copper shape's or text's. A via of
+    /// its net is judged against each pad's rings apart, and against no
+    /// copper shape or text (`optimize::outlines`).
+    pub pad: Option<usize>,
     pub pair: Option<PairGap>,
     /// What stands still and only stops it, without repelling it, each of
     /// its vertices as a moving via's centre: the outside of where the
-    /// zones of its net connect it, and the rings of its net's vias; None
-    /// if nothing does.
+    /// zones of its net connect it; None if nothing does.
     pub stops: Option<Arc<dyn Field>>,
+    /// The rings of its net's vias standing still, each its centre
+    /// inflated by its radius (`field::build::rigid_stops`), which its
+    /// pad's copper may not newly overlap nor overlap deeper than it
+    /// started, held there by the pads' stop terms
+    /// (`optimize::outlines::PadStops`); None if none, for no pad's ring,
+    /// or with Allow via in pad.
+    pub own_net: Option<Arc<dyn Field>>,
 }
 
 /// A chain, or a coupled section as its centreline, or a rigid outline of
@@ -203,6 +215,12 @@ impl Member {
     /// (`Rigid::stops`).
     pub fn stops(&self) -> Option<&Arc<dyn Field>> {
         self.rigid.as_ref().and_then(|r| r.stops.as_ref())
+    }
+
+    /// The rings of its net's vias standing still that its outline may
+    /// not cover, if it is rigid and has some (`Rigid::own_net`).
+    pub fn own_net(&self) -> Option<&Arc<dyn Field>> {
+        self.rigid.as_ref().and_then(|r| r.own_net.as_ref())
     }
 
     /// Whether it and `other` are rigid members of one body.
@@ -933,7 +951,9 @@ mod tests {
                 nets: vec![other.into()],
                 gap,
             }),
+            pad: None,
             stops: None,
+            own_net: None,
         });
         member
     }

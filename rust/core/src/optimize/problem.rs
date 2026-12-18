@@ -29,7 +29,11 @@
 //! A burst's objective (`Objective`) takes the problem's variables, lays
 //! them out into the members' polylines and the vias' centres (`Layout`),
 //! a rigid body's points by its pose (`Body`), and keeps what it searched
-//! between evaluations (`Lookups`). Each evaluation counts in `stats`.
+//! between evaluations (`Lookups`). Each evaluation counts in `stats`. It
+//! adds to the problem's energy the stop terms between the pads of moving
+//! bodies and the vias of their nets, the clearance hinge alone, whose
+//! limits are where the run started (`outlines::PadStops`); a problem
+//! without bodies has none, and its energy is the problem's to the bit.
 
 use std::sync::Arc;
 
@@ -46,6 +50,8 @@ use crate::seen::Seen;
 use crate::stats;
 use crate::vias::pairs::ViaPairs;
 use crate::vias::sight::{ViaSight, ViaSmooth};
+
+use super::outlines::PadStops;
 
 /// A moving via of a problem: its diameter, which weighs its terms, its
 /// static field and what only stops it.
@@ -93,6 +99,13 @@ pub struct Problem {
     pub repel: ViaSight,
     /// What the vias' stops see of each other.
     pub stop: ViaSight,
+    /// Per via, the rigid members of its net's pads on a layer it reaches,
+    /// and its radius: its ring may not newly overlap any of those pads,
+    /// each judged apart with its rings (`members::Rigid::pad`), nor
+    /// overlap one deeper than it started; none with Allow via in pad. The
+    /// pads' stop terms hold them (`outlines::PadStops`), and the checks
+    /// judge them by area (`outlines`).
+    pub own_pads: Vec<Vec<(usize, f64)>>,
     /// The pairwise term, None without a pair, so that the energy is the
     /// one without ground vias term for term.
     pub pairs: Option<Arc<ViaPairs>>,
@@ -599,6 +612,9 @@ pub struct Objective {
     pub seen: Arc<Seen>,
     pub layout: Layout,
     pub masks: Vec<Vec<bool>>,
+    /// The stop terms between moving pads and the vias of their nets,
+    /// None without any.
+    pub pad_stops: Option<Arc<PadStops>>,
 }
 
 impl Objective {
@@ -612,9 +628,13 @@ impl Objective {
         stats::evaluated();
         let (polylines, positions) = self.layout.unflatten(x);
         let masks: Vec<&[bool]> = self.masks.iter().map(Vec::as_slice).collect();
-        let energy =
-            self.problem
-                .total(&refs(&polylines), &positions, &masks, &self.seen, lookups)?;
+        let lines = refs(&polylines);
+        let mut energy = self
+            .problem
+            .total(&lines, &positions, &masks, &self.seen, lookups)?;
+        if let Some(stops) = &self.pad_stops {
+            stops.add_to(&lines, &positions, &mut energy);
+        }
         Ok((
             energy.value,
             self.layout
@@ -834,6 +854,7 @@ mod tests {
             ],
             repel: ViaSight::new(&rings, &none, 3),
             stop: ViaSight::new(&none, &none, 3),
+            own_pads: none.clone(),
             pairs: Some(Arc::new(pairs)),
             params: params(),
         };
@@ -919,16 +940,20 @@ mod tests {
         let mut outline = chain("P", 0.0, Arc::new(FreeSpace));
         outline.rigid = Some(crate::members::Rigid {
             body: 0,
+            pad: None,
             pair: None,
             stops: None,
+            own_net: None,
         });
         let members = &mut given.problem.members.members;
         members.push(outline.clone());
         members.push(Member {
             rigid: Some(crate::members::Rigid {
                 body: 1,
+                pad: None,
                 pair: None,
                 stops: None,
+                own_net: None,
             }),
             ..outline
         });
@@ -1140,8 +1165,10 @@ mod tests {
         let pad = |net: &str, stops: Option<Arc<dyn Field>>| Member {
             rigid: Some(Rigid {
                 body: 0,
+                pad: None,
                 pair: None,
                 stops,
+                own_net: None,
             }),
             ..chain(net, 0.0, post.clone())
         };
@@ -1156,6 +1183,7 @@ mod tests {
             vias: vec![],
             repel: ViaSight::new(&[], &[], 4),
             stop: ViaSight::new(&[], &[], 4),
+            own_pads: vec![],
             pairs: None,
             params: params(),
         };
@@ -1191,6 +1219,7 @@ mod tests {
             seen: Arc::new(seen),
             layout,
             masks: energy_masks,
+            pad_stops: None,
         };
         let body = &objective.layout.bodies[0];
         let mut x = start_of(&objective.layout, &[]);
