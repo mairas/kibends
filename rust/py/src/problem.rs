@@ -181,11 +181,12 @@ impl Member {
     /// weighed by the spacing; weighed by width as `weighs_as` wide, none
     /// for its track width (`kibends_core::members::Member::weighs_as`).
     /// With `body`, a rigid outline of a footprint's copper that body
-    /// carries whole, keeping `pair`'s gap, if given, from copper of its
-    /// other net, and stopped by `stops`, if given
-    /// (`kibends_core::members::Rigid`).
+    /// carries whole, a ring of the pad numbered `pad`, if given, keeping
+    /// `pair`'s gap, if given, from copper of its other net, stopped by
+    /// `stops`, if given, and its pad not covering the vias of its net
+    /// `own_net` holds, if given (`kibends_core::members::Rigid`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None, own_net = None, pad = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -202,6 +203,8 @@ impl Member {
         body: Option<usize>,
         pair: Option<(String, f64)>,
         stops: Option<FieldArg>,
+        own_net: Option<FieldArg>,
+        pad: Option<usize>,
     ) -> PyResult<Self> {
         let parts = if section.is_some() { 2 } else { 1 };
         if body.is_none() && pair.is_some() {
@@ -209,7 +212,7 @@ impl Member {
                 "only a rigid outline keeps a pair's gap",
             ));
         }
-        if body.is_none() && stops.is_some() {
+        if body.is_none() && (stops.is_some() || own_net.is_some() || pad.is_some()) {
             return Err(PyValueError::new_err("only a rigid outline has stops"));
         }
         if body.is_some() && section.is_some() {
@@ -242,11 +245,13 @@ impl Member {
                 weight: 1.0,
                 rigid: body.map(|body| members::Rigid {
                     body,
+                    pad,
                     pair: pair.map(|(net, gap)| PairGap {
                         nets: vec![net],
                         gap,
                     }),
                     stops: stops.map(|s| s.0),
+                    own_net: own_net.map(|s| s.0),
                 }),
             },
         })
@@ -966,13 +971,16 @@ impl Problem {
     /// names at those distances, each moving via with its `diameter`, its
     /// static `fields` and its `stops`, what the vias' full terms see
     /// (`repel`) and what their stops see (`stop`), the pairwise term
-    /// `pairs` and the energy's `params`. With `weight_by_width`, its
+    /// `pairs` and the energy's `params`. Each via may not cover the pads
+    /// of its net whose members `own_pads` names for it, at its radius,
+    /// each pad apart; none without it (`kibends_core::optimize::problem::
+    /// Problem::own_pads`). With `weight_by_width`, its
     /// members and vias are weighed by width, each via by the members
     /// whose ends `carried` lists for it and each rigid member by those
     /// `bodies` lists for its body
     /// (`kibends_core::optimize::problem::Problem::weigh_by_width`).
     #[new]
-    #[pyo3(signature = (members, rings, diameters, fields, stops, repel, stop, pairs, params, carried = Vec::new(), weight_by_width = false, bodies = Vec::new()))]
+    #[pyo3(signature = (members, rings, diameters, fields, stops, repel, stop, pairs, params, carried = Vec::new(), weight_by_width = false, bodies = Vec::new(), own_pads = Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         members: PyRef<'_, Members>,
@@ -987,9 +995,16 @@ impl Problem {
         carried: Vec<Vec<usize>>,
         weight_by_width: bool,
         bodies: Vec<Vec<usize>>,
+        own_pads: Vec<BTreeMap<usize, f64>>,
     ) -> PyResult<Self> {
         let count = members.inner.len();
         let vias = diameters.len();
+        let own_pads = if own_pads.is_empty() {
+            vec![Vec::new(); vias]
+        } else {
+            check_count("vias' own pads", own_pads.len(), vias)?;
+            rings_of(&own_pads, count)?
+        };
         for (what, got) in [
             ("rings", rings.len()),
             ("via fields", fields.len()),
@@ -1021,6 +1036,7 @@ impl Problem {
             vias,
             repel: repel.inner.clone(),
             stop: stop.inner.clone(),
+            own_pads,
             pairs: pairs.map(|p| p.inner.clone()),
             params: params.0,
         };

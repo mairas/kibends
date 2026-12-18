@@ -978,6 +978,8 @@ impl Shared {
                 Held::Static { part, item, .. } => {
                     (Subject::Member(ring), Against::Covered, Some((part, item)))
                 }
+                // What only stops a body is no clearance a user sees.
+                Held::OwnVia { .. } | Held::StillVia { .. } => continue,
             };
             match deepest
                 .iter_mut()
@@ -1034,8 +1036,8 @@ impl Shared {
             let ring = self.outlines[h.outline].rings[0];
             match h.held {
                 Held::Shown(v) => entered.insert((ring, of[v])),
-                Held::Via(k) => entered.insert((ring, count + k)),
-                Held::Static { .. } => false,
+                Held::Via(k) | Held::OwnVia { via: k, .. } => entered.insert((ring, count + k)),
+                Held::Static { .. } | Held::StillVia { .. } => false,
             };
         }
         entered
@@ -1225,7 +1227,11 @@ impl State {
             }
         }
         let spacing = setup.settings.spacing;
-        let outlines = outlines::outlines(&setup.energy.members.members, &setup.energy.rings);
+        let outlines = outlines::outlines(
+            &setup.energy.members.members,
+            &setup.energy.rings,
+            &setup.energy.own_pads,
+        );
         let mut stopped = Vec::new();
         let mut stopped_parts = Vec::new();
         for (i, member) in setup.energy.members.members.iter().enumerate() {
@@ -2302,6 +2308,7 @@ mod tests {
                 .collect(),
             repel: ViaSight::new(&none, &none, count),
             stop: ViaSight::new(&none, &none, count),
+            own_pads: none.clone(),
             pairs: None,
             params: params(),
         };
@@ -4657,8 +4664,10 @@ mod tests {
             weight: 1.0,
             rigid: body.map(|body| crate::members::Rigid {
                 body,
+                pad: None,
                 pair: None,
                 stops: None,
+                own_net: None,
             }),
         }
     }
@@ -4676,6 +4685,8 @@ mod tests {
         /// Moving vias, each its start and the members whose rings it
         /// reaches, and how far.
         vias: Vec<(V2, Vec<(usize, f64)>)>,
+        /// Which via may not cover which member, at its radius.
+        own_pads: Vec<(usize, usize, f64)>,
     }
 
     impl Parts {
@@ -4707,6 +4718,10 @@ mod tests {
         fn state(self, settings: Settings) -> State {
             let count = self.members.len();
             let none: Vec<Vec<(usize, f64)>> = self.vias.iter().map(|_| vec![]).collect();
+            let mut own_pads = none.clone();
+            for &(k, i, r) in &self.own_pads {
+                own_pads[k].push((i, r));
+            }
             let vias: Vec<ViaSetup> = self
                 .vias
                 .iter()
@@ -4731,6 +4746,7 @@ mod tests {
                     .collect(),
                 repel: ViaSight::new(&none, &none, count),
                 stop: ViaSight::new(&none, &none, count),
+                own_pads,
                 pairs: None,
                 params: params(),
             };
@@ -4759,6 +4775,7 @@ mod tests {
                 turns,
             }],
             vias: vec![],
+            own_pads: vec![],
         };
         parts.rigid("P", 0, outline(PAD_P, 0.6, 0.5), field.clone());
         parts.rigid("P", 0, outline(PAD_P, 0.2, 0.2), field.clone());
@@ -4970,6 +4987,7 @@ mod tests {
                 turns: true,
             }],
             vias: vec![],
+            own_pads: vec![],
         };
         parts.rigid("P", 0, outline(PAD_P, 0.6, 0.5), disc.clone());
         parts.rigid("Q", 0, outline(PAD_Q, 0.6, 0.5), disc.clone());
@@ -4998,6 +5016,7 @@ mod tests {
                 setups: vec![],
                 bodies: vec![BodySetup::default()],
                 vias: vec![],
+                own_pads: vec![],
             };
             parts.rigid(
                 "P",
@@ -5075,8 +5094,10 @@ mod tests {
             setups: vec![],
             bodies: vec![BodySetup::default()],
             vias: vec![],
+            own_pads: vec![],
         };
         parts.rigid("P", 0, outline(V2::default(), 2.0, 2.0), field);
+        parts.members[0].rigid.as_mut().expect("rigid").pad = Some(0);
         parts
     }
 
@@ -5179,6 +5200,113 @@ mod tests {
         let p = parts.state(settings());
         let (moved, _) = moved_back(&p, ABOVE);
         assert_eq!(moved, Vec::<usize>::new());
+    }
+
+    /// `big_pad` that may not cover the ring of each via of its net that
+    /// `own_net` holds.
+    fn owned_pad(own_net: Arc<dyn Field>) -> State {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.members[0].rigid.as_mut().expect("rigid").own_net = Some(own_net);
+        parts.state(settings())
+    }
+
+    #[test]
+    fn a_pad_that_newly_covers_a_via_of_its_net_standing_still_moves_back() {
+        let p = owned_pad(hole_at(ABOVE));
+        let (moved, layout) = moved_back(&p, ABOVE);
+        let body = &layout.bodies[0];
+        assert_eq!(moved, vec![body.translation, body.turn]);
+        // Its edge 0.2 mm into the via's ring, which starts 1.7 mm clear.
+        let (touching, _) = moved_back(&p, V2::new(0.0, 1.9));
+        assert_eq!(touching, vec![body.translation, body.turn]);
+    }
+
+    #[test]
+    fn the_start_names_no_via_of_its_net_a_pad_starts_over() {
+        let p = owned_pad(hole_at(V2::new(0.3, 0.0)));
+        assert_eq!(p.start_inside(INSIDE_TOLERANCE), vec![]);
+    }
+
+    #[test]
+    fn a_pad_over_a_via_of_its_net_standing_still_moves_apart_and_no_deeper() {
+        // The via's centre 0.5 mm inside the pad's right edge.
+        let p = owned_pad(hole_at(V2::new(0.5, 0.0)));
+        let layout = p.layout(p.now.points.clone());
+        let body = &layout.bodies[0];
+        let whole = vec![body.translation, body.turn];
+        // Its ring across the edge, then clear of the pad.
+        assert_eq!(moved_back(&p, V2::new(-0.4, 0.0)).0, Vec::<usize>::new());
+        assert_eq!(moved_back(&p, V2::new(-2.0, 0.0)).0, Vec::<usize>::new());
+        assert_eq!(moved_back(&p, V2::new(0.2, 0.0)).0, whole);
+    }
+
+    #[test]
+    fn a_pad_that_newly_holds_a_moving_via_of_its_net_moves_back_with_it() {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.vias.push((ABOVE, vec![]));
+        parts.own_pads.push((0, 0, 0.3));
+        let p = parts.state(settings());
+        let (moved, layout) = moved_back(&p, ABOVE);
+        let body = &layout.bodies[0];
+        let mut expected = vec![body.translation, body.turn, layout.via_index[0]];
+        expected.sort_unstable();
+        assert_eq!(moved, expected);
+    }
+
+    #[test]
+    fn a_pad_over_a_moving_via_of_its_net_moves_apart_and_no_deeper() {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.vias.push((V2::new(0.5, 0.0), vec![]));
+        parts.own_pads.push((0, 0, 0.3));
+        let p = parts.state(settings());
+        let layout = p.layout(p.now.points.clone());
+        let body = &layout.bodies[0];
+        let mut whole = vec![body.translation, body.turn, layout.via_index[0]];
+        whole.sort_unstable();
+        assert_eq!(moved_back(&p, V2::new(-0.4, 0.0)).0, Vec::<usize>::new());
+        assert_eq!(moved_back(&p, V2::new(0.2, 0.0)).0, whole);
+    }
+
+    /// `big_pad` and, ring 1 of its body and net, a 2 × 2 mm copper of net
+    /// P at `at`: with `pad`, a second pad's, else a copper shape's.
+    fn pad_and(at: V2, pad: Option<usize>) -> Parts {
+        let mut parts = big_pad(Arc::new(FreeSpace));
+        parts.rigid("P", 0, outline(at, 2.0, 2.0), Arc::new(FreeSpace));
+        parts.members[1].rigid.as_mut().expect("rigid").pad = pad;
+        parts
+    }
+
+    #[test]
+    fn a_copper_shape_beside_a_pad_may_cover_a_moving_via_of_its_net() {
+        let mut parts = pad_and(V2::new(0.0, -6.0), None);
+        parts.vias.push((V2::new(0.0, -3.0), vec![]));
+        parts.own_pads.push((0, 0, 0.3));
+        let p = parts.state(settings());
+        assert_eq!(moved_back(&p, V2::new(0.0, 3.0)).0, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_copper_shape_beside_a_pad_may_cover_a_via_of_its_net_standing_still() {
+        let mut parts = pad_and(V2::new(0.0, -6.0), None);
+        parts.members[0].rigid.as_mut().expect("rigid").own_net = Some(hole_at(-ABOVE));
+        let p = parts.state(settings());
+        assert_eq!(moved_back(&p, V2::new(0.0, 3.0)).0, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_via_of_its_net_inside_one_pad_newly_entering_another_moves_back() {
+        // The via's ring 0.9 mm into pad 0, 1.1 mm clear of pad 1; moved,
+        // it is clear of pad 0 and its ring 0.7 mm into pad 1.
+        let mut parts = pad_and(V2::new(0.0, -2.5), Some(1));
+        parts.vias.push((V2::new(0.0, -0.4), vec![]));
+        parts.own_pads.push((0, 0, 0.3));
+        parts.own_pads.push((0, 1, 0.3));
+        let p = parts.state(settings());
+        let (moved, layout) = moved_back(&p, V2::new(0.0, 1.5));
+        let body = &layout.bodies[0];
+        let mut expected = vec![body.translation, body.turn, layout.via_index[0]];
+        expected.sort_unstable();
+        assert_eq!(moved, expected);
     }
 
     /// The outside of the polygon of `corners` as a field that only stops

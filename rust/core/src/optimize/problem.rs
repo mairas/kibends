@@ -93,6 +93,12 @@ pub struct Problem {
     pub repel: ViaSight,
     /// What the vias' stops see of each other.
     pub stop: ViaSight,
+    /// Per via, the rigid members of its net's pads on a layer it reaches,
+    /// and its radius: its ring may not newly overlap any of those pads,
+    /// each judged apart with its rings (`members::Rigid::pad`), nor
+    /// overlap one deeper; none with Allow via in pad. No term holds them:
+    /// the checks judge them by area (`outlines`).
+    pub own_pads: Vec<Vec<(usize, f64)>>,
     /// The pairwise term, None without a pair, so that the energy is the
     /// one without ground vias term for term.
     pub pairs: Option<Arc<ViaPairs>>,
@@ -834,6 +840,7 @@ mod tests {
             ],
             repel: ViaSight::new(&rings, &none, 3),
             stop: ViaSight::new(&none, &none, 3),
+            own_pads: none.clone(),
             pairs: Some(Arc::new(pairs)),
             params: params(),
         };
@@ -919,16 +926,20 @@ mod tests {
         let mut outline = chain("P", 0.0, Arc::new(FreeSpace));
         outline.rigid = Some(crate::members::Rigid {
             body: 0,
+            pad: None,
             pair: None,
             stops: None,
+            own_net: None,
         });
         let members = &mut given.problem.members.members;
         members.push(outline.clone());
         members.push(Member {
             rigid: Some(crate::members::Rigid {
                 body: 1,
+                pad: None,
                 pair: None,
                 stops: None,
+                own_net: None,
             }),
             ..outline
         });
@@ -1140,8 +1151,10 @@ mod tests {
         let pad = |net: &str, stops: Option<Arc<dyn Field>>| Member {
             rigid: Some(Rigid {
                 body: 0,
+                pad: None,
                 pair: None,
                 stops,
+                own_net: None,
             }),
             ..chain(net, 0.0, post.clone())
         };
@@ -1156,6 +1169,7 @@ mod tests {
             vias: vec![],
             repel: ViaSight::new(&[], &[], 4),
             stop: ViaSight::new(&[], &[], 4),
+            own_pads: vec![],
             pairs: None,
             params: params(),
         };

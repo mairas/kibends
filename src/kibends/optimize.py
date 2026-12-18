@@ -34,8 +34,15 @@ ring of no width sees only copper near its edge. What only stops an
 outline (`Outline.stops`) holds each of its vertices as a moving via's
 stops hold its centre: the zones of its net that connect it keep each
 vertex inside them, or no further outside than it started, while the
-outline keeps its own clearance, not theirs. Each body's result is its pose
-as a rigid motion of the board frame, fitted from its drawn to its final
+outline keeps its own clearance, not theirs. Unless Allow via in pad
+(`optimize_chains`), a pad and a via of its net, standing still
+(`Outline.own_net`) or moving, never newly overlap, judged as a moving via
+and a pad standing still are, by area and pad by pad: a via whose ring
+starts in a pad's copper may leave it and goes no deeper into it, and
+enters no other pad of its net (`kibends_core::optimize::outlines`). A
+copper shape or text of a via's net may lie over it, beside a pad of the
+net or not, as standing still it may. Each body's result is its pose as a
+rigid motion of the board frame, fitted from its drawn to its final
 outlines (`results.BodyResult`). Footprint copper takes no attraction,
 which pulls only between vias and plated through-hole pads.
 
@@ -99,7 +106,6 @@ from kibends.obstacles import (
     HOLE_CLEARANCE,
     HOLE_TO_HOLE,
     ChainCentreline,
-    CompositeField,
     containment,
     core_field,
 )
@@ -248,16 +254,21 @@ class Outline:
     to keep: the refill connects copper it reaches only in part, and
     KiCad's DRC reports a connection the fill starves."""
     own_net: ObstacleField | None = None
-    """What of its net stands still and only stops it, as
-    `obstacles.build_rigid_stops` gives it: the rings of its net's vias,
-    unless Allow via in pad."""
+    """The rings of its net's vias standing still, as
+    `obstacles.build_rigid_stops` gives them, which a pad's outline may not
+    newly cover, nor cover deeper, the run dropping them with Allow via in
+    pad (`optimize_chains`)."""
+    pad: bool = False
+    """Whether it is a pad's, which alone a via of its net may not overlap,
+    each pad judged apart, as a pad standing still alone stops a moving via
+    of its net (`obstacles.own_net_stops`); a copper shape or text it may,
+    though a pad of its net lies on its body and layer."""
 
     @property
     def stops(self) -> ObstacleField | None:
         """What only stops it, without repelling it: the outside of where
-        its `zones` connect it on its layer, and `own_net`."""
-        parts = [f for f in (containment(self.zones, self.layer), self.own_net) if f]
-        return CompositeField(parts) if parts else None
+        its `zones` connect it on its layer."""
+        return containment(self.zones, self.layer)
 
     @property
     def rings(self) -> list[FloatArray]:
@@ -309,43 +320,54 @@ def _subdivided(ring: FloatArray, spacing: float) -> FloatArray:
 
 
 def _rigid_outlines(
-    bodies: Sequence[BodyInput], spacing: float, pair_gaps: Mapping[str, float]
+    bodies: Sequence[BodyInput],
+    spacing: float,
+    pair_gaps: Mapping[str, float],
+    allow_via_in_pad: bool,
 ) -> list[RigidOutline]:
     """Each ring of each body's outlines as a rigid member, subdivided to
     the final `spacing`, keeping the gap `pair_gaps` gives its net from the
     other net of its diff pair, but where its pad's own clearance replaces
-    it."""
+    it, and a pad's stopped by its net's vias standing still unless
+    `allow_via_in_pad`. A pad's rings share their pad's number, its
+    outline's place among the bodies' outlines."""
     rigid: list[RigidOutline] = []
-    for b, body in enumerate(bodies):
-        for outline in body.outlines:
-            stops = outline.stops
-            other = complementary_net(outline.net)
-            gap = pair_gaps.get(outline.net)
-            pair = (
-                None
-                if outline.own_clearance or other is None or gap is None
-                else (other, gap)
-            )
-            for ring in outline.rings:
-                points = _subdivided(ring, spacing)
-                rigid.append(
-                    RigidOutline(
-                        ChainCentreline(
-                            outline.description,
-                            outline.net,
-                            0.0,
-                            outline.clearance,
-                            points,
-                        ),
-                        outline.layer,
-                        np.ones(len(points), dtype=bool),
-                        outline.field,
-                        body=b,
-                        pair=pair,
-                        copper=outline.geometry,
-                        stops=stops,
-                    )
+    numbered = (
+        (b, outline) for b, body in enumerate(bodies) for outline in body.outlines
+    )
+    for n, (b, outline) in enumerate(numbered):
+        stops = outline.stops
+        own_net = outline.own_net if outline.pad and not allow_via_in_pad else None
+        pad = n if outline.pad else None
+        other = complementary_net(outline.net)
+        gap = pair_gaps.get(outline.net)
+        pair = (
+            None
+            if outline.own_clearance or other is None or gap is None
+            else (other, gap)
+        )
+        for ring in outline.rings:
+            points = _subdivided(ring, spacing)
+            rigid.append(
+                RigidOutline(
+                    ChainCentreline(
+                        outline.description,
+                        outline.net,
+                        0.0,
+                        outline.clearance,
+                        points,
+                    ),
+                    outline.layer,
+                    np.ones(len(points), dtype=bool),
+                    outline.field,
+                    body=b,
+                    pair=pair,
+                    copper=outline.geometry,
+                    stops=stops,
+                    own_net=own_net,
+                    pad=pad,
                 )
+            )
     return rigid
 
 
@@ -435,6 +457,7 @@ def optimize_chains(
     pair_gaps: Mapping[str, float],
     pairs: Sequence[PairInput] = (),
     bodies: Sequence[BodyInput] = (),
+    allow_via_in_pad: bool = False,
     clock: Callable[[], float] = time.monotonic,
     started: float | None = None,
     static_vias: Sequence[StaticVia] = (),
@@ -459,7 +482,12 @@ def optimize_chains(
     from the other net of its diff pair. `static_vias` are the board's
     vias that are none of `vias`; the problem keeps those its moving vias
     share a layer with. `static_pads` are the plated through-hole pads the
-    pairwise term takes, which every moving via shares a layer with.
+    pairwise term takes, which every moving via shares a layer with. Unless
+    `allow_via_in_pad`, a body's pad and a via of its net never newly
+    overlap, a moving one on a layer it reaches or one standing still
+    (`Outline.own_net`): as a via and a static pad of its net, they may
+    touch, and copper that starts overlapping may move apart and goes no
+    deeper, each pad judged apart.
 
     `stop` is asked in setup after building the problem and after checking
     where the copper starts, and raises `StoppedInSetupError` if it answers
@@ -576,7 +604,7 @@ def optimize_chains(
     set_up = clock()
     junctions(chains)
     blocks = [pair_block(pair, settings.spacing) for pair in pairs]
-    rigid = _rigid_outlines(bodies, settings.spacing, pair_gaps)
+    rigid = _rigid_outlines(bodies, settings.spacing, pair_gaps, allow_via_in_pad)
     everything = [*chains, *(block.chain for block in blocks), *rigid]
     moving_vias = MovingVias(
         everything, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps
@@ -600,6 +628,7 @@ def optimize_chains(
         static_pads,
         rigid=rigid,
         bodies=bodies,
+        allow_via_in_pad=allow_via_in_pad,
     )
     stopped_in_setup()
     if problem.moving:
@@ -768,6 +797,7 @@ def optimize_chains(
             static_pads,
             rigid=rigid,
             bodies=bodies,
+            allow_via_in_pad=allow_via_in_pad,
         )
         members, vias_back = rebuilt.go_on_from(problem)
         logger.info(
@@ -1008,11 +1038,13 @@ def _problem_of(
     *,
     rigid: Sequence[RigidOutline] = (),
     bodies: Sequence[BodyInput] = (),
+    allow_via_in_pad: bool = False,
 ) -> _Problem:
     """The run's problem on its `_layers`: every chain, section, moving
     via and body, the bodies' `rigid` outlines last among the members of
     `vias`, with the `static_vias` that share a layer with a moving via and
-    the `static_pads`."""
+    the `static_pads`; a moving via may not cover a rigid outline of its
+    net's pad unless `allow_via_in_pad`."""
     return _Problem(
         _layers(vias),
         chains,
@@ -1027,6 +1059,7 @@ def _problem_of(
         pair_gaps=vias.pair_gaps,
         rigid=rigid,
         bodies=bodies,
+        allow_via_in_pad=allow_via_in_pad,
     )
 
 
@@ -1148,6 +1181,7 @@ class _Problem:
         pair_gaps: Mapping[str, float],
         rigid: Sequence[RigidOutline] = (),
         bodies: Sequence[BodyInput] = (),
+        allow_via_in_pad: bool = False,
     ) -> None:
         self.vias = list(vias)
         self.rigid_bodies = list(bodies)
@@ -1219,6 +1253,19 @@ class _Problem:
             count,
         )
         self.via_stop = ViaSight([{} for _ in vias], own_net, count)
+        # A via may not cover a body's pad of its net, as a static pad.
+        own_pads = [
+            {}
+            if allow_via_in_pad
+            else {
+                i: via.given.via.diameter / 2
+                for i, m in enumerate(rigid, start=first_rigid)
+                if m.pad is not None
+                and m.centreline.net == via.given.via.net
+                and via.given.via.reaches(m.layer)
+            }
+            for via in vias
+        ]
         self.bodies = [body_of(member) for member in self.members]
         """Each member's own chain (`members.body_of`)."""
         self.params = params
@@ -1240,6 +1287,7 @@ class _Problem:
             [[i for i, _, _ in via.carried] for via in vias],
             settings.weight_by_width,
             [[i for i, _ in ends] for ends in self.body_ends],
+            own_pads,
         )
         """The problem's energy and what its members see of each other
         (`kibends_core::optimize::problem`)."""

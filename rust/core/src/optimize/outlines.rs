@@ -27,13 +27,33 @@
 //! pad's anchor is none of them, and zone fills are no static copper. An
 //! outline's own vertex inside static copper needs no point: the static
 //! field's signed distance finds it.
+//!
+//! Unless Allow via in pad, a pad and a via of its net never newly
+//! overlap, as a moving via and a pad standing still do
+//! (`field::build::own_net_stops`); a copper shape or text may, as
+//! standing still it may. So an outline judges a via of its net pad by
+//! pad, each pad (`Pad`) by its own rings (`members::Rigid::pad`), as
+//! `own_net_stops` judges each pad standing still apart, and against no
+//! ring of a copper shape or text. The via's ring is held by its centre
+//! and its radius, how far the ring reaches into the pad's copper: the
+//! centre's signed distance to the pad's rings, negative where they wind
+//! around it, less the radius. So a via that starts overlapping a pad may
+//! move apart, its ring crossing the edge, and goes no deeper into that
+//! pad, and one that starts apart from a pad never overlaps it, though it
+//! started in another pad of the outline. Those vias are each moving one
+//! whose own pads name the pad's rings (`problem::Problem::own_pads`,
+//! `Held::OwnVia`) and each one standing still that its rings name
+//! (`members::Rigid::own_net`, `Held::StillVia`). What only stops an
+//! outline (`members::Rigid::stops`), the outside of its zones, it holds
+//! no point of, since its own vertices are held inside them.
 
 use std::sync::Arc;
 
-use crate::field::Kind;
 use crate::field::edges::StaticEdges;
+use crate::field::{Field, Kind};
 use crate::geometry::{Part, V2, orientation, segment_distance};
 use crate::members::Member;
+use crate::numeric::maximum;
 
 /// The copper of one body of one net on one layer, and what it may hold.
 pub struct Outline {
@@ -46,12 +66,29 @@ pub struct Outline {
     vias: Vec<usize>,
     /// Its rings' static fields as items, each once.
     statics: Vec<Arc<StaticEdges>>,
+    /// Its pads, each judged apart against the vias of its net.
+    pads: Vec<Pad>,
+}
+
+/// The copper of one pad among an outline's, and the vias of its net that
+/// may not newly overlap it.
+struct Pad {
+    /// Its rings, rigid members.
+    rings: Vec<usize>,
+    /// The moving vias of its net whose rings may not cover it, each with
+    /// its radius.
+    own_vias: Vec<(usize, f64)>,
+    /// The vias of its net standing still that its rings may not cover, as
+    /// items, each once.
+    still: Vec<Arc<StaticEdges>>,
 }
 
 /// What an outline holds: a vertex of what the members show, numbered as
 /// `members::Members::shown_flat` numbers them, a moving via, or a vertex
-/// of a static item, the static part among its outline's, the item there
-/// and the vertex's place among the item's.
+/// of a static item, the part among its outline's, the item there and the
+/// vertex's place among the item's; or by its ring, against one of its
+/// pads, by the pad's place among the outline's, a moving via of its net,
+/// or one standing still, the part among the pad's and the item there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Held {
     Shown(usize),
@@ -61,11 +98,21 @@ pub enum Held {
         item: usize,
         vertex: usize,
     },
+    OwnVia {
+        pad: usize,
+        via: usize,
+    },
+    StillVia {
+        pad: usize,
+        part: usize,
+        item: usize,
+    },
 }
 
 /// A point an outline holds: the outline, by its place among the
-/// problem's, what the point is, where it lies, and how far inside the
-/// outline, negative.
+/// problem's, what the point is, where it lies, and how deep, negative:
+/// how far inside the outline, or for a via of its net how far its ring
+/// reaches into the pad's copper (`inside`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Holding {
     pub outline: usize,
@@ -76,8 +123,16 @@ pub struct Holding {
 
 /// Each rigid member's outline, its rings those of one body, net and
 /// layer, in the order first met; what each sees of `members` and of the
-/// moving vias whose rings `rings` lists, by via.
-pub fn outlines(members: &[Member], rings: &[Vec<(usize, f64)>]) -> Vec<Outline> {
+/// moving vias whose rings `rings` lists, by via; and its pads, the rings
+/// of each (`members::Rigid::pad`), in the order first met, each with the
+/// moving vias whose own pads, `own_pads`, name one of its rings, at the
+/// radius named, and the vias standing still its rings name
+/// (`members::Rigid::own_net`).
+pub fn outlines(
+    members: &[Member],
+    rings: &[Vec<(usize, f64)>],
+    own_pads: &[Vec<(usize, f64)>],
+) -> Vec<Outline> {
     let mut grouped: Vec<Vec<usize>> = Vec::new();
     for (i, member) in members.iter().enumerate() {
         let Some(rigid) = &member.rigid else {
@@ -115,22 +170,56 @@ pub fn outlines(members: &[Member], rings: &[Vec<(usize, f64)>]) -> Vec<Outline>
                 .filter(|(_, near)| near.iter().any(|(i, _)| group.contains(i)))
                 .map(|(k, _)| k)
                 .collect();
-            let mut statics: Vec<Arc<StaticEdges>> = Vec::new();
+            let statics = once(&mut group.iter().map(|&i| &members[i].field));
+            let mut by_pad: Vec<(usize, Vec<usize>)> = Vec::new();
             for &i in &group {
-                for part in members[i].field.static_parts().unwrap_or_default() {
-                    if !statics.iter().any(|s| Arc::ptr_eq(s, &part)) {
-                        statics.push(part);
-                    }
+                let Some(pad) = members[i].rigid.as_ref().and_then(|r| r.pad) else {
+                    continue;
+                };
+                match by_pad.iter_mut().find(|(p, _)| *p == pad) {
+                    Some((_, rings)) => rings.push(i),
+                    None => by_pad.push((pad, vec![i])),
                 }
             }
+            let pads = by_pad
+                .into_iter()
+                .map(|(_, rings)| {
+                    let own_vias = own_pads
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(k, pads)| {
+                            let (_, radius) = pads.iter().find(|(i, _)| rings.contains(i))?;
+                            Some((k, *radius))
+                        })
+                        .collect();
+                    let still = once(&mut rings.iter().filter_map(|&i| members[i].own_net()));
+                    Pad {
+                        rings,
+                        own_vias,
+                        still,
+                    }
+                })
+                .collect();
             Outline {
                 rings: group,
                 tracks,
                 vias,
                 statics,
+                pads,
             }
         })
         .collect()
+}
+
+/// The static parts of `fields` as items, each once.
+fn once(fields: &mut dyn Iterator<Item = &Arc<dyn Field>>) -> Vec<Arc<StaticEdges>> {
+    let mut parts: Vec<Arc<StaticEdges>> = Vec::new();
+    for part in fields.flat_map(|f| f.static_parts().unwrap_or_default()) {
+        if !parts.iter().any(|s| Arc::ptr_eq(s, &part)) {
+            parts.push(part);
+        }
+    }
+    parts
 }
 
 /// The edges of `ring`, closed from its last vertex to its first.
@@ -156,17 +245,21 @@ fn winding(rings: &[&[V2]], p: V2) -> i32 {
     wound
 }
 
-/// How far inside `rings` `p` lies, negative, if they wind around it and
-/// it is farther than `tolerance` from each.
-fn inside(rings: &[&[V2]], p: V2, tolerance: f64) -> Option<f64> {
-    if winding(rings, p) == 0 {
+/// How far a disc of `radius` about `p` reaches into the copper `rings`
+/// bound, negative: `p`'s signed distance to the rings, negative where
+/// they wind around it, less `radius`; None unless it reaches in by more
+/// than `tolerance`. Of a point, radius 0, how far inside it lies.
+fn inside(rings: &[&[V2]], p: V2, radius: f64, tolerance: f64) -> Option<f64> {
+    let wound = winding(rings, p) != 0;
+    if !wound && radius <= tolerance {
         return None;
     }
     let distance = rings
         .iter()
         .flat_map(|ring| ring_edges(ring).map(|(a, b)| segment_distance(p, a, b)))
         .fold(f64::INFINITY, f64::min);
-    (distance > tolerance).then_some(-distance)
+    let depth = if wound { -distance } else { distance } - radius;
+    (depth < -tolerance).then_some(depth)
 }
 
 /// The box around `points`, its low and high corners.
@@ -180,8 +273,12 @@ fn bounds(points: impl IntoIterator<Item = V2>) -> (V2, V2) {
     (low, high)
 }
 
-fn within(p: V2, (low, high): (V2, V2)) -> bool {
-    p.x >= low.x && p.y >= low.y && p.x <= high.x && p.y <= high.y
+/// Whether `p` lies within `margin` of the box from `low` to `high`.
+fn within(p: V2, (low, high): (V2, V2), margin: f64) -> bool {
+    p.x >= low.x - margin
+        && p.y >= low.y - margin
+        && p.x <= high.x + margin
+        && p.y <= high.y + margin
 }
 
 fn meet((a, b): (V2, V2), (c, d): (V2, V2)) -> bool {
@@ -214,7 +311,8 @@ fn item_vertices(part: &StaticEdges, item: usize) -> Vec<V2> {
 /// Each point an outline of `outlines` holds deeper than `tolerance`, the
 /// members at `polylines`, showing `flat` (`members::Members::shown_flat`),
 /// and the moving vias at `positions`; outline by outline, then the
-/// members' points, the vias and the static ones, each in order.
+/// members' points, the vias, the static ones, and pad by pad the vias of
+/// its net, moving and standing still, each in order.
 pub fn holdings(
     outlines: &[Outline],
     members: &[Member],
@@ -253,11 +351,9 @@ pub fn holdings(
         .collect();
     let mut found = Vec::new();
     for (o, outline) in outlines.iter().enumerate() {
-        let rings: Vec<&[V2]> = outline.rings.iter().map(|&i| polylines[i]).collect();
-        let around = bounds(rings.iter().flat_map(|r| r.iter().copied()));
-        let mut hold = |held: Held, at: V2| {
-            if within(at, around)
-                && let Some(depth) = inside(&rings, at, tolerance)
+        let mut hold = |rings: &[&[V2]], around: (V2, V2), held: Held, at: V2, radius: f64| {
+            if within(at, around, radius)
+                && let Some(depth) = inside(rings, at, radius, tolerance)
             {
                 found.push(Holding {
                     outline: o,
@@ -267,15 +363,17 @@ pub fn holdings(
                 });
             }
         };
+        let rings: Vec<&[V2]> = outline.rings.iter().map(|&i| polylines[i]).collect();
+        let around = bounds(rings.iter().flat_map(|r| r.iter().copied()));
         for &(j, t) in &outline.tracks {
             if meet(boxes[j][t], around) {
                 for v in shown[j][t].clone() {
-                    hold(Held::Shown(v), flat[v]);
+                    hold(&rings, around, Held::Shown(v), flat[v], 0.0);
                 }
             }
         }
         for &k in &outline.vias {
-            hold(Held::Via(k), positions[k]);
+            hold(&rings, around, Held::Via(k), positions[k], 0.0);
         }
         for (s, part) in outline.statics.iter().enumerate() {
             let mut items = part.items_near_segment(around.0, around.1, 0.0);
@@ -283,13 +381,43 @@ pub fn holdings(
             for item in items {
                 for (vertex, at) in item_vertices(part, item).into_iter().enumerate() {
                     hold(
+                        &rings,
+                        around,
                         Held::Static {
                             part: s,
                             item,
                             vertex,
                         },
                         at,
+                        0.0,
                     );
+                }
+            }
+        }
+        for (p, pad) in outline.pads.iter().enumerate() {
+            let rings: Vec<&[V2]> = pad.rings.iter().map(|&i| polylines[i]).collect();
+            let around = bounds(rings.iter().flat_map(|r| r.iter().copied()));
+            for &(via, radius) in &pad.own_vias {
+                hold(
+                    &rings,
+                    around,
+                    Held::OwnVia { pad: p, via },
+                    positions[via],
+                    radius,
+                );
+            }
+            for (s, part) in pad.still.iter().enumerate() {
+                let radii = part.inflations();
+                let widest = radii.iter().copied().fold(0.0, maximum);
+                for item in part.items_near_segment(around.0, around.1, widest) {
+                    for at in item_vertices(part, item) {
+                        let held = Held::StillVia {
+                            pad: p,
+                            part: s,
+                            item,
+                        };
+                        hold(&rings, around, held, at, radii[item]);
+                    }
                 }
             }
         }
@@ -322,24 +450,36 @@ mod tests {
     #[test]
     fn a_point_inside_a_ring_is_held_by_its_distance_to_the_ring() {
         let ring = square(V2::default(), 2.0, true);
-        let depth = inside(&[&ring], V2::new(0.5, 0.0), TOLERANCE);
+        let depth = inside(&[&ring], V2::new(0.5, 0.0), 0.0, TOLERANCE);
         assert_eq!(depth, Some(-0.5));
-        assert_eq!(inside(&[&ring], V2::new(1.5, 0.0), TOLERANCE), None);
+        assert_eq!(inside(&[&ring], V2::new(1.5, 0.0), 0.0, TOLERANCE), None);
     }
 
     #[test]
     fn either_direction_holds_a_point() {
         let ring = square(V2::default(), 2.0, false);
-        assert_eq!(inside(&[&ring], V2::default(), TOLERANCE), Some(-1.0));
+        assert_eq!(inside(&[&ring], V2::default(), 0.0, TOLERANCE), Some(-1.0));
     }
 
     #[test]
     fn a_point_within_the_tolerance_of_an_edge_is_not_held() {
         let ring = square(V2::default(), 2.0, true);
         let near = V2::new(1.0 - 0.5 * TOLERANCE, 0.3);
-        assert_eq!(inside(&[&ring], near, TOLERANCE), None);
+        assert_eq!(inside(&[&ring], near, 0.0, TOLERANCE), None);
         let on = V2::new(1.0, 0.3);
-        assert_eq!(inside(&[&ring], on, TOLERANCE), None);
+        assert_eq!(inside(&[&ring], on, 0.0, TOLERANCE), None);
+    }
+
+    #[test]
+    fn a_disc_is_held_by_how_far_its_ring_reaches_into_the_copper() {
+        let ring = square(V2::default(), 2.0, true);
+        // Its centre 0.5 inside the edge, or 0.1 outside it, radius 0.3.
+        let deep = inside(&[&ring], V2::new(0.5, 0.0), 0.3, TOLERANCE).expect("inside");
+        assert!((deep + 0.8).abs() < 1e-15, "{deep}");
+        let across = inside(&[&ring], V2::new(1.1, 0.0), 0.3, TOLERANCE);
+        let depth = across.expect("its ring overlaps the edge");
+        assert!((depth + 0.2).abs() < 1e-15, "{depth}");
+        assert_eq!(inside(&[&ring], V2::new(1.3, 0.0), 0.3, TOLERANCE), None);
     }
 
     #[test]
@@ -347,8 +487,8 @@ mod tests {
         let outer = square(V2::default(), 2.0, true);
         let hole = square(V2::default(), 1.0, false);
         let rings: [&[V2]; 2] = [&outer, &hole];
-        assert_eq!(inside(&rings, V2::default(), TOLERANCE), None);
-        let depth = inside(&rings, V2::new(0.0, 0.75), TOLERANCE).expect("in the copper");
+        assert_eq!(inside(&rings, V2::default(), 0.0, TOLERANCE), None);
+        let depth = inside(&rings, V2::new(0.0, 0.75), 0.0, TOLERANCE).expect("in the copper");
         assert!((depth + 0.25).abs() < 1e-15, "{depth}");
     }
 
@@ -357,7 +497,7 @@ mod tests {
         let a = square(V2::default(), 2.0, true);
         let b = square(V2::new(1.0, 0.0), 2.0, true);
         let rings: [&[V2]; 2] = [&a, &b];
-        let depth = inside(&rings, V2::new(0.5, 0.0), TOLERANCE).expect("in both");
+        let depth = inside(&rings, V2::new(0.5, 0.0), 0.0, TOLERANCE).expect("in both");
         assert!((depth + 0.5).abs() < 1e-15, "{depth}");
     }
 

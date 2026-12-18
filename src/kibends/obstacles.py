@@ -889,7 +889,6 @@ def build_rigid_stops(
     snapshot: LayerSnapshot,
     net: str,
     *,
-    allow_via_in_pad: bool = False,
     moving: Collection[str] | None = None,
     board: Board | None = None,
 ) -> Obstacles | None:
@@ -897,13 +896,13 @@ def build_rigid_stops(
     without repelling it, of `board`'s items given one, or None if nothing
     does (`kibends_core::field::build::rigid_stops`): the rings of its
     net's vias standing still, which its copper may touch but not overlap,
-    unless `allow_via_in_pad`, as `own_net_stops` holds a moving via from
-    its net's pads. The vias in `moving`, or the board's moving vias, are
-    left out: a moving via of its net keeps its ring out of the outline by
-    what it sees (`optimize.optimize_chains`)."""
+    as `own_net_stops` holds a moving via from its net's pads; the run
+    drops them with Allow via in pad (`optimize.optimize_chains`). The vias
+    in `moving`, or the board's moving vias, are left out: a moving via of
+    its net keeps its ring out of the outline by what it sees."""
     board = _board(board, None if board else [snapshot], moving)
     layer = board.index(snapshot)
-    core = _core.build_rigid_stops(board.core, layer, net, allow_via_in_pad)
+    core = _core.build_rigid_stops(board.core, layer, net)
     return None if core is None else _named(core, board, layer)
 
 

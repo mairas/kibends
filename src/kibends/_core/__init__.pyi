@@ -547,7 +547,7 @@ class Member:
     A chain, or a coupled section as its centreline
     (`kibends_core::members::Member`).
     """
-    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None, stops: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None) -> Member:
+    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None, stops: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None, own_net: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None, pad: typing.Optional[builtins.int] = None) -> Member:
         r"""
         On `layer`, keeping clear of the others as the track `viewer`,
         ignoring the tracks of the nets `ignored`, showing the others the
@@ -560,9 +560,10 @@ class Member:
         weighed by the spacing; weighed by width as `weighs_as` wide, none
         for its track width (`kibends_core::members::Member::weighs_as`).
         With `body`, a rigid outline of a footprint's copper that body
-        carries whole, keeping `pair`'s gap, if given, from copper of its
-        other net, and stopped by `stops`, if given
-        (`kibends_core::members::Rigid`).
+        carries whole, a ring of the pad numbered `pad`, if given, keeping
+        `pair`'s gap, if given, from copper of its other net, stopped by
+        `stops`, if given, and its pad not covering the vias of its net
+        `own_net` holds, if given (`kibends_core::members::Rigid`).
         """
 
 @typing.final
@@ -766,13 +767,16 @@ class Problem:
     The members, moving vias and terms of one problem
     (`kibends_core::optimize::problem::Problem`).
     """
-    def __new__(cls, members: Members, rings: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], diameters: typing.Sequence[builtins.float], fields: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stops: typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]], repel: ViaSight, stop: ViaSight, pairs: typing.Optional[ViaPairs], params: energy.EnergyParams, carried: typing.Sequence[typing.Sequence[builtins.int]] = [], weight_by_width: builtins.bool = False, bodies: typing.Sequence[typing.Sequence[builtins.int]] = []) -> Problem:
+    def __new__(cls, members: Members, rings: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], diameters: typing.Sequence[builtins.float], fields: typing.Sequence[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField], stops: typing.Sequence[typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField]], repel: ViaSight, stop: ViaSight, pairs: typing.Optional[ViaPairs], params: energy.EnergyParams, carried: typing.Sequence[typing.Sequence[builtins.int]] = [], weight_by_width: builtins.bool = False, bodies: typing.Sequence[typing.Sequence[builtins.int]] = [], own_pads: typing.Sequence[typing.Mapping[builtins.int, builtins.float]] = []) -> Problem:
         r"""
         The problem of `members`, the vias seen by the members `rings`
         names at those distances, each moving via with its `diameter`, its
         static `fields` and its `stops`, what the vias' full terms see
         (`repel`) and what their stops see (`stop`), the pairwise term
-        `pairs` and the energy's `params`. With `weight_by_width`, its
+        `pairs` and the energy's `params`. Each via may not cover the pads
+        of its net whose members `own_pads` names for it, at its radius,
+        each pad apart; none without it (`kibends_core::optimize::problem::
+        Problem::own_pads`). With `weight_by_width`, its
         members and vias are weighed by width, each via by the members
         whose ends `carried` lists for it and each rigid member by those
         `bodies` lists for its body
@@ -1421,12 +1425,11 @@ def build_rigid_obstacles(board: BoardItems, layer: builtins.int, net: builtins.
     (`kibends_core::field::build::rigid_obstacles`).
     """
 
-def build_rigid_stops(board: BoardItems, layer: builtins.int, net: builtins.str, allow_via_in_pad: builtins.bool) -> typing.Optional[Obstacles]:
+def build_rigid_stops(board: BoardItems, layer: builtins.int, net: builtins.str) -> typing.Optional[Obstacles]:
     r"""
     What only stops a rigid outline of `net` on the board's layer of index
-    `layer`: the rings of its net's vias standing still, none with
-    `allow_via_in_pad`; None if nothing does
-    (`kibends_core::field::build::rigid_stops`).
+    `layer`: the rings of its net's vias standing still; None if nothing
+    does (`kibends_core::field::build::rigid_stops`).
     """
 
 def chains_field(polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], inflations: numpy.typing.NDArray[numpy.float64], obstacles: numpy.typing.NDArray[numpy.intp]) -> ChainField:

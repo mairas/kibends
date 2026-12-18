@@ -332,9 +332,8 @@ fn build_rigid_obstacles(
 }
 
 /// What only stops a rigid outline of `net` on the board's layer of index
-/// `layer`: the rings of its net's vias standing still, none with
-/// `allow_via_in_pad`; None if nothing does
-/// (`kibends_core::field::build::rigid_stops`).
+/// `layer`: the rings of its net's vias standing still; None if nothing
+/// does (`kibends_core::field::build::rigid_stops`).
 #[gen_stub_pyfunction]
 #[pyfunction]
 fn build_rigid_stops(
@@ -342,9 +341,8 @@ fn build_rigid_stops(
     board: PyRef<'_, BoardItems>,
     layer: usize,
     net: &str,
-    allow_via_in_pad: bool,
 ) -> PyResult<Option<Obstacles>> {
-    build::rigid_stops(&board.inner, board.layer(layer)?, net, allow_via_in_pad)
+    build::rigid_stops(&board.inner, board.layer(layer)?, net)
         .map(|field| Obstacles::of(py, field))
         .transpose()
 }
