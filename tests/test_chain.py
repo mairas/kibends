@@ -2300,11 +2300,16 @@ class TestPadStubs:
         # connect the track, so the track connects where it crosses the pad.
         segments = [seg(f"t{k}", a, b) for k, (a, b) in enumerate(pairwise(route))]
 
-        chains = on_pad(segments, (box(1.8, -0.3, 2.2, 0.3), (2.0, 1.0)))
+        anchor = (2.0, 1.0)
+
+        chains = on_pad(segments, (box(1.8, -0.3, 2.2, 0.3), anchor))
 
         assert len(ending_on(chains, (2, 0))) == 2
         pins = {p for c in chains for p in pinned_points(c)}
         assert pins == {route[0], (2, 0), route[-1]}
+        # A track passing the anchor is not split there.
+        vertices_on_anchor = sum(c.points.count(anchor) for c in chains)
+        assert vertices_on_anchor == route.count(anchor)
 
     @pytest.mark.parametrize(
         ("track", "pad", "anchor"),
