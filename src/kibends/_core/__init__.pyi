@@ -547,7 +547,7 @@ class Member:
     A chain, or a coupled section as its centreline
     (`kibends_core::members::Member`).
     """
-    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None) -> Member:
+    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None, stops: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None) -> Member:
         r"""
         On `layer`, keeping clear of the others as the track `viewer`,
         ignoring the tracks of the nets `ignored`, showing the others the
@@ -561,7 +561,8 @@ class Member:
         for its track width (`kibends_core::members::Member::weighs_as`).
         With `body`, a rigid outline of a footprint's copper that body
         carries whole, keeping `pair`'s gap, if given, from copper of its
-        other net (`kibends_core::members::Rigid`).
+        other net, and stopped by `stops`, if given
+        (`kibends_core::members::Rigid`).
         """
 
 @typing.final

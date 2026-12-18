@@ -43,9 +43,11 @@
 //! since a footprint may hold its pads closer than their clearance. Where
 //! the rule by net would see such copper otherwise, `Members::seen` exempts
 //! the net and lists what is seen as exceptions. A rigid member's energy is
-//! its obstacle term alone: its length, which its body's motion keeps,
-//! would only push the body by round-off, so a body nothing pushes keeps
-//! its pose exactly.
+//! its obstacle term, and the clearance hinge alone over what only stops
+//! it (`Rigid::stops`), as a moving via's stops term is, both integrated
+//! along its edges: its length, which its body's motion keeps, would only
+//! push the body by round-off, so a body nothing pushes keeps its pose
+//! exactly.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -120,12 +122,18 @@ pub struct Bend {
 }
 
 /// What makes a member rigid: the body whose pose carries it whole
-/// (`optimize::problem::Body`), and the gap it keeps from the other net of
-/// its diff pair where that is narrower than the netclass clearance.
-#[derive(Clone, Debug, PartialEq)]
+/// (`optimize::problem::Body`), the gap it keeps from the other net of
+/// its diff pair where that is narrower than the netclass clearance, and
+/// what only stops it.
+#[derive(Clone)]
 pub struct Rigid {
     pub body: usize,
     pub pair: Option<PairGap>,
+    /// What stands still and only stops it, without repelling it, each of
+    /// its vertices as a moving via's centre: the outside of where the
+    /// zones of its net connect it, and the rings of its net's vias; None
+    /// if nothing does.
+    pub stops: Option<Arc<dyn Field>>,
 }
 
 /// A chain, or a coupled section as its centreline, or a rigid outline of
@@ -189,6 +197,12 @@ impl Member {
     /// of `ignored`.
     pub fn ignores(&self, net: &str) -> bool {
         net == self.viewer.net || self.ignored.iter().any(|n| n == net)
+    }
+
+    /// What only stops it, if it is rigid and something does
+    /// (`Rigid::stops`).
+    pub fn stops(&self) -> Option<&Arc<dyn Field>> {
+        self.rigid.as_ref().and_then(|r| r.stops.as_ref())
     }
 
     /// Whether it and `other` are rigid members of one body.
@@ -548,6 +562,7 @@ impl Members {
         statics: Option<&mut StaticList>,
     ) -> Result<Energy, f64> {
         let integrand = Integrand::obstacle(params);
+        let hinge = Integrand::hinge(params);
         let k = params.points_per_edge;
         let flat = self.shown_flat(polylines, positions);
         let mut at_shown = vec![V2::default(); flat.len()];
@@ -580,6 +595,16 @@ impl Members {
                     .zip(&obstacle_gradient)
                     .map(|(&s, &o)| s + o)
                     .collect();
+                let mut own = shape + obstacle;
+                if let Some(stops) = member.stops() {
+                    let queries = &fields.queries[i];
+                    let (distance, direction) =
+                        stops.smooth_distance(queries, params.obstacle_reach());
+                    let (stop, stop_gradient, _) =
+                        edge_integral(points, &distance, &direction, &hinge, k);
+                    own += stop;
+                    add_to(&mut gradient, &stop_gradient);
+                }
                 let hinge = member
                     .section
                     .as_ref()
@@ -595,7 +620,7 @@ impl Members {
                 // others' edges and vias with it, through the slope.
                 let w = member.weight;
                 Terms {
-                    own: w * (shape + obstacle),
+                    own: w * own,
                     bend: bend.map(|b| w * b),
                     gradient: gradient.into_iter().map(|g| scaled(w, g)).collect(),
                     slope: slope.into_iter().map(|s| w * s).collect(),
@@ -908,6 +933,7 @@ mod tests {
                 nets: vec![other.into()],
                 gap,
             }),
+            stops: None,
         });
         member
     }

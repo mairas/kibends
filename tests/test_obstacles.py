@@ -646,7 +646,6 @@ class TestRigidObstacles:
 
         assert by_description(field)["track gnd"] == pytest.approx(0.2 + 0.5)
 
-
     def test_its_net_s_vias_standing_still_only_stop_it_at_their_rings(self) -> None:
         fake = self.board()
         fake.vias = [

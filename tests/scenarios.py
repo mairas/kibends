@@ -24,6 +24,7 @@ from kibends.obstacles import (
     board_items,
     build_obstacles,
     build_rigid_obstacles,
+    build_rigid_stops,
 )
 from kibends.optimize import BodyInput, Outline
 from kibends.pair_blocks import PairInput
@@ -36,6 +37,7 @@ from kibends.snapshot import (
     PadKind,
     Track,
     Via,
+    ViaZone,
     text_net,
 )
 from kibends.vias import ChainEnd, ViaInput
@@ -1151,11 +1153,31 @@ class BodyBoard:
             field,
         )
 
-    def outline(self, description: str, net: str, geometry: BaseGeometry) -> Outline:
-        """`geometry`, copper of `net` a body carries, in its field."""
+    def outline(
+        self,
+        description: str,
+        net: str,
+        geometry: BaseGeometry,
+        *,
+        zones: Sequence[ViaZone] = (),
+        allow_via_in_pad: bool = False,
+    ) -> Outline:
+        """`geometry`, copper of `net` a body carries, in its field, held
+        by `zones` and stopped by its net's vias standing still unless
+        `allow_via_in_pad`."""
         field = build_rigid_obstacles(self.snapshot, net, board=self.board)
+        own_net = build_rigid_stops(
+            self.snapshot, net, allow_via_in_pad=allow_via_in_pad, board=self.board
+        )
         return Outline(
-            description, net, BODY_LAYER, geometry, self.snapshot.clearance(net), field
+            description,
+            net,
+            BODY_LAYER,
+            geometry,
+            self.snapshot.clearance(net),
+            field,
+            zones=tuple(zones),
+            own_net=own_net,
         )
 
     def body(
@@ -1166,11 +1188,25 @@ class BodyBoard:
         *,
         graphics: Sequence[Graphic] = (),
         turns: bool = True,
+        zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
+        allow_via_in_pad: bool = False,
     ) -> BodyInput:
-        """A body of `pads` and `graphics` carrying `ends`."""
+        """A body of `pads` and `graphics` carrying `ends`, each outline
+        held by the `zones` of its net and, unless `allow_via_in_pad`,
+        stopped by its net's vias."""
+        copper = [
+            *((f"pad {p.name}", p.net, p.shape) for p in pads if p.shape),
+            *((g.description, g.net, g.geometry) for g in graphics),
+        ]
         outlines = [
-            *(self.outline(f"pad {p.name}", p.net, p.shape) for p in pads if p.shape),
-            *(self.outline(g.description, g.net, g.geometry) for g in graphics),
+            self.outline(
+                name,
+                net,
+                geometry,
+                zones=zones.get(net, ()),
+                allow_via_in_pad=allow_via_in_pad,
+            )
+            for name, net, geometry in copper
         ]
         return BodyInput(description, tuple(outlines), tuple(ends), turns)
 
@@ -1202,13 +1238,14 @@ def part_in_route(
     params: EnergyParams = PARAMS,
     others: bool = False,
     fixed: bool = False,
+    zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
 ) -> BodiesScenario:
     """A 0603 part PART_OFFSET off the straight route from (0, 0) to
     (10, 0), turned PART_TURN degrees: chain "in" of net A from (0, 0) to
     pad 1's anchor, chain "out" of net B from pad 2's anchor to (10, 0).
     With `others`, a track of net C and a pad of net D lie within the
     default repulsion's range of the route. With `fixed`, the part is
-    static copper and no body."""
+    static copper and no body. `zones` hold its pads by net."""
     pads = part_0603("R1", ("A", "B"))
     other_pads = (smd_pad("U1-1", "D", OTHER_PAD, 0.0, (0.0, 0.0)),) if others else ()
     tracks = (
@@ -1232,7 +1269,11 @@ def part_in_route(
         if fixed
         else (
             board.body(
-                "R1", pads, (ChainEnd(0, True), ChainEnd(1, False)), turns=turns
+                "R1",
+                pads,
+                (ChainEnd(0, True), ChainEnd(1, False)),
+                turns=turns,
+                zones=zones,
             ),
         )
     )
@@ -1613,16 +1654,43 @@ def sliding_pad(
     pads: Sequence[Pad] = (),
     vias: Sequence[Via] = (),
     cutouts: Sequence[Polygon] = (),
+    tracks: Sequence[Track] = (),
+    *,
+    zones: Sequence[ViaZone] = (),
+    shape: bool = False,
+    allow_via_in_pad: bool = False,
 ) -> BodiesScenario:
-    """A body of one BIG_PAD pad of net A at SLIDE_FROM carrying the last
-    end of chain "in", on B.Cu from SLIDE_TO, which pulls the pad over
-    IN_THE_WAY; on a board holding the static `pads` and `vias`, with
-    `cutouts`."""
+    """A body of one BIG_PAD pad of net A at SLIDE_FROM, or with `shape` a
+    copper shape of net A as large, carrying the last end of chain "in", on
+    B.Cu from SLIDE_TO, which pulls the pad over IN_THE_WAY; on a board
+    holding the static `pads`, `vias` and `tracks`, with `cutouts`. The
+    `zones` of net A hold it, and the vias of net A stop it unless
+    `allow_via_in_pad`."""
     pad = big_pad("R1-1", "A", SLIDE_FROM)
-    snapshot = body_board((pad, *pads), vias=vias, cutouts=cutouts)
-    board = BodyBoard.of(snapshot, [pad.id])
+    copper = (
+        Graphic(
+            "copper shape", "A", rect(SLIDE_FROM, 0.0, (0.0, 0.0), BIG_PAD), id="shape"
+        )
+        if shape
+        else None
+    )
+    snapshot = body_board(
+        (*(() if copper else (pad,)), *pads),
+        tracks,
+        vias,
+        () if copper is None else (copper,),
+        cutouts=cutouts,
+    )
+    board = BodyBoard.of(snapshot, [pad.id if copper is None else copper.id])
     chain = selected("in", "A", FreeSpace(), SLIDE_TO, SLIDE_FROM, layer="B.Cu")
-    body = board.body("R1", (pad,), (ChainEnd(0, True),))
+    body = board.body(
+        "R1",
+        () if copper else (pad,),
+        (ChainEnd(0, True),),
+        graphics=() if copper is None else (copper,),
+        zones={"A": zones},
+        allow_via_in_pad=allow_via_in_pad,
+    )
     return BodiesScenario("sliding-pad", (chain,), (body,), drawn=((pad,),))
 
 

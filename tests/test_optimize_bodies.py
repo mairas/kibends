@@ -12,7 +12,7 @@ import scenarios
 from conftest import NM_ROUNDING, POSITION_ROUND_OFF, STRAIGHT_TOLERANCE, off_straight
 from scenarios import BodiesScenario, BodyBoard, ChainEnd
 from shapely import affinity
-from shapely.geometry import LinearRing, LineString, Point, Polygon
+from shapely.geometry import LinearRing, LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 from kibends.bursts import OptimizerSettings
@@ -27,7 +27,7 @@ from kibends.optimize import (
 )
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, RunResult, Termination
-from kibends.snapshot import Pad, PadKind, Via
+from kibends.snapshot import Pad, PadKind, Track, Via, ViaZone, zone_unions
 from kibends.vias import ViaInput
 
 COARSE = OptimizerSettings(spacing=0.3, settled_change=0.003, burst_maxiter=30)
@@ -662,3 +662,94 @@ class TestContainment:
         result = run(scenario)
 
         assert pad_at_end(result, scenario).contains(Point(scenarios.IN_THE_WAY))
+
+
+ZONE_WIDTH = 0.25
+"""mm, the zones' minimum fill width."""
+ZONE_MARGIN = ViaZone("", {}, ZONE_WIDTH, 0.0).margin
+"""mm inside its region a zone holds its copper's vertices."""
+
+
+def plane(region: Polygon, clearance: float = scenarios.PAIR_CLEARANCE) -> ViaZone:
+    """A zone of `region` on the body scenarios' layer."""
+    return ViaZone("plane", {scenarios.BODY_LAYER: region}, ZONE_WIDTH, clearance)
+
+
+def held(zone: ViaZone) -> BaseGeometry:
+    """Where `zone` holds each vertex of copper it connects."""
+    return zone_unions([zone])[scenarios.BODY_LAYER].centres
+
+
+def depths(region: BaseGeometry, copper: BaseGeometry) -> list[float]:
+    """How far inside `region` each corner of `copper` lies, negative
+    outside."""
+    assert isinstance(copper, Polygon)
+    return [
+        (1.0 if region.contains(Point(p)) else -1.0)
+        * region.boundary.distance(Point(p))
+        for p in copper.exterior.coords[:-1]
+    ]
+
+
+class TestZones:
+    """Copper that zones of its net connect stays where they connect it,
+    each vertex as a moving via's centre does."""
+
+    def test_a_pad_its_route_pulls_toward_its_zone_s_edge_stops_inside(self) -> None:
+        zone = plane(box(1.0, 0.2, 9.0, 4.0))
+        scenario = scenarios.part_in_route(zones={"A": (zone,)})
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        first, _ = scenario.drawn[0]
+        pad = moved(pose, copper(first))
+        region = held(zone)
+        assert region.buffer(NM_ROUNDING).contains(pad)
+        # Its route would take it to the route's line, below the region.
+        assert pad.bounds[1] < region.bounds[1] + PRESSED
+
+    @pytest.mark.parametrize("shape", [False, True], ids=["pad", "copper shape"])
+    def test_one_half_outside_its_zone_goes_no_further_out(self, shape: bool) -> None:
+        # Where the zone holds its vertices is the pad's bottom half, y
+        # pointing down, its top edge through the pad's middle: the chain
+        # pulls the pad toward SLIDE_TO, its top corners further outside.
+        # The hinge is too weak to hold them: only the check does.
+        x, y = scenarios.SLIDE_FROM
+        bottom = y + scenarios.BIG_PAD[1]
+        zone = plane(box(-4.0, y - ZONE_MARGIN, 14.0, bottom + ZONE_MARGIN))
+        scenario = scenarios.sliding_pad(zones=(zone,), shape=shape)
+        params = replace(scenario.params, clearance_weight=0.1)
+        scenario = replace(scenario, params=params)
+        (pad,) = scenario.drawn[0]
+        region = held(zone)
+        start = depths(region, copper(pad))
+        assert min(start) < -0.5
+        goal = affinity.translate(
+            copper(pad), scenarios.SLIDE_TO[0] - x, scenarios.SLIDE_TO[1] - y
+        )
+        assert min(depths(region, goal)) < min(start) - 1.0
+
+        result = run(scenario)
+
+        end = depths(region, pad_at_end(result, scenario))
+        # Inside it stays inside; outside it goes no further out.
+        for before, after in zip(start, end, strict=True):
+            assert after >= min(before, 0.0) - NM_ROUNDING
+        # Its chain slides it toward SLIDE_TO, pressing a top corner on the
+        # depth it started at.
+        assert image(result.bodies[0], scenarios.SLIDE_FROM)[0] < x - 1.0
+        assert min(end) < min(start) + PRESSED
+
+    def test_a_pad_in_its_zone_keeps_its_clearance_not_the_zone_s(self) -> None:
+        # A track of net C at the pad's clearance above it, nearer than the
+        # zone's clearance: the zone neither refuses the run nor pushes.
+        top = scenarios.SLIDE_FROM[1] + scenarios.BIG_PAD[1] / 2
+        y = top + TRACK_KEEPS
+        near = Track("c", "C", scenarios.PAIR_WIDTH, LineString([(7.0, y), (9.0, y)]))
+        zone = plane(box(-4.9, -4.9, 14.9, 4.9), clearance=2 * TRACK_KEEPS)
+
+        held_by_zone = run(scenarios.sliding_pad(tracks=(near,), zones=(zone,)))
+        free = run(scenarios.sliding_pad(tracks=(near,)))
+
+        assert held_by_zone.bodies == free.bodies
