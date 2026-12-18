@@ -4,7 +4,8 @@ Routing a board in straight lines, then smoothing it, often leaves a track
 that drops to the other side through a via and comes straight back through
 a second via, with nothing in between that needs the other side. `kibends
 unhop` finds such detours, moves the track back onto the layer it left,
-as drawn, and deletes both vias. It changes nothing else.
+as drawn, and deletes the vias, but one that other copper of the net
+needs ([A via that stays](#a-via-that-stays)). It changes nothing else.
 
 ```sh
 kibends unhop       # the selection, or the whole board when nothing is selected
@@ -19,10 +20,11 @@ between two vias of one net, where:
 - each via joins the path to one or more tracks on one shared layer, the
   one the path moves to, the same at both vias, and to nothing else: a T,
   a cross or any star of tracks meeting exactly on a via's centre counts;
-- nothing else of the net touches either via, on any layer: no other
-  track, pad, copper shape or via, but for a track or a pad whose copper
-  on the shared layer meets one of the tracks the via joins there, such as
-  a pad the via sits in, which stays connected through that track;
+- nothing else of the net touches at least one of the vias, on any
+  layer: no other track, pad, copper shape or via, but for a track or a
+  pad whose copper on the shared layer meets one of the tracks the via
+  joins there or the moved path, such as a pad the via sits in, which
+  stays connected through that copper;
 - every track at a via ends exactly on its centre;
 - each joint of the path is two tracks meeting end to end, and nothing
   else of the net touches the path between the vias.
@@ -45,6 +47,16 @@ A hop whose via also holds, on its centre, a track on the path's own
 layer, or a track on a third layer, is a detour in every other respect,
 but unhop leaves it with reason "branch": the via is that track's only
 link to the rest of the route, so removing it would cut the track off.
+
+## A via that stays
+
+Where other copper of the net touches a via, and does not meet the tracks
+the via joins on the shared layer or the moved path there, the via stays,
+and the path still moves: the moved path ends on the via's centre on the
+shared layer, and the via joins it to that copper as before. A test point
+pad on the path's layer that overlaps the via's ring is one such: the pad
+keeps the via, and the other via goes. Where something needs both vias,
+moving the path would delete neither, and unhop leaves it alone.
 
 ## Selection
 
@@ -87,13 +99,14 @@ A route that changes layer at every via, F.Cu → B.Cu → F.Cu → B.Cu →
 F.Cu, holds a detour between each two vias in a row, each sharing a via
 with the next: each path is the next one's track on the shared layer.
 Only one of two detours that share a via can move, since moving it
-deletes that via. unhop judges every one of them for everything else
+deletes that via, or, where the via stays, puts the moved path on the
+other's layer there. unhop judges every one of them for everything else
 first, clearance and conflict included, and only then picks among those
 that may move: the shorter path moves, and of two of equal length the
 one their vias' ids pick, so that every run picks the same. The other
 stays as it is, its end on the moved path's layer where the via was, so
-the two meet end to end and the route stays connected; with that via
-gone it is no longer a detour, and is neither counted nor logged. A
+the two meet end to end and the route stays connected; it is no longer a
+detour, and is neither counted nor logged. A
 detour that shares no via with a moved one may move too: of three hops
 in a row whose outer paths are the shorter, both outer ones move, and
 the middle path joins them on their layer. A detour that may not move,

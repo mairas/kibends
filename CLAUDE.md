@@ -35,7 +35,7 @@ The design reference is the module docs in both languages: the Python module doc
 6. Unchanged chains are left out of the commit (`run`).
 7. Commit: `commit` re-reads what it replaces, refuses if it changed, and replaces tracks and vias in one KiCad commit.
 
-`unhop.run_unhop` is a second pipeline, which `cli.unhop` calls and `present` words. It builds no optimizer problem. It reads the selection, else the whole board, and every track, arc and via once in integer nanometres; `detours.find` finds the layer-change detours among them; only then does it read the board, for their layers and vias, and `detours.judge` leaves those that may not move, each with a reason logged at debug; `commit.commit_detours` re-reads every item involved, moves each remaining path to its shared layer as drawn and deletes both vias in one commit. It reports `Stage.READING`, then `Stage.COMMITTING`.
+`unhop.run_unhop` is a second pipeline, which `cli.unhop` calls and `present` words. It builds no optimizer problem. It reads the selection, else the whole board, and every track, arc and via once in integer nanometres; `detours.find` finds the layer-change detours among them; only then does it read the board, for their layers and vias, and `detours.judge` leaves those that may not move, each with a reason logged at debug; `commit.commit_detours` re-reads every item involved, moves each remaining path to its shared layer as drawn and deletes its vias, but those other copper of the net needs (`Detour.kept`), in one commit. It reports `Stage.READING`, then `Stage.COMMITTING`.
 
 ## Invariants
 
