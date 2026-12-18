@@ -1461,6 +1461,24 @@ def hop(
     return Hop([*joins, *path], vias)
 
 
+def in_a_row(*xs: float, y: float = 5.0) -> Hop:
+    """A route of SIG along `y` that changes layer at each of `xs`, through
+    the vias `v0`, `v1`, ...: in on F.Cu, then the paths `p0`, `p1`, ...
+    on B.Cu, F.Cu, B.Cu, ... between them, and out on the other layer, each
+    of `in` and `out` `HOP_JOIN` long."""
+    points = [(x, y) for x in xs]
+    layers = [BL.BL_B_Cu if k % 2 == 0 else BL.BL_F_Cu for k in range(len(xs))]
+    tracks: list[kbt.Track | kbt.ArcTrack] = [
+        kipy_track(f"p{k}", "SIG", a, b, layer=layers[k])
+        for k, (a, b) in enumerate(pairwise(points))
+    ]
+    tracks += [
+        kipy_track("in", "SIG", (xs[0] - HOP_JOIN, y), points[0]),
+        kipy_track("out", "SIG", points[-1], (xs[-1] + HOP_JOIN, y), layer=layers[-1]),
+    ]
+    return Hop(tracks, [kipy_via(f"v{k}", "SIG", *p) for k, p in enumerate(points)])
+
+
 NEUTRAL_TOLERANCE = 1e-12
 """How near `neutral_distance` brackets the distance, mm."""
 

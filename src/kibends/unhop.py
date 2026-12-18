@@ -162,8 +162,8 @@ def _judged(
 ) -> Judged:
     """`found` judged against one read of the board; nothing is read when
     nothing but branched hops was found, and the groups, which cost the
-    board's text, only when some detour is left to judge besides the
-    overlapping ones."""
+    board's text, only when some detour is left to judge besides those
+    sharing a via on one layer, which are left whatever else is judged."""
     if not found.detours and not found.overlapping:
         return Judged((), found.left_branched)
     snapshot = BoardSnapshot.read(
