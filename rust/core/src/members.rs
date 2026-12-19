@@ -141,10 +141,9 @@ pub struct Rigid {
     pub stops: Option<Arc<dyn Field>>,
     /// The rings of its net's vias standing still, each its centre
     /// inflated by its radius (`field::build::rigid_stops`), which its
-    /// pad's copper may not newly overlap nor overlap deeper than it
-    /// started, held there by the pads' stop terms
-    /// (`optimize::outlines::PadStops`); None if none, for no pad's ring,
-    /// or with Allow via in pad.
+    /// pad's copper may not newly overlap nor overlap deeper, held apart by
+    /// the pads' stop terms (`optimize::outlines::PadStops`); None if none,
+    /// for no pad's ring, or with Allow via in pad.
     pub own_net: Option<Arc<dyn Field>>,
 }
 

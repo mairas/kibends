@@ -38,9 +38,9 @@
 //! and its radius, how far the ring reaches into the pad's copper: the
 //! centre's signed distance to the pad's rings, negative where they wind
 //! around it, less the radius. So a via that starts overlapping a pad may
-//! move apart, its ring crossing the edge, and goes no deeper into that
-//! pad than it started the run, and one that starts apart from a pad never
-//! overlaps it, though it started in another pad of the outline. Those
+//! move apart, its ring crossing the edge, and no burst takes it deeper
+//! into that pad, and one that starts apart from a pad never overlaps it,
+//! though it started in another pad of the outline. Those
 //! vias are each moving one whose own pads name the pad's rings
 //! (`problem::Problem::own_pads`, `Held::OwnVia`) and each one standing
 //! still that its rings name (`members::Rigid::own_net`,
@@ -48,23 +48,18 @@
 //! the outside of its zones, it holds no point of, since its own vertices
 //! are held inside them.
 //!
-//! An energy term holds each such pair where the checks do (`PadStops`):
-//! the clearance hinge alone, as a moving via's stop term takes it
-//! (`problem`), on how far the via's ring reaches into the pad less its
-//! limit, how deep the pair started the run, or touching for a pair that
-//! started apart. Its wall is that limit and its standoff lies on the
-//! shallow side, as a still pad's is for a moving via, so that a pair
-//! pressed together rests within the standoff, where the checks pass it,
-//! and one that starts overlapping is pushed apart by no more than the
-//! standoff, not off the pad. The checks judge the pair by the same limit
-//! (`PadStops::start`), not by the burst's start: a limit that moved with
-//! each burst would let the standoff push the pair apart again every
-//! burst. The term is weighed as a via's stop term, by the via's diameter
-//! times the moving via's weight, or the pad's for a via standing still,
-//! and its gradient reaches the via's centre where it moves, and the ends
-//! of the pad's edge nearest the centre, and through them the body's pose.
-//! So a body pulled further over a via of its net slides or turns along
-//! it, and a moving via steps aside. Judged pad by pad, a via across the
+//! An energy term holds each such pair as a moving via's stop term holds
+//! it from a pad of its net standing still (`PadStops`): the clearance
+//! hinge alone (`problem`), on how far the via's ring reaches into the
+//! pad, its wall at touching and its standoff on the clear side, for every
+//! pair wherever it starts. So a pair pressed together rests within the
+//! standoff, where the checks pass it, and one that starts overlapping is
+//! pushed apart. The term is weighed as a via's stop term, by the via's
+//! diameter times the moving via's weight, or the pad's for a via standing
+//! still, and its gradient reaches the via's centre where it moves, and the
+//! ends of the pad's edge nearest the centre, and through them the body's
+//! pose. So a body pulled onto a via of its net slides or turns along it,
+//! and a moving via steps aside. Judged pad by pad, a via across the
 //! shared edge of two touching pads, or in the overlap of two, goes deeper
 //! into one of them whichever way it crosses their edges, so it stays
 //! where it is across them: the body crosses them only with the via in
@@ -134,14 +129,6 @@ pub enum Held {
         part: usize,
         item: usize,
     },
-}
-
-impl Held {
-    /// Whether it is a via of the outline's net held by its ring against
-    /// one of its pads.
-    pub fn of_its_net(&self) -> bool {
-        matches!(self, Held::OwnVia { .. } | Held::StillVia { .. })
-    }
 }
 
 /// A point an outline holds: the outline, by its place among the
@@ -492,16 +479,12 @@ fn pad_holdings(
 }
 
 /// The stop terms between the pads of moving outlines and the vias of
-/// their nets they may not cover, and where each pair started.
+/// their nets they may not cover.
 pub struct PadStops {
-    /// Each pad that may not cover some via, with its outline's place and
-    /// its own among the outline's pads, and what its terms are multiplied
-    /// by against a via standing still: its weight, per mm of the via's
-    /// diameter.
-    pads: Vec<(usize, usize, Pad, f64)>,
-    /// How deep each pair that starts overlapping starts
-    /// (`Holding::depth`), by its outline and what it holds, ascending.
-    start: Vec<((usize, Held), f64)>,
+    /// Each pad that may not cover some via, with its place among the
+    /// outline's pads, and what its terms are multiplied by against a via
+    /// standing still: its weight, per mm of the via's diameter.
+    pads: Vec<(usize, Pad, f64)>,
     /// Per moving via, what its terms are multiplied by: its weight times
     /// its diameter.
     via_weights: Vec<f64>,
@@ -510,63 +493,27 @@ pub struct PadStops {
 }
 
 impl PadStops {
-    /// The stop terms of the pads of `outlines` in `problem`, the members
-    /// starting at `polylines` and the moving vias at `positions`, a pair
-    /// counting as overlapping where it does by more than `tolerance`;
-    /// None if no pad has a via of its net it may not cover.
-    pub fn new(
-        outlines: &[Outline],
-        problem: &Problem,
-        polylines: &[&[V2]],
-        positions: &[V2],
-        tolerance: f64,
-    ) -> Option<Self> {
+    /// The stop terms of the pads of `outlines` in `problem`; None if no
+    /// pad has a via of its net it may not cover.
+    pub fn new(outlines: &[Outline], problem: &Problem) -> Option<Self> {
         let members = &problem.members.members;
-        let pads: Vec<(usize, usize, Pad, f64)> = outlines
+        let pads: Vec<(usize, Pad, f64)> = outlines
             .iter()
-            .enumerate()
-            .flat_map(|(o, outline)| {
+            .flat_map(|outline| {
                 outline
                     .pads
                     .iter()
                     .enumerate()
                     .filter(|(_, pad)| !pad.own_vias.is_empty() || !pad.still.is_empty())
-                    .map(move |(p, pad)| (o, p, pad.clone(), members[pad.rings[0]].weight))
+                    .map(|(p, pad)| (p, pad.clone(), members[pad.rings[0]].weight))
             })
             .collect();
-        if pads.is_empty() {
-            return None;
-        }
-        let mut found = Vec::new();
-        for (o, p, pad, _) in &pads {
-            pad_holdings(*o, *p, pad, polylines, positions, tolerance, &mut found);
-        }
-        let mut start: Vec<((usize, Held), f64)> = found
-            .into_iter()
-            .map(|h| ((h.outline, h.held), h.depth))
-            .collect();
-        start.sort_unstable_by_key(|&(key, _)| key);
-        Some(Self {
+        (!pads.is_empty()).then(|| Self {
             pads,
-            start,
             via_weights: problem.vias.iter().map(|v| v.weight * v.diameter).collect(),
             hinge: Integrand::hinge(&problem.params),
             standoff: problem.params.standoff,
         })
-    }
-
-    /// How deep each pair that starts overlapping starts, by its outline
-    /// and what it holds, ascending.
-    pub fn start(&self) -> &[((usize, Held), f64)] {
-        &self.start
-    }
-
-    /// The deepest a via's ring may reach into a pad that outline o holds
-    /// it against as `held`: as deep as it started, or touching.
-    fn limit(&self, o: usize, held: Held) -> f64 {
-        self.start
-            .binary_search_by_key(&(o, held), |&(key, _)| key)
-            .map_or(0.0, |at| self.start[at].1)
     }
 
     /// Add to `energy` the terms with the members at `polylines` and the
@@ -574,7 +521,7 @@ impl PadStops {
     /// and at the ends of each pad's edge nearest a via.
     pub fn add_to(&self, polylines: &[&[V2]], positions: &[V2], energy: &mut Energy) {
         let mut terms = Vec::new();
-        for &(o, p, ref pad, weight) in &self.pads {
+        for &(p, ref pad, weight) in &self.pads {
             let rings: Vec<&[V2]> = pad.rings.iter().map(|&i| polylines[i]).collect();
             let around = bounds(rings.iter().flat_map(|r| r.iter().copied()));
             pad.each_via(p, around, positions, self.standoff, |held, at, radius| {
@@ -583,15 +530,14 @@ impl PadStops {
                 }
                 let wound = winding(&rings, at) != 0;
                 let Reach { depth, ring, edge } = reach(&rings, at, radius, wound);
-                let gap = depth - self.limit(o, held);
-                if gap >= self.standoff {
+                if depth >= self.standoff {
                     return;
                 }
                 let weight = match held {
                     Held::OwnVia { via, .. } => self.via_weights[via],
                     _ => weight * 2.0 * radius,
                 };
-                let (value, slope) = self.hinge.at(gap);
+                let (value, slope) = self.hinge.at(depth);
                 terms.push(weight * value);
                 let points = rings[ring];
                 let (a, b) = (edge, if edge + 1 < points.len() { edge + 1 } else { 0 });

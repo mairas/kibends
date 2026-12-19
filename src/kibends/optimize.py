@@ -38,12 +38,11 @@ outline keeps its own clearance, not theirs. Unless Allow via in pad
 (`optimize_chains`), a pad and a via of its net, standing still
 (`Outline.own_net`) or moving, never newly overlap, judged as a moving via
 and a pad standing still are, by area and pad by pad: a via whose ring
-starts in a pad's copper may leave it and goes no deeper into it than it
-started, and enters no other pad of its net. The clearance hinge a moving
-via's stops take holds each pair there, at touching or at the depth it
-starts at, so that a body pulled further over a via of its net slides or
-turns along it and a moving via steps aside, and a pair that starts
-overlapping is pushed apart by no more than the standoff
+starts in a pad's copper may leave it and goes no deeper into it, and
+enters no other pad of its net. The clearance hinge a moving via's stops
+take holds each pair apart, its wall at touching, so that a body pulled
+onto a via of its net slides or turns along it, a moving via steps aside,
+and a pair that starts overlapping is pushed apart
 (`kibends_core::optimize::outlines`). A copper shape or text of a via's
 net may lie over it, beside a pad of the net or not, as standing still it
 may. Each body's result is its pose as a
@@ -261,8 +260,8 @@ class Outline:
     own_net: ObstacleField | None = None
     """The rings of its net's vias standing still, as
     `obstacles.build_rigid_stops` gives them, which a pad's outline may not
-    newly cover, nor cover deeper than it started, a stop hinge holding it
-    there, the run dropping them with Allow via in pad
+    newly cover, nor cover deeper, a stop hinge holding it apart, the run
+    dropping them with Allow via in pad
     (`optimize_chains`)."""
     pad: bool = False
     """Whether it is a pad's, which alone a via of its net may not overlap,
@@ -492,9 +491,8 @@ def optimize_chains(
     `allow_via_in_pad`, a body's pad and a via of its net never newly
     overlap, a moving one on a layer it reaches or one standing still
     (`Outline.own_net`): as a via and a static pad of its net, they may
-    touch, and copper that starts overlapping may move apart and goes no
-    deeper than it started, each pad judged apart and held there by a stop
-    hinge.
+    touch, and copper that starts overlapping goes no deeper and is pushed
+    apart, each pad judged apart and held by a stop hinge.
 
     `stop` is asked in setup after building the problem and after checking
     where the copper starts, and raises `StoppedInSetupError` if it answers

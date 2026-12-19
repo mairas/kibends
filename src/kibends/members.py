@@ -47,9 +47,9 @@ class RigidOutline(ChainInput):
     """What only stops it, without repelling it (`optimize.Outline.stops`)."""
     own_net: ObstacleField | None = None
     """The rings of its net's vias standing still that its pad may not
-    newly cover, nor cover deeper than it started, a stop hinge holding it
-    there (`optimize.Outline.own_net`); None with Allow via in pad, or for
-    no pad's."""
+    newly cover, nor cover deeper, a stop hinge holding it apart
+    (`optimize.Outline.own_net`); None with Allow via in pad, or for no
+    pad's."""
     pad: int | None = None
     """The pad whose copper it rings, by a number its pad's other rings
     share and no other pad's, which a via of its net may not overlap

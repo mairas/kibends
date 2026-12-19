@@ -76,9 +76,8 @@
 //! member's vertex or the via that holds the point. A static point moves
 //! the body back alone. A via of the outline's net that its outline may
 //! not cover is such a point by how far its ring reaches into the pad's
-//! copper, held to how deep it started the run, not the burst
-//! (`outlines::PadStops::start`), as the pads' stop terms hold it, so that
-//! it may leave the pad it starts in and come back no deeper.
+//! copper, judged as a moving via's stops judge it against a pad standing
+//! still.
 //!
 //! A crossing between two members, a via and a member or two vias moves
 //! back both sides: a member or via that a via newly or more deeply enters
@@ -283,19 +282,10 @@ impl Check {
             shared.via_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut free));
         let stopped_before =
             shared.stop_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut stopped));
-        // A via of an outline's net is held to where it started the run,
-        // as the pads' stop terms hold it.
         let mut held_before: Vec<((usize, Held), f64)> = shared
             .holdings(starts, &flat_start, positions, INSIDE_TOLERANCE)
             .into_iter()
-            .filter(|h| !h.held.of_its_net())
             .map(|h| ((h.outline, h.held), h.depth))
-            .chain(
-                shared
-                    .pad_stops
-                    .iter()
-                    .flat_map(|stops| stops.start().iter().copied()),
-            )
             .collect();
         held_before.sort_unstable_by_key(|&(key, _)| key);
         let vias_from = flat_start.len() - 2 * positions.len();

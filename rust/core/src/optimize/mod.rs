@@ -67,10 +67,12 @@
 //! stays inside them, or goes no further out than it started. Unless Allow
 //! via in pad, a pad's outline and a via of its net, moving or standing
 //! still, never newly overlap, judged as a moving via and a pad standing
-//! still are, by area: one that starts overlapping may move apart and goes
-//! no deeper than it started (`outlines`). A stop hinge holds each pair
-//! there, so that a body pulled over a via of its net slides along it and
-//! a moving via steps aside (`outlines::PadStops`).
+//! still are, by area: one that starts overlapping goes no deeper
+//! (`outlines`). A stop hinge with its wall at touching holds each pair
+//! apart, as a moving via's stop term holds it from a pad standing still,
+//! so that a body pulled onto a via of its net slides along it, a moving
+//! via steps aside, and a pair that starts overlapping is pushed apart
+//! (`outlines::PadStops`).
 //!
 //! When it stops
 //! -------------
