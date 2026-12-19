@@ -58,11 +58,19 @@ left ("both ends continue"). The end at a kept via is open when the via
 holds no track end on a layer other than A but the moved paths. The end at
 a deleted via is open unless the tracks on A at its centre, the moved paths
 aside, are exactly one, which walks on A, each joint two track ends, to a
-via holding a track end on another layer. A hop needs a path between two
+via holding a track end on another layer, along a path that is no hop left
+for a reason that lasts into the next run (`_LASTING`: clearance, a lock, a
+group, an arc, a diff pair or a zone). A hop needs a path between two
 vias that both hold ends on another layer, so past an open end, a
 junction, a dead end or a via with ends on A alone, no later run finds a
-hop holding the moved tracks. The walks see the board as read, which is
-conservative: the run deletes vias only where a walk would stop anyway.
+hop holding the moved tracks; past such a left hop, the next run finds
+the moved path and the left one as one hop, which holds the left one's
+tracks and so stays too. A left hop's clearance lasts but where the same
+run moves the other net's copper in its way: the next run may then move
+the joined path and delete two more vias. A hop left for another reason
+(partly selected, conflict, both ends continue) or no hop at all closes
+the end. The walks see the board as read, which is conservative: the run
+deletes vias only where a walk would stop anyway.
 Which vias stay is found again against every detour taken, which only lets
 more go, so an open end stays open. Of an A path from V4 to V2 and a B
 path from V2 to V1 where V1 holds another track on B, the shorter B path
@@ -180,6 +188,20 @@ class Detour:
         return self.vias[0].id, self.vias[1].id
 
 
+_LASTING = frozenset(
+    {
+        Reason.CLEARANCE,
+        Reason.LOCKED,
+        Reason.GROUPED,
+        Reason.ARC,
+        Reason.DIFF_PAIR,
+        Reason.ZONE,
+    }
+)
+"""The reasons a detour left keeps on the next run, whatever else is
+around its path, but for other copper the same run moves away."""
+
+
 class Left(NamedTuple):
     detour: Detour
     reason: Reason
@@ -265,18 +287,27 @@ class _Walker:
         return Detour(v1.net, (v1, v2), tuple(path), joins, layer, to_layer)
 
     def open(
-        self, detour: Detour, k: int, kept: bool, alongside: Sequence[Detour]
+        self,
+        detour: Detour,
+        k: int,
+        kept: bool,
+        alongside: Sequence[Detour],
+        blocked: Collection[frozenset[str]],
     ) -> bool:
         """Whether the moved path's end at `detour.vias[k]` is open, so that
-        no later run finds a hop holding it, when the via stays if `kept`
-        and the detours `alongside` it there move too.
+        no later run finds a hop holding it that may move, when the via
+        stays if `kept` and the detours `alongside` it there move too.
+        `blocked` holds the path ids of the hops left for a `_LASTING`
+        reason.
 
         A kept via is open when it holds no track end on a layer other than
         A but the paths moving. A deleted one is open unless the tracks on A
         at its centre, the moved paths aside, are exactly one, which walks
-        on A (`walk`) to a via holding a track end on another layer: a
-        junction, a dead end, or a via with ends on A alone ends the route
-        there."""
+        on A (`walk`) to a via holding a track end on another layer, and
+        that walked path is no hop in `blocked`: a junction, a dead end, or
+        a via with ends on A alone ends the route there, and a later run
+        sees the moved path and a blocked hop as one path, which holds the
+        blocked tracks and so cannot move either."""
         via = detour.vias[k]
         layer = detour.to_layer
         if kept:
@@ -286,7 +317,11 @@ class _Walker:
         if len(joins) + len(alongside) != 1:
             return True
         far = self.walk(via, joins[0])
-        return far is None or all(p.layer == layer for p in self.ends_at(far[0]))
+        return (
+            far is None
+            or all(p.layer == layer for p in self.ends_at(far[0]))
+            or frozenset(p.id for p in far[1]) in blocked
+        )
 
 
 @dataclass(frozen=True)
@@ -395,15 +430,19 @@ def judge(
     left += [Left(d, Reason.CLEARANCE) for d in candidates if d not in clear]
     conflicting = layers.conflicting(clear)
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
+    blocked = {k.detour.path_ids for k in left if k.reason in _LASTING}
     moved, closed = _shorter_first(
-        [d for d in clear if d not in conflicting], needs, found.walker
+        [d for d in clear if d not in conflicting], needs, found.walker, blocked
     )
     listed = [k for k in (*left, *closed) if not _gone(k.detour, moved)]
     return Judged(moved, tuple(sorted(listed, key=lambda k: k.detour.order)))
 
 
 def _shorter_first(
-    detours: Sequence[Detour], needs: _Needs, walker: _Walker
+    detours: Sequence[Detour],
+    needs: _Needs,
+    walker: _Walker,
+    blocked: Collection[frozenset[str]],
 ) -> tuple[tuple[Detour, ...], list[Left]]:
     """Those of `detours` that move, each with the vias it keeps, by
     `Detour.order`, and those left since both ends of the moved path
@@ -415,9 +454,9 @@ def _shorter_first(
     path left meets the moved one end to end. Its vias stay against those
     taken and itself, one alongside not taken yet counting as staying;
     one both of whose vias stay then is not a detour, and one neither of
-    whose ends is open (`_Walker.open`) is left. The vias that stay are
-    found again against every one taken, which only lets more go, so an
-    open end stays open."""
+    whose ends is open (`_Walker.open`, past the hops `blocked`) is left.
+    The vias that stay are found again against every one taken, which only
+    lets more go, so an open end stays open."""
     taken: list[Detour] = []
     moving: set[frozenset[str]] = set()
     at: dict[str, list[Detour]] = defaultdict(list)
@@ -431,7 +470,8 @@ def _shorter_first(
             moving.remove(d.path_ids)
             continue
         if not any(
-            walker.open(d, k, v.id in kept, at[v.id]) for k, v in enumerate(d.vias)
+            walker.open(d, k, v.id in kept, at[v.id], blocked)
+            for k, v in enumerate(d.vias)
         ):
             moving.remove(d.path_ids)
             closed.append(Left(d, Reason.BOTH_ENDS_CONTINUE))

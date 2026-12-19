@@ -909,23 +909,21 @@ class TestHopsInARow:
         assert kept(judged) == [set()]
         assert hops_back(fake, judged) == []
 
-    def test_a_path_whose_ends_both_continue_is_left_with_its_reason(
+    def test_a_path_whose_end_continues_to_a_hop_inside_a_clearance_moves(
         self,
     ) -> None:
-        """As above, but p1 would land across x on B.Cu, so nothing moves
-        and both are listed."""
+        """As above, but p1 would land across x on B.Cu, so p0 moves: the
+        F.Cu route it leaves from v0 to v2 holds p1, so it cannot move
+        either."""
         spur = kipy_track("spur", "SIG", (5, 5), (5, 9), layer=B)
         crossing = kipy_track("x", "PWR", (14, 0), (14, 10), layer=B)
+        fake = board_of(in_a_row(5, 10, 18), tracks=[spur, crossing])
 
-        judged = judge(board_of(in_a_row(5, 10, 18), tracks=[spur, crossing]))
+        judged = judge(fake)
 
-        assert outcome(judged) == (
-            [],
-            [
-                (("v0", "v1"), Reason.BOTH_ENDS_CONTINUE),
-                (("v1", "v2"), Reason.CLEARANCE),
-            ],
-        )
+        assert outcome(judged) == ([("v0", "v1")], [])
+        assert kept(judged) == [{"v0"}]
+        assert paths_back(fake, judged) == [{"p0", "p1"}]
 
     def test_of_two_selected_hops_in_a_row_one_moves(self) -> None:
         judged = judge(two_hops(), {"v0", "v1", "v2", "p0", "p1"})
@@ -1015,6 +1013,56 @@ class TestOpenEnds:
         assert outcome(judged) == ([HOP], [])
         assert kept(judged) == [{"h.v1"}]
         assert hops_back(fake, judged) == []
+
+    def test_an_end_walking_to_a_hop_left_for_clearance_is_open(self) -> None:
+        """p0 and p2 would land across x0 and x2 on F.Cu. The shorter p1's
+        ends walk on B.Cu along them to v0 and v3, which hold F.Cu ends,
+        but the B.Cu path the run leaves from v0 to v3 holds p0 and p2, so
+        it cannot move either, and p1 moves."""
+        fake = board_of(in_a_row(5, 13, 18, 26), tracks=[CROSSING_P0, CROSSING_P2])
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([("v1", "v2")], [])
+        assert paths_back(fake, judged) == [{"p0", "p1", "p2"}]
+
+    def test_an_end_walking_to_a_hop_left_for_clearance_opens_beside_another(
+        self,
+    ) -> None:
+        """As above, but only p0 is blocked: p1's end at v2 walks along p2,
+        which could move, so it is closed, and its end at v1 open. The hop
+        the run leaves holds the blocked p0, so it cannot move either."""
+        fake = board_of(in_a_row(5, 13, 18, 26), tracks=[CROSSING_P0])
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([("v1", "v2")], [])
+        assert paths_back(fake, judged) == [{"p0", "p1", "p2"}]
+
+    def test_an_end_walking_to_a_partly_selected_hop_is_closed(self) -> None:
+        judged = judge(board_of(in_a_row(5, 13, 18, 26)), {"v1", "v2", "p1"})
+
+        assert outcome(judged) == (
+            [],
+            [
+                (("v0", "v1"), Reason.PARTLY_SELECTED),
+                (("v1", "v2"), Reason.BOTH_ENDS_CONTINUE),
+                (("v2", "v3"), Reason.PARTLY_SELECTED),
+            ],
+        )
+
+
+CROSSING_P0 = kipy_track("x0", "PWR", (9, 0), (9, 10))
+"""A F.Cu track of another net where `in_a_row(5, 13, ...)`'s p0 lands."""
+CROSSING_P2 = kipy_track("x2", "PWR", (22, 0), (22, 10))
+"""A F.Cu track of another net where `in_a_row(..., 18, 26)`'s p2 lands."""
+
+
+def paths_back(fake: FakeBoard, judged: Judged) -> list[set[str]]:
+    """The path track ids of the hops `hops_back` finds."""
+    moved_ids = {p.id for d in judged.moved for p in d.path}
+    found = after(fake, judged).detours
+    return [set(d.path_ids) for d in found if d.path_ids & moved_ids]
 
 
 class TestClearance:
