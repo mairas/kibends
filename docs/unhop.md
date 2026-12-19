@@ -61,9 +61,17 @@ is open when the via then holds tracks on the shared layer alone. An end
 at a deleted via is open when two or more tracks meet the moved path
 there, or when the one track there runs on, on the shared layer, to a
 junction, a dead end, or a via that holds tracks on the shared layer
-alone. Where both ends of the moved path would run on to vias that hold
-tracks on another layer, the moved path would be a detour again, and
-unhop leaves it with reason "both ends continue". unhop judges this on
+alone. It is open too where that track is the path of a neighbouring
+detour that unhop leaves for clearance, a zone, a lock, a group, a diff
+pair or an arc: the next run sees the moved path and that neighbour as
+one detour, which holds the neighbour's tracks, and leaves it for the
+same reason. Where the neighbour is blocked only by another net's copper
+that the same run moves away, the next run may move the joined path and
+delete two more vias. A neighbour left for any other reason, partly
+selected, conflict or both ends continue, does not open the end. Where
+both ends of the moved path would run on to vias that hold tracks on
+another layer, the moved path would be a detour again, and unhop leaves
+it with reason "both ends continue". unhop judges this on
 the board as it read it, so where the same run deletes the via an end
 runs on to, a second run moves that detour.
 
@@ -100,7 +108,7 @@ neither counted nor logged.
 | grouped | A via or a path track belongs to a group, such as a length-tuning pattern. |
 | diff pair | The net is one of a differential pair; removing its vias alone would make the pair asymmetric. |
 | arc | The path holds an arc track. |
-| both ends continue | Both ends of the moved path would run on to vias that hold tracks on another layer, so the next run would move it back ([A via that stays](#a-via-that-stays)). |
+| both ends continue | Both ends of the moved path would run on to vias that hold tracks on another layer, and neither through a detour left for a reason the next run would find again, so the next run would move it back ([A via that stays](#a-via-that-stays)). |
 | partly selected | Only some of its vias and path tracks are selected. |
 
 ## Several hops in a row
@@ -121,7 +129,10 @@ with a moved one may move too: of three hops in a row whose outer paths
 are the shorter, both outer ones move, and the middle path joins them on
 their layer. Where the middle path is the shorter, both its ends run on
 to vias that hold tracks on the other layer, so it stays ("both ends
-continue") and the outer ones move. A detour that may not move, for
+continue") and the outer ones move. Where an outer one stays for
+clearance or another reason the next run would find again, the middle
+one moves, since the route left holds that outer path and cannot move
+either ([A via that stays](#a-via-that-stays)). A detour that may not move, for
 clearance or any other reason, does not hold back its neighbour.
 
 In a selection run, a detour counts only when it is selected whole, so a
