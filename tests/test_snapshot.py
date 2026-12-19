@@ -38,6 +38,7 @@ from conftest import (
     netclass,
     nm,
     one_chain,
+    packed_footprint,
 )
 from google.protobuf import any_pb2
 from kipy.errors import ApiError
@@ -278,6 +279,13 @@ class TestReadSelection:
     def test_ignores_items_kipy_cannot_read(self) -> None:
         track = kipy_track("a", "SIG", (0, 0), (1, 0))
         fake = FakeBoard(selection=[track], unreadable=[TYPELESS, UNKNOWN_TYPE])
+
+        assert [s.id for s in read_selection(board(fake)).segments] == ["a"]
+
+    def test_ignores_a_footprint_holding_a_child_kipy_cannot_read(self) -> None:
+        track = kipy_track("a", "SIG", (0, 0), (1, 0))
+        footprint = packed_footprint(kipy_footprint("fp"), [UNKNOWN_TYPE])
+        fake = FakeBoard(selection=[track], unreadable=[footprint])
 
         assert [s.id for s in read_selection(board(fake)).segments] == ["a"]
 
