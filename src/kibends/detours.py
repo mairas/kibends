@@ -85,8 +85,9 @@ instead. Each move deletes a via and unhop adds none, so repeated runs
 end.
 
 A detour left is listed unless a moved one deletes a via they share, or
-keeps it and lands its path there on the left one's layer, so that it is
-no detour after the run (`_gone`).
+keeps it and lands its path there on the left one's layer, and the via
+then holds no track end on another layer but the moved paths, so that it
+is no detour after the run (`_gone`).
 
 One pass: each detour is judged against the board as read, so a nested
 detour, a path blocked by copper the same run removes, or one whose ends
@@ -292,6 +293,11 @@ class _Walker:
             )
         return Detour(v1.net, (v1, v2), tuple(path), joins, layer, to_layer)
 
+    def only_on(self, via: Via, layer: str, moving: Collection[str]) -> bool:
+        """Whether `via` holds no track end on a layer other than `layer`
+        but those of the tracks `moving`, which move to it."""
+        return all(p.layer == layer or p.id in moving for p in self.ends_at(via))
+
     def open(
         self,
         detour: Detour,
@@ -319,7 +325,7 @@ class _Walker:
         layer = detour.to_layer
         if kept:
             moving = detour.path_ids.union(*(d.path_ids for d in alongside))
-            return all(p.layer == layer or p.id in moving for p in self.ends_at(via))
+            return self.only_on(via, layer, moving)
         joins = detour.joins[k]
         if len(joins) + len(alongside) != 1:
             return True
@@ -447,7 +453,7 @@ def judge(
     moved, closed = _shorter_first(
         [d for d in clear if d not in conflicting], needs, found.walker, blocked
     )
-    listed = [k for k in (*left, *closed) if not _gone(k.detour, moved)]
+    listed = [k for k in (*left, *closed) if not _gone(k.detour, moved, found.walker)]
     return Judged(moved, tuple(sorted(listed, key=lambda k: k.detour.order)))
 
 
@@ -507,12 +513,18 @@ def _shorter_first(
     return tuple(moved), closed
 
 
-def _gone(detour: Detour, moved: Sequence[Detour]) -> bool:
+def _gone(detour: Detour, moved: Sequence[Detour], walker: _Walker) -> bool:
     """Whether `detour`, left, is no detour after `moved` move: one of them
-    deletes a via they share, or keeps it and lands its path there on
-    `detour`'s layer."""
+    deletes a via they share, or keeps it, lands its path there on
+    `detour`'s layer, and the via then holds no track end on another layer
+    (`_Walker.only_on`)."""
+    moving = frozenset[str]().union(*(m.path_ids for m in moved))
     return any(
-        v.id == u.id and (u.id not in m.kept or m.to_layer == detour.layer)
+        v.id == u.id
+        and (
+            u.id not in m.kept
+            or (m.to_layer == detour.layer and walker.only_on(u, m.to_layer, moving))
+        )
         for m in moved
         for u in m.vias
         for v in detour.vias

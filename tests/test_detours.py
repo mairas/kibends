@@ -828,6 +828,22 @@ class TestHopsInARow:
         assert outcome(judged) == ([("v1", "v2")], [])
         assert kept(judged) == [{"v1"}]
 
+    def test_a_hop_left_beside_one_that_keeps_their_via_for_a_track_is_listed(
+        self,
+    ) -> None:
+        """p1 would land across x on B.Cu, so v0 to v1 moves, and a spur
+        on B.Cu keeps v1. v1 still joins p1 on F.Cu to the spur, so v1 to
+        v2 is still a detour after the run, and listed."""
+        spur = kipy_track("spur", "SIG", (10, 5), (10, 9), layer=B)
+        crossing = kipy_track("x", "PWR", (14, 0), (14, 10), layer=B)
+        fake = board_of(in_a_row(5, 10, 18), tracks=[spur, crossing])
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([("v0", "v1")], [(("v1", "v2"), Reason.CLEARANCE)])
+        assert kept(judged) == [{"v1"}]
+        assert [pair(d) for d in after(fake, judged).detours] == [("v1", "v2")]
+
     def test_the_longer_moves_where_the_shorter_conflicts(self) -> None:
         """k, of another net, would land across p0 on F.Cu, so both are
         left for conflict, which does not hold back v1 to v2. Moving that
