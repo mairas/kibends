@@ -50,7 +50,11 @@ left meets the moved one end to end, and of three in a row whose outer
 paths are the shorter, both outer ones move. Detours alongside at a via
 may all move; the via goes when every path on B there moves and nothing
 else needs it. While one is weighed, one alongside it not taken yet counts
-as staying, and so keeps the via they share.
+as staying, and so keeps the via they share; so one dropped since both its
+vias stay, or left since both ends continue (below), is weighed again
+against every one taken since, in the same order, round after round until
+a round takes none. Each round only adds to those taken, so it ends, and
+whichever of two paths alongside is shorter, both move.
 
 A detour moves only where an end of its moved path is open
 (`_Walker.open`), so that the next run cannot move it back; else it is
@@ -71,8 +75,8 @@ the joined path and delete two more vias. A hop left for another reason
 (partly selected, conflict, both ends continue) or no hop at all closes
 the end. The walks see the board as read, which is conservative: the run
 deletes vias only where a walk would stop anyway.
-Which vias stay is found again against every detour taken, which only lets
-more go, so an open end stays open. Of an A path from V4 to V2 and a B
+Which vias stay is found again against every detour taken, in any round,
+which only lets more go, so an open end stays open. Of an A path from V4 to V2 and a B
 path from V2 to V1 where V1 holds another track on B, the shorter B path
 would leave one A route from V4 to V1, a hop again; its ends both
 continue, so it is left and the A path moves to B instead. Each move
@@ -455,30 +459,38 @@ def _shorter_first(
     taken and itself, one alongside not taken yet counting as staying;
     one both of whose vias stay then is not a detour, and one neither of
     whose ends is open (`_Walker.open`, past the hops `blocked`) is left.
+    Those two are weighed again, in the same order, against every one
+    taken since, round after round until a round takes none, so that a
+    path alongside taken later lets their via go whichever is shorter.
     The vias that stay are found again against every one taken, which only
     lets more go, so an open end stays open."""
     taken: list[Detour] = []
     moving: set[frozenset[str]] = set()
     at: dict[str, list[Detour]] = defaultdict(list)
+    pending = sorted(detours, key=lambda d: (_length(d), d.order))
     closed: list[Left] = []
-    for d in sorted(detours, key=lambda d: (_length(d), d.order)):
-        if not all(_alongside(d, t) for v in d.vias for t in at[v.id]):
-            continue
-        moving.add(d.path_ids)
-        kept = needs.kept(moving, d)
-        if len(kept) == len(d.vias):
+    while pending:
+        before = len(taken)
+        dropped: list[Detour] = []
+        closed = []
+        for d in pending:
+            if not all(_alongside(d, t) for v in d.vias for t in at[v.id]):
+                continue
+            moving.add(d.path_ids)
+            kept = needs.kept(moving, d)
+            if len(kept) < len(d.vias) and any(
+                walker.open(d, k, v.id in kept, at[v.id], blocked)
+                for k, v in enumerate(d.vias)
+            ):
+                taken.append(d)
+                for v in d.vias:
+                    at[v.id].append(d)
+                continue
             moving.remove(d.path_ids)
-            continue
-        if not any(
-            walker.open(d, k, v.id in kept, at[v.id], blocked)
-            for k, v in enumerate(d.vias)
-        ):
-            moving.remove(d.path_ids)
-            closed.append(Left(d, Reason.BOTH_ENDS_CONTINUE))
-            continue
-        taken.append(d)
-        for v in d.vias:
-            at[v.id].append(d)
+            dropped.append(d)
+            if len(kept) < len(d.vias):
+                closed.append(Left(d, Reason.BOTH_ENDS_CONTINUE))
+        pending = dropped if len(taken) > before else []
     moved = (
         replace(d, kept=frozenset(needs.kept(moving, d)))
         for d in sorted(taken, key=lambda d: d.order)

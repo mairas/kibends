@@ -496,6 +496,25 @@ class TestJudge:
         assert kept(judged) == [set(), set()]
         assert hops_back(fake, judged) == []
 
+    @pytest.mark.parametrize("q_length", [4, 5], ids=["shorter", "of one length"])
+    def test_two_paths_from_one_via_move_whichever_is_weighed_first(
+        self, q_length: float
+    ) -> None:
+        """A spur keeps h.v2. Weighed first, h finds h.v1 kept by q, not
+        taken yet, so both its vias stay; weighed again once q is taken, it
+        moves too and h.v1 goes."""
+        fake = two_paths()
+        fake.tracks.append(SPUR)
+        q, wa = fake.tracks[-3], fake.tracks[-2]
+        q.end = wa.start = kipy_via("w", "SIG", 5, 5 + q_length).position
+        fake.vias[-1].position = q.end
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([HOP, ("h.v1", "w")], [])
+        assert kept(judged) == [{"h.v2"}, set()]
+        assert hops_back(fake, judged) == []
+
     def test_of_two_paths_from_one_via_one_left_keeps_it(self) -> None:
         """h's path would land across x on F.Cu. The other moves, and h.v1
         joins h's path on B.Cu to it, so h is still a detour and listed."""
