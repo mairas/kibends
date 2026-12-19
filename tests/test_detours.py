@@ -1029,21 +1029,35 @@ class TestOpenEnds:
         assert outcome(judged) == left_for(Reason.BOTH_ENDS_CONTINUE)
 
     @pytest.mark.parametrize(
-        "at_x1",
+        ("at_x1", "vias"),
         [
-            [
-                kipy_track("j1", "SIG", (0, 5), (0, 0)),
-                kipy_track("j2", "SIG", (0, 5), (0, 10)),
-            ],
-            [kipy_track("j1", "SIG", (0, 5), (0, 0))],
-            [kipy_track("j1", "SIG", (0, 0), (0, 5))],
+            (
+                [
+                    kipy_track("j1", "SIG", (0, 5), (0, 0)),
+                    kipy_track("j2", "SIG", (0, 5), (0, 10)),
+                ],
+                [],
+            ),
+            (
+                [kipy_track("j1", "SIG", (0, 5), (0, 0))],
+                [kipy_via("x1", "SIG", 0, 5)],
+            ),
+            (
+                [
+                    kipy_track("j1", "SIG", (0, 5), (-5, 5)),
+                    kipy_track("j2", "SIG", (-5, 5), (-5, 0)),
+                ],
+                [kipy_via("x3", "SIG", -5, 5)],
+            ),
         ],
-        ids=["a junction", "a via with ends on a alone", "a run on"],
+        ids=["a junction", "a via with ends on a alone", "a run on to one"],
     )
     def test_an_end_whose_route_stops_short_of_another_layer_moves(
-        self, at_x1: list[kbt.Track]
+        self, at_x1: list[kbt.Track], vias: list[kbt.Via]
     ) -> None:
+        """h.a1 ends at (0, 5) with no via there, but for `vias`."""
         fake = far_vias(at_x1, INNER_AT_X2)
+        fake.vias = [v for v in fake.vias if v.id.value != "x1"] + vias
 
         judged = judge(fake)
 
