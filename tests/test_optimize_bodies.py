@@ -1013,6 +1013,61 @@ class TestViaInPad:
             unhindered.translation[0], abs=REPORTED
         )
 
+    @pytest.mark.parametrize("still", [False, True])
+    def test_a_via_across_two_touching_pads_of_its_net_goes_deeper_into_neither(
+        self, still: bool
+    ) -> None:
+        # The via's centre lies on the edge the pads share, its ring 0.3 mm
+        # into each; the pull, +x, would take it deeper into the left one.
+        left = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        right = scenarios.big_pad("R1-2", "A", (6.0, 2.0))
+        at = (5.0, 2.0)
+
+        result = run(scenarios.pulled_over_via((left, right), at, still=still))
+
+        (pose,) = result.bodies
+        via = at if still else result.vias[0].position
+        for pad in (left, right):
+            after = overlap(moved(pose, copper(pad)), via)
+            assert after >= overlap(copper(pad), at) - NM_ROUNDING
+
+    def test_a_pad_over_vias_of_its_net_wholly_inside_takes_none_deeper(
+        self,
+    ) -> None:
+        # A grid of four vias, each 0.4 mm inside an edge; the pull, +x.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 1.0), (2.4, 2.4))
+        grid = ((3.2, 1.0), (4.8, 1.0), (4.0, 0.2), (4.0, 1.8))
+        scenario = scenarios.pulled_over_via(
+            (pad,), grid[0], still=True, also_still=grid[1:]
+        )
+
+        (pose,) = run(scenario).bodies
+
+        for at in grid:
+            after = overlap(moved(pose, copper(pad)), at)
+            assert after >= overlap(copper(pad), at) - NM_ROUNDING
+
+    @pytest.mark.parametrize("still", ["pad", "via"])
+    def test_a_pad_and_a_via_of_its_net_pressed_together_end_touching(
+        self, still: str
+    ) -> None:
+        # The via's ring starts 0.3 mm right of the pad: the via's chains
+        # press it onto the still pad, or the pad's pull presses the pad
+        # onto the still via.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (5.6, 2.0)
+        if still == "pad":
+            result = run(scenarios.via_to_still_pad(pad, at))
+            (via,) = result.vias
+            ends = copper(pad).distance(Point(via.position))
+        else:
+            result = run(scenarios.pulled_over_via((pad,), at, still=True))
+            (pose,) = result.bodies
+            ends = moved(pose, copper(pad)).distance(Point(at))
+
+        assert ends >= VIA_RADIUS - NM_ROUNDING
+        assert ends < VIA_RADIUS + PRESSED
+
     def test_a_pad_in_its_zone_slides_over_no_static_via_of_its_net(self) -> None:
         via = scenarios.through_via("a", "A", scenarios.IN_THE_WAY)
         zone = plane(box(-4.9, -4.9, 14.9, 4.9))

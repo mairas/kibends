@@ -1790,17 +1790,20 @@ def pulled_over_via(
     still: bool = False,
     pull_from: Point2 = PULLED_FROM,
     allow_via_in_pad: bool = False,
+    also_still: Sequence[Point2] = (),
 ) -> BodiesScenario:
     """A body of `pads`, of net A, and a 0.6 mm square pad of net B at
     PULLED_ANCHOR carrying the last end of a chain from `pull_from`, which
     pulls the body toward it; and a via of net A at `via_at`, moving
     between two B.Cu chains of net A level with it, or with `still`
-    standing still. The body only translates."""
+    standing still, and vias of net A standing still at `also_still`. The
+    body only translates."""
     square = rect(PULLED_ANCHOR, 0.0, (0.0, 0.0), (0.6, 0.6))
     anchor = smd_pad("R1-3", "B", PULLED_ANCHOR, 0.0, (0.0, 0.0), square)
     own = (*pads, anchor)
     via = through_via("v", "A", via_at)
-    snapshot = body_board(own, vias=(via,) if still else ())
+    others = tuple(through_via(f"s{k}", "A", at) for k, at in enumerate(also_still))
+    snapshot = body_board(own, vias=(*((via,) if still else ()), *others))
     board = BodyBoard.of(snapshot, [p.id for p in own])
     pull = board.chain("pull", "B", pull_from, PULLED_ANCHOR)
     body = board.body("R1", own, (ChainEnd(0, True),), turns=False)
@@ -1823,6 +1826,22 @@ def pulled_over_via(
         vias=vias,
         allow_via_in_pad=allow_via_in_pad,
     )
+
+
+def via_to_still_pad(pad: Pad, via_at: Point2) -> BodiesScenario:
+    """`pad`, of net A, standing still, and a moving via of net A at
+    `via_at` between two B.Cu chains of net A to x = 0, 1 mm below and
+    above it, which pull it along -x; the pad stops the via as
+    `own_net_stops` gives it."""
+    snapshot = body_board((pad,))
+    via = through_via("v", "A", via_at)
+    moving = replace(joining(via, 0), own_net=own_net_stops([snapshot], via))
+    _, y = via_at
+    chains = (
+        selected("A low", "A", FreeSpace(), (0.0, y - 1.0), via_at, layer="B.Cu"),
+        selected("A high", "A", FreeSpace(), via_at, (0.0, y + 1.0), layer="B.Cu"),
+    )
+    return BodiesScenario("via-to-still-pad", chains, (), vias=(moving,))
 
 
 SMALL_PAD = (0.3, 0.3)
