@@ -50,6 +50,7 @@ from kipy.proto.board.board_types_pb2 import (
     ViaType,
     ZoneType,
 )
+from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
 from kipy.proto.board.board_types_pb2 import Pad as PadProto
 from kipy.proto.board.board_types_pb2 import Via as ViaProto
 from kipy.proto.common.commands import base_commands_pb2
@@ -59,6 +60,7 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     CreateItemsResponse,
     DeleteItems,
     DeleteItemsResponse,
+    GetItems,
     GetItemsById,
     GetItemsResponse,
     GetSelection,
@@ -67,7 +69,11 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     SelectionResponse,
 )
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
-from kipy.proto.common.types import base_types_pb2, project_settings_pb2
+from kipy.proto.common.types import (
+    KiCadObjectType,
+    base_types_pb2,
+    project_settings_pb2,
+)
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentSpecifier
 from kipy.util.proto import pack_any
 from kipy.wrapper import Wrapper
@@ -784,6 +790,16 @@ def kipy_footprint(
     return f
 
 
+def packed_footprint(
+    f: kbt.FootprintInstance, children: Iterable[any_pb2.Any] = ()
+) -> any_pb2.Any:
+    """`f` as KiCad sends it, with `children` added to its definition's."""
+    proto = FootprintProto()
+    proto.CopyFrom(f.proto)
+    proto.definition.items.extend(children)
+    return pack_any(proto)
+
+
 def _drawn[ShapeT: kbt.BoardShape](
     shape: ShapeT,
     layer: BL.ValueType,
@@ -975,6 +991,9 @@ class FakeClient:
         if isinstance(command, GetSelection):
             assert self.board is not None
             return self.board.answer_selection(command)
+        if isinstance(command, GetItems):
+            assert self.board is not None
+            return self.board.answer_items(command)
         if isinstance(command, GetItemsById):
             assert self.board is not None
             return self.board.answer_items_by_id(command)
@@ -1032,6 +1051,11 @@ class FakeBoard:
     footprints: list[kbt.FootprintInstance] = field(
         default_factory=list[kbt.FootprintInstance]
     )
+    unreadable_children: dict[str, list[any_pb2.Any]] = field(
+        default_factory=dict[str, list[any_pb2.Any]]
+    )
+    """More children of the footprints by id, as KiCad sends them, that kipy
+    cannot read (`TYPELESS`, `UNKNOWN_TYPE`)."""
     zones: list[kbt.Zone] = field(default_factory=list[kbt.Zone])
     groups: list[kbt.Group] = field(default_factory=list[kbt.Group])
     """Groups that `get_items_by_id` finds, as members of other groups, and
@@ -1087,6 +1111,18 @@ class FakeBoard:
         response = SelectionResponse()
         response.items.extend(pack_any(i.proto) for i in self.selection)
         response.items.extend(self.unreadable)
+        return response
+
+    def answer_items(self, command: GetItems) -> GetItemsResponse:
+        """The footprints, the only kind the snapshot reads this way."""
+        assert command.header.document == self.document
+        assert list(command.types) == [KiCadObjectType.KOT_PCB_FOOTPRINT]
+        self.reads["get_footprints"] += 1
+        response = GetItemsResponse()
+        response.items.extend(
+            packed_footprint(f, self.unreadable_children.get(f.id.value, ()))
+            for f in self.footprints
+        )
         return response
 
     def answer_items_by_id(self, command: GetItemsById) -> GetItemsResponse:
@@ -1179,10 +1215,6 @@ class FakeBoard:
     def get_text(self) -> list[kbt.BoardText | kbt.BoardTextBox]:
         self.reads["get_text"] += 1
         return self.texts
-
-    def get_footprints(self) -> list[kbt.FootprintInstance]:
-        self.reads["get_footprints"] += 1
-        return self.footprints
 
     def get_zones(self) -> list[kbt.Zone]:
         self.reads["get_zones"] += 1

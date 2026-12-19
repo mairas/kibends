@@ -10,7 +10,10 @@ every enabled copper layer when a via it read may move. It reads the
 board's vias ahead of the rest (`read_vias`), since extracting the chains
 splits tracks at their centres, and hands them to that read.
 `BoardSnapshot.slice` gives one `LayerSnapshot` per layer without further
-requests.
+requests. Footprints read without the children of their definitions that
+kipy cannot read, such as KiCad 10's points (`_footprints`); the selection
+reads None for a footprint holding one, as for any item kipy cannot read
+(`selected_items`).
 
 For the vias it is asked for, the read keeps the same-net copper that may
 touch them (`ViaCopper`), so that what touches each, its ring and the
@@ -89,15 +92,17 @@ from kipy.proto.board.board_types_pb2 import (
     RuleAreaSettings,
     ZoneType,
 )
+from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.commands.editor_commands_pb2 import (
+    GetItems,
     GetItemsById,
     GetItemsResponse,
     GetSelection,
     SelectionResponse,
 )
-from kipy.proto.common.types import KIID
+from kipy.proto.common.types import KIID, KiCadObjectType
 from kipy.util.board_layer import (
     canonical_name,
     is_copper_layer,
@@ -624,7 +629,7 @@ class BoardSnapshot:
         wanted = sorted(
             {*layers, *(canonical_name(L) for L in enabled or () if is_copper_layer(L))}
         )
-        footprints = board.get_footprints()
+        footprints = _footprints(board)
         all_tracks = board.get_tracks() if board_tracks is None else board_tracks
         kipy_pads = board.get_pads()
         vias = read_vias(board) if board_vias is None else tuple(board_vias)
@@ -797,7 +802,8 @@ def selected_items(board: kipy.board.Board) -> list[Wrapper | None]:
     """The selected items, None for each that kipy cannot read.
 
     KiCad sends some selected kinds without a type, and kipy's
-    get_selection fails on those and on kinds it does not know."""
+    get_selection fails on those, on kinds it does not know and on a
+    footprint holding a child of either."""
     command = GetSelection()
     command.header.document.CopyFrom(board.document)
     response = board.client.send(command, SelectionResponse)
@@ -814,6 +820,26 @@ def items_by_id(board: kipy.board.Board, ids: Sequence[KIID]) -> list[Wrapper]:
     command.items.extend(ids)
     response = board.client.send(command, GetItemsResponse)
     return [i for item in response.items if (i := _unwrapped(item)) is not None]
+
+
+def _footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
+    """Every footprint of the board, less the children of its definition
+    that kipy cannot read, such as KiCad 10's points: kipy's
+    get_footprints fails on a footprint holding one."""
+    command = GetItems()
+    command.header.document.CopyFrom(board.document)
+    command.types.append(KiCadObjectType.KOT_PCB_FOOTPRINT)
+    response = board.client.send(command, GetItemsResponse)
+    footprints: list[kbt.FootprintInstance] = []
+    for item in response.items:
+        proto = FootprintProto()
+        item.Unpack(proto)
+        children = proto.definition.items
+        readable = [c for c in children if _unwrapped(c) is not None]
+        del children[:]
+        children.extend(readable)
+        footprints.append(kbt.FootprintInstance(proto=proto))
+    return footprints
 
 
 def _unwrapped(item: AnyMessage) -> Wrapper | None:
