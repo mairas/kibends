@@ -18,16 +18,14 @@ A detour is a path of straight tracks on an outer layer, F.Cu or B.Cu,
 between two vias of one net, where:
 
 - each via joins the path to one or more tracks on one shared layer, the
-  one the path moves to, the same at both vias, and to nothing else: a T,
-  a cross or any star of tracks meeting exactly on a via's centre counts;
-- nothing else of the net touches at least one of the vias, on any
-  layer: no other track, pad, copper shape or via, but for a track or a
-  pad whose copper on the shared layer meets one of the tracks the via
-  joins there or the moved path, such as a pad the via sits in, which
-  stays connected through that copper;
+  one the path moves to, the same at both vias: a T, a cross or any star
+  of tracks meeting exactly on a via's centre counts;
+- nothing else of the net needs at least one of the vias
+  ([A via that stays](#a-via-that-stays));
 - every track at a via ends exactly on its centre;
 - each joint of the path is two tracks meeting end to end, and nothing
-  else of the net touches the path between the vias.
+  else of the net touches the path between the vias, but copper that
+  also touches one of the vias, which keeps that via.
 
 The path may be of any length and its tracks of any width. Moved, its ends
 meet the tracks on the shared layer end to end where the vias were; where
@@ -43,11 +41,6 @@ These are not detours, and unhop leaves them alone:
   touches on the way;
 - two vias already joined by one track on the shared layer.
 
-A hop whose via also holds, on its centre, a track on the path's own
-layer, or a track on a third layer, is a detour in every other respect,
-but unhop leaves it with reason "branch": the via is that track's only
-link to the rest of the route, so removing it would cut the track off.
-
 ## A via that stays
 
 Where other copper of the net touches a via, and does not meet the tracks
@@ -55,8 +48,24 @@ the via joins on the shared layer or the moved path there, the via stays,
 and the path still moves: the moved path ends on the via's centre on the
 shared layer, and the via joins it to that copper as before. A test point
 pad on the path's layer that overlaps the via's ring is one such: the pad
-keeps the via, and the other via goes. Where something needs both vias,
-moving the path would delete neither, and unhop leaves it alone.
+keeps the via, and the other via goes. So is a track on the path's own
+layer, or on a third layer, that ends on the via's centre: the via is its
+link to the rest of the route. A pad the via sits in on the shared layer
+keeps nothing, since it meets the tracks the via joins there. Where
+something needs both vias, moving the path would delete neither, and
+unhop leaves it alone.
+
+unhop moves a path only where the next run could not move it back: at
+least one end of the moved path must be open. An end at a via that stays
+is open when the via then holds tracks on the shared layer alone. An end
+at a deleted via is open when two or more tracks meet the moved path
+there, or when the one track there runs on, on the shared layer, to a
+junction, a dead end, or a via that holds tracks on the shared layer
+alone. Where both ends of the moved path would run on to vias that hold
+tracks on another layer, the moved path would be a detour again, and
+unhop leaves it with reason "both ends continue". unhop judges this on
+the board as it read it, so where the same run deletes the via an end
+runs on to, a second run moves that detour.
 
 ## Selection
 
@@ -78,8 +87,9 @@ project file.
 A detour it leaves is not listed. The outcome line counts them when none
 was removed, and `-v` logs each with its net, its vias' positions and one
 of these reasons. A detour that shares a via with a removed detour is gone
-after the run, whether that via goes or stays, and is neither counted nor
-logged.
+after the run where that via goes, or where it stays and the removed
+detour's moved path lies on the left one's layer there; it is then
+neither counted nor logged.
 
 | Reason | Why |
 |---|---|
@@ -90,48 +100,47 @@ logged.
 | grouped | A via or a path track belongs to a group, such as a length-tuning pattern. |
 | diff pair | The net is one of a differential pair; removing its vias alone would make the pair asymmetric. |
 | arc | The path holds an arc track. |
-| overlapping | The detour shares a via with another whose path leaves that via on the same layer (below). |
+| both ends continue | Both ends of the moved path would run on to vias that hold tracks on another layer, so the next run would move it back ([A via that stays](#a-via-that-stays)). |
 | partly selected | Only some of its vias and path tracks are selected. |
-| branch | A via also holds a track of the net, on its centre, on the path's layer or on a third layer, which would lose its connection (above). It takes precedence over every other reason. Where that track is the path of another hop that does not branch itself, selecting both whole leaves both overlapping instead. |
 
 ## Several hops in a row
 
 A route that changes layer at every via, F.Cu → B.Cu → F.Cu → B.Cu →
 F.Cu, holds a detour between each two vias in a row, each sharing a via
 with the next: each path is the next one's track on the shared layer.
-Only one of two detours that share a via can move, since moving it
-deletes that via, or, where the via stays, puts the moved path on the
+Only one of two detours that share a via this way can move, since moving
+it deletes that via, or, where the via stays, puts the moved path on the
 other's layer there. unhop judges every one of them for everything else
 first, clearance and conflict included, and only then picks among those
 that may move: the shorter path moves, and of two of equal length the
 one their vias' ids pick, so that every run picks the same. The other
 stays as it is, its end on the moved path's layer where the via was, so
 the two meet end to end and the route stays connected; it is no longer a
-detour, and is neither counted nor logged. A
-detour that shares no via with a moved one may move too: of three hops
-in a row whose outer paths are the shorter, both outer ones move, and
-the middle path joins them on their layer. A detour that may not move,
-for clearance or any other reason, does not hold back its neighbour.
+detour, and is neither counted nor logged. A detour that shares no via
+with a moved one may move too: of three hops in a row whose outer paths
+are the shorter, both outer ones move, and the middle path joins them on
+their layer. Where the middle path is the shorter, both its ends run on
+to vias that hold tracks on the other layer, so it stays ("both ends
+continue") and the outer ones move. A detour that may not move, for
+clearance or any other reason, does not hold back its neighbour.
 
 In a selection run, a detour counts only when it is selected whole, so a
 partly selected neighbour does not hold back a detour selected whole;
 select one detour of a route to move that one.
 
 Two paths on the path's layer that leave one via, each to a via of its
-own, are two overlapping detours, and neither moves: moving one path
-alone would leave the other's end where the via was. Both are left with
-reason "overlapping", whatever else holds for either. A third detour
-whose path leaves that via on the other layer may still move and delete
-the via; its moved path then meets both paths' ends there, and the two
-are no longer listed.
-Selecting one of them whole does not free it either; both are then left
-with reason "branch".
+own, are two detours judged as any other, and both may move. The via
+they share then goes, but where something else needs it, and both moved
+paths meet the tracks it joined on the shared layer. Where one of them
+stays, for clearance or any other reason, the via stays too and joins
+its path to the moved one.
 
 ## One pass
 
 unhop judges every detour against the board as it read it. A detour
-nested inside another, or one whose path is blocked by copper the same
-run removes, is found by a second run.
+nested inside another, one whose path is blocked by copper the same run
+removes, or one whose ends both run on to vias the same run deletes, is
+found by a second run.
 
 ## Zones and the DRC
 
