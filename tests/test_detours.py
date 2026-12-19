@@ -844,6 +844,37 @@ class TestHopsInARow:
         assert kept(judged) == [{"v1"}]
         assert [pair(d) for d in after(fake, judged).detours] == [("v1", "v2")]
 
+    def test_a_hop_beside_one_moved_to_an_inner_layer_is_listed(self) -> None:
+        """V holds an F.Cu and an In1.Cu track and two B.Cu paths, the
+        shorter to W2, which holds In1.Cu alone, the other to W1, which
+        holds F.Cu alone. V to W2 moves to In1.Cu and the F.Cu track keeps
+        V, so V to W1 is still a detour after the run, and listed."""
+        fake = board_of(
+            tracks=[
+                kipy_track("f", "SIG", (5, 5), (5, 0)),
+                kipy_track("i", "SIG", (5, 5), (0, 5), layer=IN1),
+                kipy_track("p1", "SIG", (5, 5), (10, 5), layer=B),
+                kipy_track("a1", "SIG", (10, 5), (15, 5)),
+                kipy_track("p2", "SIG", (5, 5), (5, 8), layer=B),
+                kipy_track("a2", "SIG", (5, 8), (5, 13), layer=IN1),
+            ],
+            vias=[
+                kipy_via("V", "SIG", 5, 5),
+                kipy_via("W1", "SIG", 10, 5),
+                kipy_via("W2", "SIG", 5, 8),
+            ],
+            layers=FOUR_LAYERS,
+        )
+
+        judged = judge(fake)
+
+        assert outcome(judged) == (
+            [("V", "W2")],
+            [(("V", "W1"), Reason.BESIDE_MOVED)],
+        )
+        assert [(d.to_layer, set(d.kept)) for d in judged.moved] == [("In1.Cu", {"V"})]
+        assert [pair(d) for d in after(fake, judged).detours] == [("V", "W1")]
+
     def test_the_longer_moves_where_the_shorter_conflicts(self) -> None:
         """k, of another net, would land across p0 on F.Cu, so both are
         left for conflict, which does not hold back v1 to v2. Moving that

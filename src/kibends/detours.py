@@ -44,10 +44,13 @@ clearance ("conflict"), so that the result does not depend on order.
 
 The choice comes last, among the detours still to move (`_shorter_first`):
 by path length, ties by `Detour.order`, each moves unless it shares a via
-with one taken whose path is not alongside it there. Hops in a row give
-those: their paths are on each other's A layer at the via, so the path
-left meets the moved one end to end, and of three in a row whose outer
-paths are the shorter, both outer ones move. Detours alongside at a via
+with one taken whose path is not alongside it there, and is then left
+("beside a moved detour"). Hops in a row give those: their paths are on
+each other's A layer at the via, so the path left meets the moved one end
+to end, and of three in a row whose outer paths are the shorter, both
+outer ones move. On four layers, two paths on B from one via may go to
+different A layers; where the one moved keeps the via, the one left is
+still a detour. Detours alongside at a via
 may all move; the via goes when every path on B there moves and nothing
 else needs it. While one is weighed, one alongside it not taken yet counts
 as staying, and so keeps the via they share; so one dropped since both its
@@ -146,6 +149,7 @@ class Reason(enum.Enum):
     BOTH_ENDS_CONTINUE = "both ends continue"
     ARC = "arc"
     PARTLY_SELECTED = "partly selected"
+    BESIDE_MOVED = "beside a moved detour"
 
 
 @dataclass(frozen=True)
@@ -450,10 +454,10 @@ def judge(
     conflicting = layers.conflicting(clear)
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
     blocked = touched | {k.detour.path_ids for k in left if k.reason in _LASTING}
-    moved, closed = _shorter_first(
+    moved, passed = _shorter_first(
         [d for d in clear if d not in conflicting], needs, found.walker, blocked
     )
-    listed = [k for k in (*left, *closed) if not _gone(k.detour, moved, found.walker)]
+    listed = [k for k in (*left, *passed) if not _gone(k.detour, moved, found.walker)]
     return Judged(moved, tuple(sorted(listed, key=lambda k: k.detour.order)))
 
 
@@ -464,13 +468,15 @@ def _shorter_first(
     blocked: Collection[frozenset[str]],
 ) -> tuple[tuple[Detour, ...], list[Left]]:
     """Those of `detours` that move, each with the vias it keeps, by
-    `Detour.order`, and those left since both ends of the moved path
-    would continue to a via (`Reason.BOTH_ENDS_CONTINUE`).
+    `Detour.order`, and those left beside one moved
+    (`Reason.BESIDE_MOVED`) or since both ends of the moved path would
+    continue to a via (`Reason.BOTH_ENDS_CONTINUE`).
 
     Taken by path length, ties by `Detour.order`, each moves unless it
     shares a via with one taken whose path is not alongside it there
     (`_alongside`): their paths are then on each other's A layer, so the
-    path left meets the moved one end to end. Its vias stay against those
+    path left meets the moved one end to end, and it is left beside that
+    one. Its vias stay against those
     taken and itself, one alongside not taken yet counting as staying;
     one both of whose vias stay then is not a detour, and one neither of
     whose ends is open (`_Walker.open`, past the hops `blocked`) is left.
@@ -483,6 +489,7 @@ def _shorter_first(
     moving: set[frozenset[str]] = set()
     at: dict[str, list[Detour]] = defaultdict(list)
     pending = sorted(detours, key=lambda d: (_length(d), d.order))
+    beside: list[Left] = []
     closed: list[Left] = []
     while pending:
         before = len(taken)
@@ -490,6 +497,7 @@ def _shorter_first(
         closed = []
         for d in pending:
             if not all(_alongside(d, t) for v in d.vias for t in at[v.id]):
+                beside.append(Left(d, Reason.BESIDE_MOVED))
                 continue
             moving.add(d.path_ids)
             kept = needs.kept(moving, d)
@@ -510,7 +518,7 @@ def _shorter_first(
         replace(d, kept=frozenset(needs.kept(moving, d)))
         for d in sorted(taken, key=lambda d: d.order)
     )
-    return tuple(moved), closed
+    return tuple(moved), [*beside, *closed]
 
 
 def _gone(detour: Detour, moved: Sequence[Detour], walker: _Walker) -> bool:
