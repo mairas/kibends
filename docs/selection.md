@@ -37,8 +37,8 @@ Selected pads and other items are ignored.
   pattern, stay as drawn, as do those of groups inside it. The tracks that
   touch the group end there.
 - The two ends of each chain stay where they are, unless they end at a via
-  that moves, or lie inside a pad or a via the chain reaches the anchor of
-  (below).
+  that moves, or lie inside a pad or a via the chain connects to
+  elsewhere (below).
 - Every point where other copper of the chain's net touches it stays where
   it is: an unselected track, a copper shape, or the end of another
   selected chain.
@@ -68,19 +68,34 @@ the footprint or the via, so moving them would leave the tracks behind.
   stub can be as thin as the overlap it replaces, or as narrow as a
   fine-pitch pad; KiCad's DRC reports one under the board's minimum width.
 - Where none of those points gives a stub, as where a custom pad's
-  anchor lies outside its copper or an L-shaped pad turns away from the
-  track, the pad holds the tracks where their copper touches it, as an
-  unselected track does. A pad anchored outside its copper holds so a
-  track that ends on or passes through its anchor too, where the track's
-  copper there does not reach the pad's.
+  anchor lies outside its copper, an L-shaped pad turns away from the
+  track, or the stub would have no width, the tracks connect to the pad or
+  the via at one point instead: of those points, the one nearest the
+  anchor whose track copper reaches the pad's or the via's. A track whose
+  copper only grazes a pad connects at the point of its centreline
+  nearest the pad. The tracks are split there and their chains end there,
+  held in place; the rest of their stretch inside the pad moves freely.
+  Tracks that touch a pad apart from each other get a point each. Tracks
+  that the selection already joins to the anchor, or to such a point,
+  through other selected tracks, grouped ones included, or through stubs
+  to other pads or vias, get none: that copper connects them, and they
+  move freely. A
+  track that ends on or passes through an anchor outside the pad's
+  copper, where its copper misses the pad, is not held there.
+- A via that may move gets no such point, since KiCad drags only the
+  track ends on its centre along. A track that touches it away from its
+  centre without a stub keeps it from moving, unless the rest of the
+  selection joins that track to the via, and then connects to it at such
+  a point.
 - An end inside a pad or a via's ring whose route already reaches the
-  anchor, and that no other copper touches, is free: the pad or via joins
-  everything that end touched. A dead end there shrinks into it, and its
-  track is deleted.
+  anchor, or the point where it connects to the pad or via, and that no
+  other copper touches, is free: the pad or via joins everything that end
+  touched. A dead end there shrinks into it, and its track is deleted.
 - A stub whose T the run draws into the anchor merges away, and the
   tracks that met it there end on the anchor.
-- A track end on a pad's anchor or a via's centre, a stub's included,
-  counts as part of the pad or via: it holds no selected track already
+- A track end on a pad's anchor or a via's centre, a stub's included, or
+  on the point where tracks connect to the pad or via, counts as part of
+  the pad or via: it holds no selected track already
   connected to the pad or via through the selection, and holds any other
   track where their copper touches, as the pad or via does.
 
@@ -90,8 +105,9 @@ nothing, stubs included. Tracks of a selected group get no stub.
 
 KiCad connects a track to a pad or via wherever their copper overlaps, so
 these rules keep every connection. After a run that changes a chain,
-every connection of its tracks to a pad or via is a track end on its
-anchor, but on a pad no stub fits. Copper that a
+its tracks connect to every pad or via they touch through a track end of
+the selection: on its anchor, or, where no stub fits, on the one point
+where those tracks connect to it. Copper that a
 chain slides over during the run, but did not touch before it, is not
 joined to it: the next run finds that overlap and joins it.
 
