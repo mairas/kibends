@@ -515,6 +515,30 @@ class TestJudge:
         assert kept(judged) == [{"h.v2"}, set()]
         assert hops_back(fake, judged) == []
 
+    @pytest.mark.parametrize("q_length", [4, 6], ids=["shorter", "longer"])
+    def test_two_paths_from_one_via_move_where_one_alone_would_not(
+        self, q_length: float
+    ) -> None:
+        """h.a2 walks to x2, which holds an In1.Cu track. Weighed first, h
+        finds h.v1 kept by q, not taken yet, so both its ends continue;
+        weighed again once q is taken, it moves too and h.v1 goes."""
+        w = kipy_via("w", "SIG", 5, 5 + q_length)
+        fake = board_of(
+            straight(),
+            tracks=[
+                kipy_track("q", "SIG", (5, 5), (5, 5 + q_length), layer=B),
+                kipy_track("wa", "SIG", (5, 5 + q_length), (5, 10 + q_length)),
+                *INNER_AT_X2,
+            ],
+            vias=[w, kipy_via("x2", "SIG", 15, 5)],
+            layers=FOUR_LAYERS,
+        )
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([HOP, ("h.v1", "w")], [])
+        assert hops_back(fake, judged) == []
+
     def test_of_two_paths_from_one_via_one_left_keeps_it(self) -> None:
         """h's path would land across x on F.Cu. The other moves, and h.v1
         joins h's path on B.Cu to it, so h is still a detour and listed."""
