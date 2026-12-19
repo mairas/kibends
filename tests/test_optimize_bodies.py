@@ -1054,6 +1054,56 @@ class TestViaInPad:
         assert ends >= VIA_RADIUS - NM_ROUNDING
         assert ends < VIA_RADIUS + PRESSED
 
+    def test_a_moving_via_held_on_a_moving_pad_of_its_net_ends_touching(
+        self,
+    ) -> None:
+        # The via's ring starts 0.1 mm right of the pad, its chains holding
+        # it in x. The pull, mostly +x, presses the pad onto it, pushing it
+        # against its chains, and the pad slides down along it by the
+        # pull's 0.8 mm.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (5.4, 2.0)
+        scenario = scenarios.pulled_over_via(
+            (pad,), at, held_at=at, pull_from=(9.0, 3.2)
+        )
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        (via,) = result.vias
+        ends = moved(pose, copper(pad)).distance(Point(via.position))
+        assert ends >= VIA_RADIUS - NM_ROUNDING
+        assert ends < VIA_RADIUS + PRESSED
+        assert pose.translation[1] < -MOVES
+
+    def test_a_rerun_from_a_pad_pressed_on_a_moving_via_of_its_net_moves_nothing(
+        self,
+    ) -> None:
+        # The pad's pull presses it onto the via, which its chains hold in
+        # x. The rerun starts where the first run left them: the via, its
+        # chains' far ends and the pull's moved back by the pad's
+        # translation.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (5.4, 2.0)
+        first = run(scenarios.pulled_over_via((pad,), at, held_at=at))
+        (pose,) = first.bodies
+        tx, ty = pose.translation
+        vx, vy = first.vias[0].position
+        x, y = scenarios.PULLED_FROM
+        start = (vx - tx, vy - ty)
+        again = scenarios.pulled_over_via(
+            (pad,),
+            start,
+            held_at=(at[0] - tx, at[1] - ty),
+            pull_from=(x - tx, y - ty),
+        )
+
+        result = run(again)
+
+        (rerun,) = result.bodies
+        assert math.hypot(*rerun.translation) < REPORTED
+        assert math.dist(result.vias[0].position, start) < REPORTED
+
     def test_a_rerun_from_a_pad_pushed_off_a_via_of_its_net_moves_nothing(
         self,
     ) -> None:

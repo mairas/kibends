@@ -1791,13 +1791,15 @@ def pulled_over_via(
     pull_from: Point2 = PULLED_FROM,
     allow_via_in_pad: bool = False,
     also_still: Sequence[Point2] = (),
+    held_at: Point2 | None = None,
 ) -> BodiesScenario:
     """A body of `pads`, of net A, and a 0.6 mm square pad of net B at
     PULLED_ANCHOR carrying the last end of a chain from `pull_from`, which
     pulls the body toward it; and a via of net A at `via_at`, moving
-    between two B.Cu chains of net A level with it, or with `still`
-    standing still, and vias of net A standing still at `also_still`. The
-    body only translates."""
+    between two B.Cu chains of net A level with it, or with `held_at`
+    between two from 2 mm below and above `held_at`, which hold it at
+    `held_at`'s x; or with `still` standing still; and vias of net A
+    standing still at `also_still`. The body only translates."""
     square = rect(PULLED_ANCHOR, 0.0, (0.0, 0.0), (0.6, 0.6))
     anchor = smd_pad("R1-3", "B", PULLED_ANCHOR, 0.0, (0.0, 0.0), square)
     own = (*pads, anchor)
@@ -1811,11 +1813,16 @@ def pulled_over_via(
         chains: tuple[ChainInput, ...] = (pull,)
         vias: tuple[ViaInput, ...] = ()
     else:
-        _, y = via_at
+        if held_at is None:
+            _, y = via_at
+            ends = ((0.0, y), (10.0, y))
+        else:
+            x, y = held_at
+            ends = ((x, y - 2.0), (x, y + 2.0))
         chains = (
             pull,
-            selected("A left", "A", FreeSpace(), (0.0, y), via_at, layer="B.Cu"),
-            selected("A right", "A", FreeSpace(), via_at, (10.0, y), layer="B.Cu"),
+            selected("A in", "A", FreeSpace(), ends[0], via_at, layer="B.Cu"),
+            selected("A out", "A", FreeSpace(), via_at, ends[1], layer="B.Cu"),
         )
         vias = (joining(via, 1),)
     return BodiesScenario(
