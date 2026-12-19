@@ -64,23 +64,25 @@ a deleted via is open unless the tracks on A at its centre, the moved paths
 aside, are exactly one, which walks on A, each joint two track ends, to a
 via holding a track end on another layer, along a path that is no hop left
 for a reason that lasts into the next run (`_LASTING`: clearance, a lock, a
-group, an arc, a diff pair or a zone). A hop needs a path between two
+group, an arc, a diff pair or a zone), nor one dropped since same-net
+copper touches it (`_path_touched`). A hop needs a path between two
 vias that both hold ends on another layer, so past an open end, a
 junction, a dead end or a via with ends on A alone, no later run finds a
-hop holding the moved tracks; past such a left hop, the next run finds
-the moved path and the left one as one hop, which holds the left one's
-tracks and so stays too. A left hop's clearance lasts but where the same
-run moves the other net's copper in its way: the next run may then move
-the joined path and delete two more vias. A hop left for another reason
-(partly selected, conflict, both ends continue) or no hop at all closes
-the end. The walks see the board as read, which is conservative: the run
-deletes vias only where a walk would stop anyway.
-Which vias stay is found again against every detour taken, in any round,
-which only lets more go, so an open end stays open. Of an A path from V4 to V2 and a B
-path from V2 to V1 where V1 holds another track on B, the shorter B path
-would leave one A route from V4 to V1, a hop again; its ends both
-continue, so it is left and the A path moves to B instead. Each move
-deletes a via and unhop adds none, so repeated runs end.
+hop holding the moved tracks; past such a left or touched hop, the next
+run finds the moved path and the left one as one path, which holds the
+left one's tracks or meets that copper, and so stays too. A left hop's
+clearance lasts but where the same run moves the other net's copper in its
+way: the next run may then move the joined path and delete two more vias.
+A hop left for another reason (partly selected, conflict, both ends
+continue) or no hop at all closes the end. The walks see the board as
+read, which is conservative: the run deletes vias only where a walk would
+stop anyway. Which vias stay is found again against every detour taken,
+in any round, which only lets more go, so an open end stays open. Of an A
+path from V4 to V2 and a B path from V2 to V1 where V1 holds another track
+on B, the shorter B path would leave one A route from V4 to V1, a hop
+again; its ends both continue, so it is left and the A path moves to B
+instead. Each move deletes a via and unhop adds none, so repeated runs
+end.
 
 A detour left is listed unless a moved one deletes a via they share, or
 keeps it and lands its path there on the left one's layer, so that it is
@@ -302,7 +304,7 @@ class _Walker:
         no later run finds a hop holding it that may move, when the via
         stays if `kept` and the detours `alongside` it there move too.
         `blocked` holds the path ids of the hops left for a `_LASTING`
-        reason.
+        reason, and of those whose path same-net copper touches.
 
         A kept via is open when it holds no track end on a layer other than
         A but the paths moving. A deleted one is open unless the tracks on A
@@ -311,7 +313,8 @@ class _Walker:
         that walked path is no hop in `blocked`: a junction, a dead end, or
         a via with ends on A alone ends the route there, and a later run
         sees the moved path and a blocked hop as one path, which holds the
-        blocked tracks and so cannot move either."""
+        blocked tracks, or meets the copper touching them, and so cannot
+        move either."""
         via = detour.vias[k]
         layer = detour.to_layer
         if kept:
@@ -417,12 +420,18 @@ def judge(
     vias and moved tracks. `nets` are the board's net names, which tell its
     diff pairs, and `grouped` the ids of the members of its groups and
     tuning patterns, at any depth (`snapshot.grouped_ids`). A detour that
-    is not one after all is in neither result."""
+    is not one after all is in neither result; one whose path same-net
+    copper touches blocks the ends of moved paths that walk to it, as one
+    left for a `_LASTING` reason does."""
     needs = _Needs(snapshot, found.detours)
     left: list[Left] = []
     candidates: list[Detour] = []
+    touched: set[frozenset[str]] = set()
     for d in found.detours:
-        if _path_touched(d, snapshot) or needs.both(d):
+        if _path_touched(d, snapshot):
+            touched.add(d.path_ids)
+            continue
+        if needs.both(d):
             continue
         reason = _reason(d, snapshot, found.selected, nets, grouped)
         if reason is None:
@@ -434,7 +443,7 @@ def judge(
     left += [Left(d, Reason.CLEARANCE) for d in candidates if d not in clear]
     conflicting = layers.conflicting(clear)
     left += [Left(d, Reason.CONFLICT) for d in conflicting]
-    blocked = {k.detour.path_ids for k in left if k.reason in _LASTING}
+    blocked = touched | {k.detour.path_ids for k in left if k.reason in _LASTING}
     moved, closed = _shorter_first(
         [d for d in clear if d not in conflicting], needs, found.walker, blocked
     )

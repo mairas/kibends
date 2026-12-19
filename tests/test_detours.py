@@ -1058,6 +1058,31 @@ class TestOpenEnds:
         assert outcome(judged) == ([("v1", "v2")], [])
         assert paths_back(fake, judged) == [{"p0", "p1", "p2"}]
 
+    def test_an_end_walking_to_a_locked_hop_is_open(self) -> None:
+        """As for clearance, with p0 and p2 locked."""
+        route = in_a_row(5, 13, 18, 26)
+        for t in route.tracks:
+            t.locked = t.id.value in {"p0", "p2"}
+        fake = board_of(route)
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([("v1", "v2")], [])
+        assert paths_back(fake, judged) == [{"p0", "p1", "p2"}]
+
+    def test_an_end_walking_to_a_path_its_nets_copper_touches_is_open(
+        self,
+    ) -> None:
+        """Pads of SIG on B.Cu touch p0 and p2, so neither is a detour,
+        and the B.Cu path the run leaves from v0 to v3 is none either."""
+        pads = [kipy_pad(f"pad{x}", "SIG", x, 5, (B,)) for x in (2.5, 10.5)]
+        fake = board_of(in_a_row(0, 5, 8, 13), pads=pads)
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([("v1", "v2")], [])
+        assert paths_back(fake, judged) == [{"p0", "p1", "p2"}]
+
     def test_an_end_walking_to_a_partly_selected_hop_is_closed(self) -> None:
         judged = judge(board_of(in_a_row(5, 13, 18, 26)), {"v1", "v2", "p1"})
 
