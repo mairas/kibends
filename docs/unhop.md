@@ -69,11 +69,11 @@ one path, which holds the neighbour's tracks or meets that copper, and
 leaves it too. Where the neighbour is blocked only by another net's
 copper that the same run moves away, the next run may move the joined
 path and delete two more vias. A neighbour left for any other reason, partly
-selected, conflict or both ends continue, does not open the end. Where
-both ends of the moved path would run on to vias that hold tracks on
-another layer, the moved path would be a detour again, and unhop leaves
-it with reason "both ends continue". unhop judges this on
-the board as it read it, so where the same run deletes the via an end
+selected, conflict, both vias stay or both ends continue, does not open
+the end. Where both ends of the moved path would run on to vias that
+hold tracks on another layer, the moved path would be a detour again,
+and unhop leaves it with reason "both ends continue". unhop judges this
+on the board as it read it, so where the same run deletes the via an end
 runs on to, a second run moves that detour.
 
 ## Selection
@@ -111,6 +111,7 @@ tracks on no other layer; it is then neither counted nor logged.
 | arc | The path holds an arc track. |
 | both ends continue | Both ends of the moved path would run on to vias that hold tracks on another layer, and neither through a detour left for a reason the next run would find again, nor through a path other copper of its net touches, so the next run would move it back ([A via that stays](#a-via-that-stays)). |
 | partly selected | Only some of its vias and path tracks are selected. |
+| both vias stay | Moving it would delete neither via: a detour that shares one of them and stays keeps it, since its path still ends there, and other copper of the net, or another such detour, keeps the other ([A via that stays](#a-via-that-stays)). Where other copper keeps both vias whatever its neighbours do, it is no detour and is not logged. |
 | beside a moved detour | It shares a via with a removed detour, and their paths leave that via on different layers or move to different layers, so only one of them can move. It is logged only where it is still a detour after the run, as on a four-layer board where the removed detour moved to an inner layer and its via stays. |
 
 ## Several hops in a row
@@ -137,9 +138,10 @@ one moves, since the route left holds that outer path and cannot move
 either ([A via that stays](#a-via-that-stays)). A neighbour left for
 clearance, a zone, a lock, a group, a diff pair or an arc, or one that
 other copper of its net touches, does not hold a detour back. A neighbour
-left as partly selected, conflict or "both ends continue" can: where both
-ends of a detour run on through such neighbours to vias that hold tracks
-on the other layer, the detour stays as "both ends continue".
+left as partly selected, conflict, "both vias stay" or "both ends
+continue" can: where both ends of a detour run on through such
+neighbours to vias that hold tracks on the other layer, the detour stays
+as "both ends continue".
 
 In a selection run, a detour counts only when it is selected whole. A
 partly selected neighbour can hold back a detour selected whole: selecting
@@ -151,7 +153,10 @@ own, are two detours judged as any other, and both may move. The via
 they share then goes, but where something else needs it, and both moved
 paths meet the tracks it joined on the shared layer. Where one of them
 stays, for clearance or any other reason, the via stays too and joins
-its path to the moved one.
+its path to the moved one. Where neither may move alone, since each
+needs the other's path gone for their via to go, unhop weighs them
+together, and both move where both can. Where one stays and the other's
+far via stays too, the other is left as "both vias stay".
 
 ## One pass
 
