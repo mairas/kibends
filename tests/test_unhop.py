@@ -204,34 +204,30 @@ class TestRunUnhop:
         assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1"]
         assert {cast(kbt.Track, t).layer for t in board.created} == {BL.BL_F_Cu}
 
-    def test_a_branched_hop_is_left_without_reading_the_board(
-        self, connect: Connect, log: list[str]
+    def test_a_via_holding_a_track_on_the_paths_layer_stays(
+        self, connect: Connect
     ) -> None:
+        """h.v2 joins the spur on B.Cu to the moved path's end on F.Cu."""
         spur = kipy_track("spur", "SIG", (10, 5), (10, 9), layer=BL.BL_B_Cu)
-        plain = connect(detour_board(tracks=[spur]))
-        unhop.run_unhop()
         board = connect(detour_board(bent("h", 5), tracks=[spur]))
 
         report = unhop.run_unhop()
 
-        assert (report.removed, report.left) == ((), 1)
-        assert unhop_headline(report).startswith("No detours removed; 1 left")
-        assert board.calls == []
-        assert board.reads == plain.reads
-        (line,) = [line for line in log if "Left " in line]
-        assert line.startswith("DEBUG")
-        assert line.rstrip().endswith("(4.000, 3.000) and (9.000, 3.000): branch")
+        assert [r.vias for r in report.removed] == [((5.0, 5.0),)]
+        assert report.left == 0
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1"]
 
-    def test_a_detour_moves_beside_a_branched_hop(self, connect: Connect) -> None:
-        spur = kipy_track("spur", "SIG", (10, 25), (10, 29), layer=BL.BL_B_Cu)
-        tee = kipy_track("tee", "SIG", (10, 5), (10, 0))
-        board = connect(detour_board(bent("h", 5), bent("c", 25), tracks=[spur, tee]))
+    def test_two_paths_from_one_via_delete_it_once(self, connect: Connect) -> None:
+        h = hop("h", [(5, 5), (10, 5)])
+        q = kipy_track("q", "SIG", (5, 5), (5, 10), layer=BL.BL_B_Cu)
+        wa = kipy_track("wa", "SIG", (5, 10), (5, 15))
+        w = kipy_via("w", "SIG", 5, 10)
+        board = connect(detour_board(h, tracks=[q, wa], vias=[w]))
 
         report = unhop.run_unhop()
 
-        assert removed_pairs(report) == [("SIG", (5.0, 5.0))]
-        assert report.left == 1
-        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2"]
+        assert unhop_headline(report) == "Removed 2 detours (3 vias) on 1 net"
+        assert sorted(board.deleted) == ["h.p0", "h.v1", "h.v2", "q", "w"]
 
     @pytest.mark.parametrize(
         ("xs", "removed"),

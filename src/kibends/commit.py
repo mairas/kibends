@@ -226,8 +226,9 @@ def commit_detours(
         raise ValueError("Nothing to commit")
     path = [p for d in detours for p in d.path]
     joins = [j for d in detours for j in d.a_tracks]
-    vias = [v for d in detours for v in d.vias]
-    # Of two moved hops in a row, the path between them is an A track of both.
+    # Of two moved hops in a row, the path between them is an A track of
+    # both; two moved paths that leave one via on one layer share it.
+    vias = list({v.id: v for d in detours for v in d.vias}.values())
     pieces = list({p.id: p for p in [*path, *joins]}.values())
     current, _ = _unchanged_items(
         board,
@@ -241,7 +242,7 @@ def commit_detours(
         for d in detours
         for p in d.path
     ]
-    deleted = [v.id for d in detours for v in d.deleted]
+    deleted = list(dict.fromkeys(v.id for d in detours for v in d.deleted))
     label = commit_label("unhop")
 
     commit = board.begin_commit()
