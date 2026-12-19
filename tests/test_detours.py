@@ -154,6 +154,8 @@ def joined(detour: Detour) -> list[set[str]]:
 
 SPUR = kipy_track("spur", "SIG", (10, 5), (10, 9), layer=B)
 """A B.Cu track of SIG from `straight()`'s second via."""
+SPUR_AT_W = kipy_track("spur_w", "SIG", (5, 10), (1, 10), layer=B)
+"""A B.Cu track of SIG from `two_paths()`'s via w."""
 
 
 def two_paths() -> FakeBoard:
@@ -538,6 +540,81 @@ class TestJudge:
 
         assert outcome(judged) == ([HOP, ("h.v1", "w")], [])
         assert hops_back(fake, judged) == []
+
+    def test_two_paths_from_one_via_with_both_far_vias_kept_move_together(
+        self,
+    ) -> None:
+        """Spurs keep h.v2 and w. Weighed alone, each finds h.v1 kept by
+        the other's path, so both its vias stay; weighed together, both
+        move and delete h.v1."""
+        fake = two_paths()
+        fake.tracks += [SPUR, SPUR_AT_W]
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([HOP, ("h.v1", "w")], [])
+        assert kept(judged) == [{"h.v2"}, {"w"}]
+        assert hops_back(fake, judged) == []
+
+    def test_two_paths_from_one_via_whose_ends_continue_move_together(
+        self,
+    ) -> None:
+        """A spur keeps h.v2, and wa walks to y, which holds an In1.Cu
+        track. Weighed alone, h keeps both its vias and the other's ends
+        both continue; weighed together, both move and delete h.v1."""
+        fake = two_paths()
+        fake.enabled_layers = FOUR_LAYERS
+        fake.tracks += [SPUR, kipy_track("yi", "SIG", (5, 15), (0, 15), layer=IN1)]
+        fake.vias.append(kipy_via("y", "SIG", 5, 15))
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([HOP, ("h.v1", "w")], [])
+        assert kept(judged) == [{"h.v2"}, set()]
+        assert hops_back(fake, judged) == []
+
+    def test_a_straight_route_through_a_via_dropping_to_b_moves_to_b(
+        self,
+    ) -> None:
+        """An F.Cu route runs through v0, v1 and v2, each of which drops
+        to B.Cu. The F.Cu tracks beyond v0 and v2 keep them, so each path
+        alone keeps both its vias; together they move to B.Cu and delete
+        v1."""
+        fake = board_of(
+            tracks=[
+                kipy_track("f0", "SIG", (0, 5), (5, 5)),
+                kipy_track("p0", "SIG", (5, 5), (10, 5)),
+                kipy_track("p1", "SIG", (10, 5), (15, 5)),
+                kipy_track("f2", "SIG", (15, 5), (20, 5)),
+                *(
+                    kipy_track(f"b{k}", "SIG", (x, 5), (x, 10), layer=B)
+                    for k, x in enumerate((5, 10, 15))
+                ),
+            ],
+            vias=[kipy_via(f"v{k}", "SIG", x, 5) for k, x in enumerate((5, 10, 15))],
+        )
+
+        judged = judge(fake)
+
+        assert outcome(judged) == ([("v0", "v1"), ("v1", "v2")], [])
+        assert kept(judged) == [{"v0"}, {"v2"}]
+        assert hops_back(fake, judged) == []
+
+    def test_of_two_paths_from_one_via_one_left_lists_the_other_kept(
+        self,
+    ) -> None:
+        """As with spurs at both far vias, but h's path would land across x
+        on F.Cu. The other keeps both its vias then, and is listed."""
+        fake = two_paths()
+        fake.tracks += [SPUR, SPUR_AT_W, kipy_track("x", "PWR", (7.5, 0), (7.5, 10))]
+
+        judged = judge(fake)
+
+        assert outcome(judged) == (
+            [],
+            [(HOP, Reason.CLEARANCE), (("h.v1", "w"), Reason.BOTH_VIAS_STAY)],
+        )
+        assert [pair(d) for d in after(fake, judged).detours] == [HOP, ("h.v1", "w")]
 
     def test_of_two_paths_from_one_via_one_left_keeps_it(self) -> None:
         """h's path would land across x on F.Cu. The other moves, and h.v1

@@ -53,11 +53,15 @@ different A layers; where the one moved keeps the via, the one left is
 still a detour. Detours alongside at a via
 may all move; the via goes when every path on B there moves and nothing
 else needs it. While one is weighed, one alongside it not taken yet counts
-as staying, and so keeps the via they share; so one dropped since both its
-vias stay, or left since both ends continue (below), is weighed again
-against every one taken since, in the same order, round after round until
-a round takes none. Each round only adds to those taken, so it ends, and
-whichever of two paths alongside is shorter, both move.
+as staying, and so keeps the via they share; so one left since both its
+vias stay ("both vias stay"), or since both ends continue (below), is
+weighed again against every one taken since, in the same order, round
+after round. A round that takes none weighs those left in groups linked
+through the vias they share alongside (`_together`): each with its whole
+group moving, those that may not then leave the group until none does,
+and the first group left that is not empty moves; the rounds go on. Each
+round and group only adds to those taken, so it ends, and paths alongside
+that may move together all move, whichever is shorter.
 
 A detour moves only where an end of its moved path is open
 (`_Walker.open`), so that the next run cannot move it back; else it is
@@ -76,11 +80,12 @@ run finds the moved path and the left one as one path, which holds the
 left one's tracks or meets that copper, and so stays too. A left hop's
 clearance lasts but where the same run moves the other net's copper in its
 way: the next run may then move the joined path and delete two more vias.
-A hop left for another reason (partly selected, conflict, both ends
-continue) or no hop at all closes the end. The walks see the board as
-read, which is conservative: the run deletes vias only where a walk would
-stop anyway. Which vias stay is found again against every detour taken,
-in any round, which only lets more go, so an open end stays open. Of an A
+A hop left for another reason (partly selected, conflict, both vias
+stay, both ends continue) or no hop at all closes the end. The walks see
+the board as read, which is conservative: the run deletes vias only where
+a walk would stop anyway. Which vias stay is found again against every
+detour taken, in any round or group, which only lets more go, so an open
+end stays open. Of an A
 path from V4 to V2 and a B path from V2 to V1 where V1 holds another track
 on B, the shorter B path would leave one A route from V4 to V1, a hop
 again; its ends both continue, so it is left and the A path moves to B
@@ -100,7 +105,7 @@ continue to vias the same run deletes, is found by a second run.
 import enum
 import math
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
@@ -150,6 +155,7 @@ class Reason(enum.Enum):
     ARC = "arc"
     PARTLY_SELECTED = "partly selected"
     BESIDE_MOVED = "beside a moved detour"
+    BOTH_VIAS_STAY = "both vias stay"
 
 
 @dataclass(frozen=True)
@@ -469,56 +475,124 @@ def _shorter_first(
 ) -> tuple[tuple[Detour, ...], list[Left]]:
     """Those of `detours` that move, each with the vias it keeps, by
     `Detour.order`, and those left beside one moved
-    (`Reason.BESIDE_MOVED`) or since both ends of the moved path would
+    (`Reason.BESIDE_MOVED`), since both their vias stay
+    (`Reason.BOTH_VIAS_STAY`), or since both ends of the moved path would
     continue to a via (`Reason.BOTH_ENDS_CONTINUE`).
 
     Taken by path length, ties by `Detour.order`, each moves unless it
     shares a via with one taken whose path is not alongside it there
     (`_alongside`): their paths are then on each other's A layer, so the
     path left meets the moved one end to end, and it is left beside that
-    one. Its vias stay against those
-    taken and itself, one alongside not taken yet counting as staying;
-    one both of whose vias stay then is not a detour, and one neither of
-    whose ends is open (`_Walker.open`, past the hops `blocked`) is left.
-    Those two are weighed again, in the same order, against every one
-    taken since, round after round until a round takes none, so that a
-    path alongside taken later lets their via go whichever is shorter.
-    The vias that stay are found again against every one taken, which only
-    lets more go, so an open end stays open."""
+    one. Its vias stay against those taken and itself, one alongside not
+    taken yet counting as staying; it is left where both of its vias stay
+    then, or neither of its ends is open (`_Walker.open`, past the hops
+    `blocked`). Those are weighed again, in the same order, against every
+    one taken since, round after round. A round that takes none weighs
+    them in groups alongside each other (`_together`), and takes the first
+    group that may move together; once that takes none either, the rest
+    are left. The vias that stay are found again against every one taken,
+    which only lets more go, so an open end stays open."""
     taken: list[Detour] = []
     moving: set[frozenset[str]] = set()
     at: dict[str, list[Detour]] = defaultdict(list)
+
+    def weigh(detour: Detour, group: Sequence[Detour]) -> Reason | None:
+        """Why `detour` may not move when those taken and `group`, it
+        among them, move, or None."""
+        kept = needs.kept(moving | {g.path_ids for g in group}, detour)
+        if len(kept) == len(detour.vias):
+            return Reason.BOTH_VIAS_STAY
+        if any(
+            walker.open(
+                detour,
+                k,
+                v.id in kept,
+                [*at[v.id], *(g for g in group if g is not detour and v.id in g.order)],
+                blocked,
+            )
+            for k, v in enumerate(detour.vias)
+        ):
+            return None
+        return Reason.BOTH_ENDS_CONTINUE
+
+    def take(group: Iterable[Detour]) -> None:
+        for d in group:
+            taken.append(d)
+            moving.add(d.path_ids)
+            for v in d.vias:
+                at[v.id].append(d)
+
     pending = sorted(detours, key=lambda d: (_length(d), d.order))
     beside: list[Left] = []
-    closed: list[Left] = []
+    stayed: list[Left] = []
     while pending:
         before = len(taken)
-        dropped: list[Detour] = []
-        closed = []
+        stayed = []
         for d in pending:
             if not all(_alongside(d, t) for v in d.vias for t in at[v.id]):
                 beside.append(Left(d, Reason.BESIDE_MOVED))
-                continue
-            moving.add(d.path_ids)
-            kept = needs.kept(moving, d)
-            if len(kept) < len(d.vias) and any(
-                walker.open(d, k, v.id in kept, at[v.id], blocked)
-                for k, v in enumerate(d.vias)
-            ):
-                taken.append(d)
-                for v in d.vias:
-                    at[v.id].append(d)
-                continue
-            moving.remove(d.path_ids)
-            dropped.append(d)
-            if len(kept) < len(d.vias):
-                closed.append(Left(d, Reason.BOTH_ENDS_CONTINUE))
-        pending = dropped if len(taken) > before else []
+            elif (reason := weigh(d, [d])) is None:
+                take([d])
+            else:
+                stayed.append(Left(d, reason))
+        if len(taken) == before:
+            take(_together([k.detour for k in stayed], weigh))
+            stayed = [k for k in stayed if k.detour.path_ids not in moving]
+        pending = [k.detour for k in stayed] if len(taken) > before else []
     moved = (
         replace(d, kept=frozenset(needs.kept(moving, d)))
         for d in sorted(taken, key=lambda d: d.order)
     )
-    return tuple(moved), [*beside, *closed]
+    return tuple(moved), [*beside, *stayed]
+
+
+def _together(
+    detours: Sequence[Detour],
+    weigh: Callable[[Detour, Sequence[Detour]], Reason | None],
+) -> list[Detour]:
+    """The members of the first of the groups of `detours` alongside each
+    other at the vias they share (`_linked`) that may move together: each
+    is weighed with its group moving, and those that may not leave the
+    group, until none does. One leaving can only keep more of the others'
+    vias and close more of their ends, so those left are weighed again
+    until each may move with the group as it ends. Empty where no group
+    may move."""
+    for group in _linked(detours):
+        while group:
+            staying = [d for d in group if weigh(d, group) is None]
+            if len(staying) == len(group):
+                return group
+            group = staying
+    return []
+
+
+def _linked(detours: Sequence[Detour]) -> list[list[Detour]]:
+    """The groups of two or more of `detours` linked through the vias they
+    share with paths alongside each other (`_alongside`), in the order of
+    their first members. One group's paths all leave their vias on one
+    layer for one A layer."""
+    at: dict[str, list[Detour]] = defaultdict(list)
+    for d in detours:
+        for v in d.vias:
+            at[v.id].append(d)
+    seen: set[frozenset[str]] = set()
+    groups: list[list[Detour]] = []
+    for d in detours:
+        if d.path_ids in seen:
+            continue
+        seen.add(d.path_ids)
+        group: list[Detour] = []
+        todo = [d]
+        while todo:
+            e = todo.pop()
+            group.append(e)
+            for f in (f for v in e.vias for f in at[v.id]):
+                if f.path_ids not in seen and _alongside(e, f):
+                    seen.add(f.path_ids)
+                    todo.append(f)
+        if len(group) > 1:
+            groups.append(group)
+    return groups
 
 
 def _gone(detour: Detour, moved: Sequence[Detour], walker: _Walker) -> bool:
