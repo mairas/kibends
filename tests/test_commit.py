@@ -786,6 +786,19 @@ class TestCommitDetours:
         assert board.read_ids.count("p1") == 1
         assert len(board.read_ids) == len(set(board.read_ids))
 
+    def test_a_via_two_detours_share_is_read_and_deleted_once(self) -> None:
+        """h's path and q leave h.v1 on B.Cu, to h.v2 and to w."""
+        h = hop("h", HOP_POINTS)
+        q = kipy_track("q", "SIG", HOP_POINTS[0], (5, 10), layer=BL.BL_B_Cu)
+        wa = kipy_track("wa", "SIG", (5, 10), (5, 15))
+        w = kipy_via("w", "SIG", 5, 10)
+        board = detour_board(Hop([*h.tracks, q, wa], [*h.vias, w]))
+
+        run_unhop_commit(board)
+
+        assert sorted(board.deleted) == ["h.p0", "h.p1", "h.v1", "h.v2", "q", "w"]
+        assert len(board.read_ids) == len(set(board.read_ids))
+
     def test_the_moved_track_leaves_its_group(self) -> None:
         board = detour_board(hop("h", HOP_POINTS))
         board.tracks[2].proto.parent.value = "group"

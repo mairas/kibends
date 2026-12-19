@@ -10,8 +10,6 @@ for the found detours' layers and with the contacts and zones of their vias
 alone, and judge them (`detours.judge`), with the clearances the project
 file gives, the board's net names and its groups. The tracks fetched for
 the search are handed to that read, so the board's tracks are fetched once.
-A hop that branches at a via is left before the read, which it does not
-widen.
 
 Each detour left is logged at debug with its reason, its net and its vias'
 positions in the run's frame; the report counts them. The moved ones go to
@@ -67,7 +65,8 @@ __all__ = ["RemovedDetour", "SelectionError", "UnhopReport", "run_unhop"]
 class RemovedDetour:
     net: str
     vias: tuple[Point2, ...]
-    """The deleted vias' centres, one or two, the smaller id first, mm."""
+    """The deleted vias' centres, one or two, the smaller id first, mm;
+    another removed detour may share one."""
     layer: str
     """The layer the path left, B."""
     to_layer: str
@@ -93,8 +92,8 @@ class UnhopReport:
 
     @property
     def vias(self) -> int:
-        """The vias deleted."""
-        return sum(len(r.vias) for r in self.removed)
+        """The vias deleted, once each where detours share one."""
+        return len({(r.net, p) for r in self.removed for p in r.vias})
 
     @property
     def nets(self) -> int:
@@ -161,11 +160,9 @@ def _judged(
     vias: Sequence[Via],
 ) -> Judged:
     """`found` judged against one read of the board; nothing is read when
-    nothing but branched hops was found, and the groups, which cost the
-    board's text, only when some detour is left to judge besides those
-    sharing a via on one layer, which are left whatever else is judged."""
-    if not found.detours and not found.overlapping:
-        return Judged((), found.left_branched)
+    nothing was found."""
+    if not found.detours:
+        return Judged((), ())
     snapshot = BoardSnapshot.read(
         board,
         found.layers,
@@ -181,7 +178,7 @@ def _judged(
         clearances=read_clearances(
             board, edge=None, hole=None, hole_to_hole=None, override_names={}
         ),
-        grouped=grouped_ids(board) if found.detours else frozenset[str](),
+        grouped=grouped_ids(board),
     )
 
 
