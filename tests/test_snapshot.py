@@ -39,6 +39,7 @@ from conftest import (
     nm,
     one_chain,
 )
+from google.protobuf import any_pb2
 from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.geometry import Angle, Vector2
@@ -907,6 +908,42 @@ class TestGraphicsAndText:
             snapshot(fake)
 
         assert raised.value is error
+
+
+class TestFootprintChildrenKipyCannotRead:
+    @pytest.mark.parametrize(
+        "child", [UNKNOWN_TYPE, TYPELESS], ids=["unknown type", "typeless"]
+    )
+    def test_board_reads_as_it_would_without_them(self, child: any_pb2.Any) -> None:
+        def fake() -> FakeBoard:
+            return FakeBoard(
+                pads=[kipy_pad("p", "GND", 0, 0, parent="fp", number="3")],
+                footprints=[
+                    kipy_footprint(
+                        "fp",
+                        "J7",
+                        override=1.6,
+                        items=[
+                            kipy_segment((0, 3), (4, 3), shape_id="fpcu"),
+                            kipy_field("R1", 5, 5),
+                        ],
+                    )
+                ],
+            )
+
+        without = snapshot(fake())
+        holding = fake()
+        holding.unreadable_children = {"fp": [child]}
+
+        snap = snapshot(holding)
+
+        assert [g.description for g in without.graphics] == [
+            "copper shape fpcu",
+            "copper text 'R1'",
+        ]
+        assert plain((snap.pads, snap.graphics)) == plain(
+            (without.pads, without.graphics)
+        )
 
 
 class TestKeepoutsAndEdge:
