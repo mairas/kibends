@@ -1,5 +1,6 @@
 import math
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import cast
 
@@ -15,21 +16,46 @@ from conftest import (
     hop,
     in_a_row,
     kipy_arc,
+    kipy_bezier,
+    kipy_board_arc,
+    kipy_circle,
+    kipy_circular_outline,
+    kipy_footprint,
+    kipy_pad,
+    kipy_rect,
+    kipy_rectangle,
+    kipy_segment,
+    kipy_text,
     kipy_track,
     kipy_via,
     nm,
     one_chain,
+    vec,
 )
+from google.protobuf.message import Message
+from google.protobuf.unknown_fields import UnknownFieldSet
 from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
+from kipy.proto.board.board_types_pb2 import BoardGraphicShape
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
+from kipy.proto.board.board_types_pb2 import BoardText as BoardTextProto
+from kipy.proto.board.board_types_pb2 import Field as FieldProto
+from kipy.proto.board.board_types_pb2 import Footprint3DModel as Footprint3DModelProto
+from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
+from kipy.proto.board.board_types_pb2 import Pad as PadProto
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
+from kipy.proto.common.types.base_types_pb2 import GraphicShape
+from kipy.proto.common.types.base_types_pb2 import Vector2 as Vector2Proto
+from kipy.wrapper import Wrapper
 
 from kibends import commit, detours
-from kibends.chain import Chain, Segment
+from kibends.chain import Chain, NmPoint, Segment
 from kibends.detours import Detour
 from kibends.energy import FloatArray
+from kibends.place import Placement
 from kibends.snapshot import (
+    BoardSnapshot,
+    Footprint,
     read_selection,
     read_vias,
     segment_from_track,
@@ -1067,3 +1093,368 @@ class TestChunks:
 
         assert board.calls[-1] == "drop_commit"
         assert "push_commit" not in board.calls
+
+
+FP_AT = (5.0, 1.0)
+"""Where `part` puts its footprint's origin, mm."""
+PADS = {"R1-1": (4.2, 1.0), "R1-2": (5.8, 1.0)}
+"""`part`'s pads by id, at their anchors, mm."""
+TURN = -12.3
+"""The turn `placed` gives, degrees counterclockwise: 12.3° clockwise."""
+UNKNOWN_FIELD = 127
+"""A field number neither a footprint's message nor a pad's knows."""
+
+
+def part(*children: Wrapper, angle: float = 0.0) -> kbt.FootprintInstance:
+    """R1, of two pads of nets A and B, at FP_AT, holding `children` too."""
+    pads = [
+        kipy_pad(pad_id, net, *at, number=pad_id[-1])
+        for (pad_id, at), net in zip(PADS.items(), ("A", "B"), strict=True)
+    ]
+    return kipy_footprint(
+        "R1", "R1", items=[*pads, *children], position=FP_AT, angle=angle
+    )
+
+
+def footprint_board(
+    fp: kbt.FootprintInstance,
+    tracks: Sequence[kbt.Track] = (),
+    *,
+    refuse_update: bool = False,
+    answer_update_with: Callable[[FootprintProto], None] | None = None,
+    push_error: BaseException | None = None,
+) -> CommitBoard:
+    return CommitBoard(
+        selection=[*tracks, fp],
+        tracks=list(tracks),
+        footprints=[fp],
+        refuse_update=refuse_update,
+        answer_update_with=answer_update_with,
+        push_error=push_error,
+    )
+
+
+def read_footprint(board: CommitBoard) -> Footprint:
+    """R1 as a run reads it."""
+    kipy_board = cast(kipy.board.Board, board)
+    selection = read_selection(kipy_board, footprints_alone=True)
+    snapshot = BoardSnapshot.read(
+        kipy_board, ["F.Cu"], selected_footprints=selection.footprints
+    )
+    return snapshot.footprints["R1"]
+
+
+def placed(board: CommitBoard, turn: float = TURN) -> Placement:
+    """R1 moved by (1, -0.5) mm and turned by `turn`."""
+    fp = read_footprint(board)
+    x, y = fp.position
+    return Placement(fp, (x + nm(1.0), y - nm(0.5)), turn)
+
+
+def commit_footprints(
+    board: CommitBoard,
+    footprints: Sequence[Placement],
+    chains: Sequence[tuple[Chain, FloatArray]] = (),
+    selected: Sequence[Segment] = (),
+) -> None:
+    commit.commit_chains(
+        cast(kipy.board.Board, board), chains, selected, (), footprints=footprints
+    )
+
+
+def children[M: Message](footprint: FootprintProto, kind: type[M]) -> list[M]:
+    """The children of `footprint` of `kind`, in order."""
+    found: list[M] = []
+    for item in footprint.definition.items:
+        if item.TypeName() == kind.DESCRIPTOR.full_name:
+            child = kind()
+            item.Unpack(child)
+            found.append(child)
+    return found
+
+
+def at(v: Vector2Proto) -> NmPoint:
+    return v.x_nm, v.y_nm
+
+
+def nm_at(p: tuple[float, float]) -> NmPoint:
+    return nm(p[0]), nm(p[1])
+
+
+def unknown(message: Message) -> list[int]:
+    """The numbers of the fields of `message` that it does not know."""
+    return [f.field_number for f in UnknownFieldSet(message)]
+
+
+def with_unknown_field[M: Message](message: M) -> M:
+    """`message` with a varint field it does not know, as a newer KiCad's."""
+    tag = UNKNOWN_FIELD << 3
+    message.MergeFromString(bytes([0x80 | tag & 0x7F, tag >> 7, 1]))
+    return message
+
+
+BEZIER = ("start", "control1", "control2", "end")
+
+
+def point(shape: GraphicShape, path: str) -> Vector2Proto:
+    """The point of `shape` at `path`, such as `segment.start`."""
+    geometry, name = path.split(".")
+    return cast(Vector2Proto, getattr(getattr(shape, geometry), name))
+
+
+def shifted(footprint: FootprintProto) -> None:
+    footprint.position.x_nm += 1
+
+
+def turned_back(footprint: FootprintProto) -> None:
+    footprint.orientation.value_degrees = 0.0
+
+
+def moved_pad(footprint: FootprintProto) -> None:
+    """Move `footprint`'s first pad 1 nm along x."""
+    item = next(i for i in footprint.definition.items if i.Is(PadProto.DESCRIPTOR))
+    pad = PadProto()
+    item.Unpack(pad)
+    pad.position.x_nm += 1
+    item.Pack(pad)
+
+
+class TestMovedFootprints:
+    def test_moves_a_footprint_alone_in_one_commit(self) -> None:
+        board = footprint_board(part())
+        placement = placed(board)
+
+        commit_footprints(board, [placement])
+
+        assert board.calls == ["begin_commit", "update", "push_commit", "select"]
+        (sent,) = board.updated
+        assert sent.id.value == "R1"
+        assert at(sent.position) == placement.position
+        assert sent.orientation.value_degrees == placement.angle == TURN
+        pads = children(sent, PadProto)
+        assert [p.id.value for p in pads] == list(PADS)
+        assert [at(p.position) for p in pads] == [
+            placement.point(nm_at(a)) for a in PADS.values()
+        ]
+        assert [p.pad_stack.angle.value_degrees for p in pads] == [TURN, TURN]
+
+    def test_a_held_turn_keeps_the_angle_as_drawn(self) -> None:
+        board = footprint_board(part(angle=360 / 7))
+        placement = placed(board, turn=0.0)
+
+        commit_footprints(board, [placement])
+
+        (sent,) = board.updated
+        assert sent.orientation.value_degrees == 360 / 7
+        assert [at(p.position) for p in children(sent, PadProto)] == [
+            (x + nm(1.0), y - nm(0.5)) for x, y in map(nm_at, PADS.values())
+        ]
+
+    def test_keeps_every_child_and_moves_each_with_the_footprint(self) -> None:
+        model = kbt.Footprint3DModel()
+        model.filename = "${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603.wrl"
+        fab = kipy_text("fab", 5.0, 1.5, layer=BL.BL_F_Fab)
+        fab.attributes.angle = 90.0
+        silk = kipy_rectangle((4.0, 0.5), (6.0, 1.5), layer=BL.BL_F_SilkS)
+        mpn = kbt.Field()
+        mpn.name = "MPN"
+        mpn.layer = BL.BL_F_Fab
+        mpn.text.position = vec(5.0, 2.5)
+        mpn.text.attributes.angle = 45.0
+        fp = part(fab, silk, model, mpn)
+        fp.reference_field.text.position = vec(5.0, 0.0)
+        fp.reference_field.layer = BL.BL_F_SilkS
+        fp.value_field.text.position = vec(5.0, 2.0)
+        fp.value_field.layer = BL.BL_F_Fab
+        fp.datasheet_field.text.position = vec(5.0, 3.0)
+        with_unknown_field(fp.proto)
+        with_unknown_field(fp.definition.pads[0].proto)
+        board = footprint_board(fp)
+        drawn = read_footprint(board).message
+        placement = placed(board)
+
+        commit_footprints(board, [placement])
+
+        (sent,) = board.updated
+        assert [i.type_url for i in sent.definition.items] == [
+            i.type_url for i in drawn.definition.items
+        ]
+        assert children(sent, Footprint3DModelProto) == children(
+            drawn, Footprint3DModelProto
+        )
+        (user_field,) = children(sent, FieldProto)
+        for field, was, angle in (
+            (sent.reference_field, (5.0, 0.0), 0.0),
+            (sent.value_field, (5.0, 2.0), 0.0),
+            (sent.datasheet_field, (5.0, 3.0), 0.0),
+            (user_field, (5.0, 2.5), 45.0),
+        ):
+            assert at(field.text.text.position) == placement.point(nm_at(was))
+            assert field.text.text.attributes.angle.value_degrees == angle + TURN
+        assert user_field.name == "MPN"
+        (text,) = children(sent, BoardTextProto)
+        assert at(text.text.position) == placement.point(nm_at((5.0, 1.5)))
+        assert text.text.attributes.angle.value_degrees == 90.0 + TURN
+        (shape,) = children(sent, BoardGraphicShape)
+        assert shape.id.value == "rect"
+        assert shape.shape.WhichOneof("geometry") == "polygon"
+        (polygon,) = shape.shape.polygon.polygons
+        assert [at(n.point) for n in polygon.outline.nodes] == [
+            placement.point(nm_at(c))
+            for c in ((4.0, 0.5), (4.0, 1.5), (6.0, 1.5), (6.0, 0.5))
+        ]
+        assert unknown(sent) == [UNKNOWN_FIELD]
+        assert [unknown(p) for p in children(sent, PadProto)] == [[UNKNOWN_FIELD], []]
+
+    def test_leaves_out_a_dedicated_field_kicad_did_not_send(self) -> None:
+        fp = part()
+        fp.proto.ClearField("description_field")
+        board = footprint_board(fp)
+
+        commit_footprints(board, [placed(board)])
+
+        (sent,) = board.updated
+        assert not sent.HasField("description_field")
+
+    @pytest.mark.parametrize(
+        ("shape", "points"),
+        [
+            (kipy_segment((4.0, 0.0), (6.0, 0.0)), ["segment.start", "segment.end"]),
+            (
+                kipy_board_arc((4.0, 0.0), (5.0, -1.0), (6.0, 0.0)),
+                ["arc.start", "arc.mid", "arc.end"],
+            ),
+            (kipy_circle((5.0, 1.0), 0.5), ["circle.center", "circle.radius_point"]),
+            (kipy_bezier(), [f"bezier.{p}" for p in BEZIER]),
+            (
+                kipy_rectangle((4.0, 0.5), (6.0, 1.5)),
+                ["rectangle.top_left", "rectangle.bottom_right"],
+            ),
+        ],
+        ids=["segment", "arc", "circle", "bezier", "rectangle"],
+    )
+    def test_moves_each_point_of_a_shape(
+        self, shape: kbt.BoardShape, points: list[str]
+    ) -> None:
+        """A rectangle turned by a multiple of 90° stays a rectangle."""
+        shape.layer = BL.BL_F_SilkS
+        board = footprint_board(part(shape))
+        (drawn,) = children(read_footprint(board).message, BoardGraphicShape)
+        placement = placed(board, turn=90.0)
+
+        commit_footprints(board, [placement])
+
+        (sent,) = children(board.updated[0], BoardGraphicShape)
+        assert [at(point(sent.shape, p)) for p in points] == [
+            placement.point(at(point(drawn.shape, p))) for p in points
+        ]
+
+    def test_moves_each_node_of_a_polygon_and_its_holes(self) -> None:
+        outline = kipy_circular_outline((5.0, 1.0), 1.0)
+        outline.proto.holes.add().CopyFrom(kipy_rect(4.8, 0.8, 5.2, 1.2).outline.proto)
+        shape = kbt.BoardPolygon()
+        shape.proto.id.value = "poly"
+        shape.layer = BL.BL_F_SilkS
+        shape.polygons.append(outline)
+        board = footprint_board(part(shape))
+        placement = placed(board)
+
+        commit_footprints(board, [placement])
+
+        (sent,) = children(board.updated[0], BoardGraphicShape)
+        (polygon,) = sent.shape.polygon.polygons
+        (arc,) = polygon.outline.nodes
+        assert [at(arc.arc.start), at(arc.arc.mid), at(arc.arc.end)] == [
+            placement.point(nm_at(p)) for p in ((6.0, 1.0), (4.0, 1.0), (6.0, 1.0))
+        ]
+        (hole,) = polygon.holes
+        assert [at(n.point) for n in hole.nodes] == [
+            placement.point(nm_at(p))
+            for p in ((4.8, 0.8), (5.2, 0.8), (5.2, 1.2), (4.8, 1.2))
+        ]
+
+    def test_moves_the_footprint_with_its_chains_in_one_commit(
+        self, log: list[str]
+    ) -> None:
+        tracks = l_tracks()
+        board = footprint_board(part(), tracks)
+        selected = [segment_from_track(t) for t in tracks]
+        chain = one_chain(selected, frame=BOARD_FRAME)
+
+        commit_footprints(board, [placed(board)], [(chain, NEW_PATH)], selected)
+
+        assert board.calls == [
+            "begin_commit",
+            "delete",
+            "create",
+            "update",
+            "push_commit",
+            "select",
+        ]
+        (line,) = [line for line in log if "Committed" in line]
+        assert line.rstrip().endswith(
+            "': replaced 2 tracks with 3 and moved 1 footprint"
+        )
+
+    def test_selects_the_moved_footprint_with_the_new_tracks(self) -> None:
+        tracks = l_tracks()
+        board = footprint_board(part(), tracks)
+        selected = [segment_from_track(t) for t in tracks]
+        chain = one_chain(selected, frame=BOARD_FRAME)
+
+        commit_footprints(board, [placed(board)], [(chain, NEW_PATH)], selected)
+
+        assert board.selected_ids() == [*board.assigned_ids, "R1"]
+
+    @pytest.mark.parametrize(
+        "now",
+        [
+            part(angle=90.0),
+            part(kipy_text("fab", 5.0, 1.5, layer=BL.BL_F_Fab)),
+            kipy_footprint("R1", "R1", position=FP_AT),
+            None,
+        ],
+        ids=["turned", "a child added", "its pads gone", "deleted"],
+    )
+    def test_a_footprint_changed_since_reading_refuses_the_commit(
+        self, now: kbt.FootprintInstance | None
+    ) -> None:
+        board = footprint_board(part())
+        placement = placed(board)
+        board.footprints = [] if now is None else [now]
+
+        with pytest.raises(commit.BoardChangedError, match="footprint R1"):
+            commit_footprints(board, [placement])
+
+        assert board.calls == []
+
+    @pytest.mark.parametrize(
+        "elsewhere",
+        [shifted, turned_back, moved_pad],
+        ids=["position", "angle", "a pad"],
+    )
+    def test_a_footprint_kicad_places_otherwise_drops_the_commit(
+        self, elsewhere: Callable[[FootprintProto], None]
+    ) -> None:
+        board = footprint_board(part(), answer_update_with=elsewhere)
+
+        with pytest.raises(commit.CreateItemsError, match="R1"):
+            commit_footprints(board, [placed(board)])
+
+        assert board.calls == ["begin_commit", "update", "drop_commit"]
+
+    def test_a_refused_update_drops_the_commit(self) -> None:
+        board = footprint_board(part(), refuse_update=True)
+
+        with pytest.raises(commit.CreateItemsError, match="updated 0 of 1 items"):
+            commit_footprints(board, [placed(board)])
+
+        assert board.calls == ["begin_commit", "update", "drop_commit"]
+
+    def test_a_lost_push_may_have_landed(self) -> None:
+        board = footprint_board(part(), push_error=KiCadConnectionError("timed out"))
+
+        with pytest.raises(commit.CommitUncertainError, match="may have landed"):
+            commit_footprints(board, [placed(board)])
+
+        assert "drop_commit" not in board.calls

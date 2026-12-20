@@ -2337,6 +2337,31 @@ L-BFGS iteration of the first burst on `l_board`, so that the stop keeps a
 state that moved."""
 
 
+def signal_in_a_burst(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """The answers a burst's stop gives, SIGINT sent from C at the
+    SIGNAL_AT-th question."""
+    real = cast(Callable[..., Burst], optimize_module.run_burst)
+    libc_raise = getattr(ctypes.CDLL(None), "raise")
+    libc_raise.argtypes = [ctypes.c_int]
+    answers: list[bool] = []
+
+    def sending(*args: object) -> Burst:
+        stop = cast(Stop, args[4])
+
+        def asked(iterated: bool) -> bool:
+            # Asked for the SIGNAL_AT-th time, past the first iteration,
+            # it sends SIGINT from C and answers no; the burst's next
+            # ask runs the handler, then the run's stop.
+            sent = len(answers) == SIGNAL_AT - 1 and libc_raise(signal.SIGINT) == 0
+            answers.append(False if sent else stop(iterated))
+            return answers[-1]
+
+        return real(*args[:4], asked)
+
+    monkeypatch.setattr(optimize_module, "run_burst", sending)
+    return answers
+
+
 @pytest.mark.usefixtures("sigint_handler")
 class TestCtrlC:
     @pytest.mark.usefixtures("coarse_optimizer")
@@ -2348,25 +2373,7 @@ class TestCtrlC:
         capfd: pytest.CaptureFixture[str],
     ) -> None:
         board = connect.to(l_board())
-        real = cast(Callable[..., Burst], optimize_module.run_burst)
-        libc_raise = getattr(ctypes.CDLL(None), "raise")
-        libc_raise.argtypes = [ctypes.c_int]
-        answers: list[bool] = []
-
-        def sending(*args: object) -> Burst:
-            stop = cast(Stop, args[4])
-
-            def asked(iterated: bool) -> bool:
-                # Asked for the SIGNAL_AT-th time, past the first iteration,
-                # it sends SIGINT from C and answers no; the burst's next
-                # ask runs the handler, then the run's stop.
-                sent = len(answers) == SIGNAL_AT - 1 and libc_raise(signal.SIGINT) == 0
-                answers.append(False if sent else stop(iterated))
-                return answers[-1]
-
-            return real(*args[:4], asked)
-
-        monkeypatch.setattr(optimize_module, "run_burst", sending)
+        answers = signal_in_a_burst(monkeypatch)
 
         run()
 
@@ -9185,25 +9192,86 @@ class TestRunLog:
         assert about_the_log[0].startswith("WARNING Cannot write the run's log")
 
 
-def part_board(*, locked: bool = False, angle: float = 0.0) -> CommitBoard:
+def part_board(
+    *,
+    locked: bool = False,
+    angle: float = 0.0,
+    end: Point2 = (10.0, 0.0),
+    bent: bool = False,
+    push_error: BaseException | None = None,
+) -> CommitBoard:
     """A part, its pads of nets A and B 1 mm below a straight route from
-    (0, 0) to (10, 0) that runs through them, selected with its tracks."""
+    (0, 0) to `end` that runs through them, or `bent` through BEND on its
+    way to the part, selected with its tracks."""
     fp = kipy_footprint(
         "R1",
         "R1",
         items=[
-            kipy_pad("R1-1", "A", 4.2, 1.0, number="1"),
-            kipy_pad("R1-2", "B", 5.8, 1.0, number="2"),
+            kipy_pad("R1-1", "A", 4.2, 1.0, number="1", angle=angle),
+            kipy_pad("R1-2", "B", 5.8, 1.0, number="2", angle=angle),
         ],
         position=(5.0, 1.0),
         angle=angle,
         locked=locked,
     )
+    a = [(0.0, 0.0), *([BEND] if bent else []), (4.2, 1.0)]
     tracks = [
-        kipy_track("a", "A", (0, 0), (4.2, 1.0), width=WIDTH),
-        kipy_track("b", "B", (5.8, 1.0), (10, 0), width=WIDTH),
+        *(
+            kipy_track(f"a{i}", "A", start, to, width=WIDTH)
+            for i, (start, to) in enumerate(itertools.pairwise(a))
+        ),
+        kipy_track("b", "B", (5.8, 1.0), end, width=WIDTH),
     ]
-    return CommitBoard(selection=[*tracks, fp], tracks=list(tracks), footprints=[fp])
+    return CommitBoard(
+        selection=[*tracks, fp],
+        tracks=list(tracks),
+        footprints=[fp],
+        push_error=push_error,
+    )
+
+
+SLANTED = (10.0, -3.0)
+"""An end of `part_board`'s route that turns the part."""
+BEND = (2.0, 2.5)
+"""Where a bent `part_board` route bends."""
+
+
+def lone_part() -> kbt.FootprintInstance:
+    """R2, a part of one pad of net C, far from `part_board`'s copper."""
+    return kipy_footprint(
+        "R2", "R2", items=[kipy_pad("R2-1", "C", 5.0, 20.0)], position=(5.0, 20.0)
+    )
+
+
+def pads_of(footprint: FootprintProto) -> dict[str, kbt.Pad]:
+    """`footprint`'s pads by id."""
+    return {
+        p.id.value: p for p in kbt.FootprintInstance(proto=footprint).definition.pads
+    }
+
+
+def track_ends(board: CommitBoard) -> list[tuple[int, int]]:
+    """The ends of every track `board` created."""
+    return [
+        (v.x, v.y)
+        for t in cast(list[kbt.Track], board.created)
+        for v in (t.start, t.end)
+    ]
+
+
+def at_origin(footprint: FootprintProto) -> None:
+    footprint.position.x_nm = 0
+
+
+def committed(board: CommitBoard) -> CommitBoard:
+    """A board holding what `board`'s run committed, its new tracks and
+    moved footprints selected, as a rerun reads it."""
+    tracks = cast(list[kbt.Track | kbt.ArcTrack], board.created)
+    return CommitBoard(
+        selection=[*tracks, *board.footprints],
+        tracks=list(tracks),
+        footprints=list(board.footprints),
+    )
 
 
 FOOTPRINT_LINE = re.compile(
@@ -9263,18 +9331,175 @@ class TestMoveFootprints:
         assert "INFO Footprint R1 stays fixed: it is locked\n" in log
         assert not any(FOOTPRINT_LINE.match(line) for line in log)
 
-    @pytest.mark.parametrize("flag", ["--move-footprints", "--no-turn-footprints"])
-    def test_without_a_dry_run_the_switch_is_refused(
-        self, connect: Connector, capsys: pytest.CaptureFixture[str], flag: str
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_run_commits_the_moved_and_turned_part_with_its_tracks(
+        self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:
-        connect.to(part_board())
+        board = connect.to(part_board(end=SLANTED))
 
-        with pytest.raises(SystemExit) as raised:
-            run(flag)
+        run("--move-footprints")
 
-        assert raised.value.code == 2
-        assert connect.connections == []
-        assert f"{flag} needs --dry-run" in capsys.readouterr().err
+        assert board.calls == [
+            "begin_commit",
+            "delete",
+            "create",
+            "update",
+            "push_commit",
+            "select",
+        ]
+        (moved,) = reports[0].footprints
+        assert moved.turn != 0
+        (sent,) = board.updated
+        assert sent.id.value == "R1"
+        assert sent.orientation.value_degrees == moved.angle
+        pads = pads_of(sent)
+        assert list(pads) == ["R1-1", "R1-2"]
+        ends = track_ends(board)
+        for pad in pads.values():
+            assert (pad.position.x, pad.position.y) in ends
+            assert pad.padstack.angle.degrees == moved.turn
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_held_from_turning_the_part_commits_it_translated(
+        self, connect: Connector
+    ) -> None:
+        board = connect.to(part_board(angle=90.0, end=SLANTED))
+
+        run("--move-footprints", "--no-turn-footprints")
+
+        (sent,) = board.updated
+        assert sent.orientation.value_degrees == 90.0
+        pads = pads_of(sent)
+        assert {p.padstack.angle.degrees for p in pads.values()} == {90.0}
+        dx = pads["R1-2"].position.x - pads["R1-1"].position.x
+        dy = pads["R1-2"].position.y - pads["R1-1"].position.y
+        assert (dx, dy) == (nm(1.6), 0)
+        assert (sent.position.x_nm, sent.position.y_nm) != (nm(5.0), nm(1.0))
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_locked_part_stays_out_of_the_commit(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(part_board(locked=True, bent=True))
+
+        run("--move-footprints")
+
+        assert "INFO Footprint R1 stays fixed: it is locked\n" in log
+        assert "push_commit" in board.calls
+        assert board.updated == []
+        assert (nm(4.2), nm(1.0)) in track_ends(board)
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_that_does_not_move_stays_out_of_the_commit(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = part_board()
+        lone = lone_part()
+        board.selection.append(lone)
+        board.footprints.append(lone)
+        connect.to(board)
+
+        run("--move-footprints")
+
+        assert [(f.reference, f.moved) for f in reports[0].footprints] == [
+            ("R1", True),
+            ("R2", False),
+        ]
+        assert [f.id.value for f in board.updated] == ["R1"]
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_selects_the_moved_part_with_the_new_tracks(
+        self, connect: Connector
+    ) -> None:
+        board = connect.to(part_board())
+
+        run("--move-footprints")
+
+        assert board.selected_ids() == [*board.assigned_ids, "R1"]
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_rerun_on_the_result_moves_nothing_and_refuses_nothing(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        first = connect.to(part_board(end=SLANTED))
+        run("--move-footprints")
+        connect.to(committed(first))
+
+        run("--move-footprints")
+
+        _, again = reports
+        (moved,) = again.footprints
+        assert moved.end == pytest.approx(moved.start, abs=REPORTED)
+        assert abs(moved.turn) <= 0.1
+        assert [c.after.length for c in again.chains] == pytest.approx(
+            [c.before.length for c in again.chains], abs=REPORTED
+        )
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_without_the_switch_the_commit_is_as_without_the_part(
+        self, connect: Connector
+    ) -> None:
+        with_part = connect.to(part_board(bent=True))
+        run()
+        without = part_board(bent=True)
+        without.selection = without.selection[:-1]
+        connect.to(without)
+
+        run()
+
+        assert with_part.calls == without.calls == COMMIT_CALLS
+        assert with_part.updated == []
+        assert [t.proto for t in with_part.created] == [
+            t.proto for t in without.created
+        ]
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_lost_push_may_have_landed(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(part_board(push_error=KiCadConnectionError("timed out")))
+
+        message = exit_message(log, "--move-footprints")
+
+        assert "may have landed" in message
+        assert "update" in board.calls
+        assert "drop_commit" not in board.calls
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_kicad_places_otherwise_drops_the_commit(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(part_board())
+        board.answer_update_with = at_origin
+
+        message = exit_message(log, "--move-footprints")
+
+        assert "KiCad placed R1 other than sent" in message
+        assert board.calls[-1] == "drop_commit"
+
+    @pytest.mark.usefixtures("coarse_optimizer", "sigint_handler")
+    def test_an_interrupt_while_optimizing_commits_the_part_where_it_got(
+        self,
+        connect: Connector,
+        monkeypatch: pytest.MonkeyPatch,
+        reports: list[pipeline.RunReport],
+    ) -> None:
+        board = connect.to(part_board(end=SLANTED))
+        answers = signal_in_a_burst(monkeypatch)
+
+        run("--move-footprints")
+
+        assert answers[SIGNAL_AT - 1 : SIGNAL_AT + 1] == [False, True]
+        (report,) = reports
+        assert report.termination is Termination.STOPPED
+        assert report.committed
+        (moved,) = report.footprints
+        assert moved.moved
+        (sent,) = board.updated
+        assert (sent.position.x_nm, sent.position.y_nm) == (
+            nm(moved.end[0]),
+            nm(moved.end[1]),
+        )
 
     def test_a_whole_board_run_is_refused_before_reading_naming_courtyards(
         self, connect: Connector, capsys: pytest.CaptureFixture[str]
@@ -9282,7 +9507,7 @@ class TestMoveFootprints:
         connect.to(part_board())
 
         with pytest.raises(SystemExit) as raised:
-            run("--dry-run", "--all", "--move-footprints")
+            run("--all", "--move-footprints")
 
         assert raised.value.code == 2
         assert connect.connections == []

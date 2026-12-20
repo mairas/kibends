@@ -1,46 +1,71 @@
-"""Replace the tracks of one or more chains, and move the vias they join, in
-KiCad as one undoable commit (`commit_chains`); or move the paths of
-layer-change detours to their shared layer and delete their vias, also as
-one commit (`commit_detours`).
+"""Replace the tracks of one or more chains, and move the vias they join and
+the footprints that carry them, in KiCad as one undoable commit
+(`commit_chains`); or move the paths of layer-change detours to their shared
+layer and delete their vias, also as one commit (`commit_detours`).
 
-Every IPC step that carries items (the re-read, the deletion and the
-creation) sends them in requests of at most `CHUNK_SIZE`, so that a
-large board's commit is not one request that must be answered within the
-client's timeout; the deletions and creations
+Every IPC step that carries items (the re-read, the deletion, the
+creation and the update) sends them in requests of at most `CHUNK_SIZE`,
+so that a large board's commit is not one request that must be answered
+within the client's timeout; the deletions, creations and updates
 all go into one open KiCad commit, pushed once, so a run stays one undo
 step, and a refusal in any request drops that commit, so nothing lands.
 
-The changed chains' tracks and the moved vias are re-read before the
-commit begins, and the run refuses if any changed since it read them; a
-selected arc, which the run smoothed as straight segments, is compared as
-the arc it was read as. Every created track is straight. After the push, the created
-items are added to the editor's selection (`_select`), but for the vias
-the caller leaves out, unless the run read the whole board, which adds
-nothing to it; KiCad deselects the deleted
-ones. The selection is outside the undo history, so the run stays
-one undo step, and since the commit has landed by then, a failure to
-select is logged at debug and the run reports committed. A dry run, or one
-with nothing to commit, never gets here and leaves the selection alone.
+The changed chains' tracks, the moved vias and the moved footprints are
+re-read before the commit begins, and the run refuses if any changed since
+it read them; a selected arc, which the run smoothed as straight segments,
+is compared as the arc it was read as, and a footprint as the message it
+was read as, serialized deterministically. Every created track is
+straight.
+
+A moved footprint is updated in place, keeping its id and its pads': KiCad
+replaces it with the message sent, which decides every child's position,
+and drops any child the message leaves out. So the message is the one
+KiCad gave at the re-read, with each child moved as `CARRIED` moves its
+kind through the footprint's `place.Placement`, the transform that put the
+chain ends it carries on its pads; every field kibends does not read stays
+as KiCad sent it, those kipy does not know included. The footprint KiCad
+returns must have the pose and the pad positions sent, else the commit is
+dropped (`_update_checked`).
+
+After the push, the created items and the moved footprints are added to
+the editor's selection (`_select`), but for the vias the caller leaves
+out, unless the run read the whole board, which adds nothing to it; KiCad
+deselects the deleted ones, and a moved footprint's update replaces it
+with one that may not be selected. The selection is
+outside the undo history, so the run stays one undo step, and since the
+commit has landed by then, a failure to select is logged at debug and the
+run reports committed. A dry run, or one with nothing to commit, never
+gets here and leaves the selection alone.
 
 `commit_label`, `create_checked` and `push_checked` are copied and
 trimmed from kistitch's commit.py (MIT, Copyright (c) 2025 Hat Labs Oy).
 """
 
 import math
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from datetime import datetime
 from itertools import batched, pairwise
 from time import monotonic
-from typing import cast
+from typing import NamedTuple, cast
 
 import kipy.board
 import kipy.board_types as kbt
+from google.protobuf.any_pb2 import Any as AnyMessage
+from google.protobuf.message import Message
 from kipy.common_types import Commit
 from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.geometry import Vector2
+from kipy.proto.board.board_types_pb2 import (
+    BoardGraphicShape,
+    BoardText,
+    Field,
+    Footprint3DModel,
+)
+from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
+from kipy.proto.board.board_types_pb2 import Pad as PadProto
 from kipy.proto.common.commands.editor_commands_pb2 import (
     AddToSelection,
     CreateItems,
@@ -50,10 +75,14 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     ItemCreationResult,
     ItemDeletionStatus,
     ItemStatusCode,
+    ItemUpdateResult,
     SelectionResponse,
+    UpdateItems,
+    UpdateItemsResponse,
 )
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
-from kipy.proto.common.types.base_types_pb2 import KIID
+from kipy.proto.common.types.base_types_pb2 import KIID, GraphicShape, Text
+from kipy.proto.common.types.base_types_pb2 import Vector2 as Vector2Proto
 from kipy.util.proto import pack_any
 from kipy.wrapper import Item, Wrapper
 from loguru import logger
@@ -68,10 +97,13 @@ from kibends.chain import (
 )
 from kibends.detours import Detour
 from kibends.energy import FloatArray
+from kibends.place import Placement
 from kibends.snapshot import (
     Arc,
+    Footprint,
     Via,
     arc_from_kipy,
+    footprints_by_id,
     segment_from_track,
     via_from_kipy,
 )
@@ -91,8 +123,9 @@ thousand items still needs only a few requests per step.
 
 
 class BoardChangedError(RuntimeError):
-    """Selected tracks or vias changed in KiCad after they were read; their
-    ids are `changed`."""
+    """Selected tracks, vias or footprints changed in KiCad after they were
+    read; `changed` names them, tracks and vias by id, footprints by
+    reference."""
 
     def __init__(self, changed: Sequence[str]) -> None:
         self.changed = tuple(changed)
@@ -103,7 +136,8 @@ class BoardChangedError(RuntimeError):
 
 
 class CreateItemsError(RuntimeError):
-    pass
+    """KiCad did not create the items as sent, nor update the footprints,
+    which it replaces with ones it creates from the messages sent."""
 
 
 class DeleteItemsError(RuntimeError):
@@ -136,40 +170,54 @@ def commit_chains(
     selected: Sequence[Segment],
     arcs: Sequence[Arc],
     vias: Sequence[ViaMove] = (),
+    footprints: Sequence[Placement] = (),
     *,
     select: bool = True,
     unselected: Collection[str] = (),
     push_board: kipy.board.Board | None = None,
 ) -> None:
     """Replace each chain's tracks with straight tracks along its polyline
-    (mm), and move each of `vias`, then select what it created if `select`,
-    but for the vias of `unselected`, by id.
+    (mm), move each of `vias`, and move each of `footprints` to its
+    placement, then select what it created and moved if `select`, but for
+    the vias of `unselected`, by id.
 
-    All chains and vias go into one KiCad commit, so the run is one undo
-    step, and each IPC step sends them in chunks of at most `CHUNK_SIZE`
-    items. A via moves as a copy at its new position that replaces it. The
-    tracks, the selected `arcs` among them, and the vias are re-read first,
-    so one edited since the selection was read aborts the run instead of
+    All chains, vias and footprints go into one KiCad commit, so the run is
+    one undo step, and each IPC step sends them in chunks of at most
+    `CHUNK_SIZE` items. A via moves as a copy at its new position that
+    replaces it; a footprint is updated in place. The tracks, the selected
+    `arcs` among them, the vias and the footprints are re-read first, so
+    one edited since the selection was read aborts the run instead of
     being overwritten.
     Zones are not refilled: a refill would be a second undo step. Empty
-    `chains` and `vias` raise ValueError, since they would push an empty
-    undo step. The push goes through `push_board`, a connection of the same
-    client that waits longer, when one is given.
+    `chains`, `vias` and `footprints` raise ValueError, since they would
+    push an empty undo step. The push goes through `push_board`, a
+    connection of the same client that waits longer, when one is given.
     """
-    if not chains and not vias:
+    if not chains and not vias and not footprints:
         raise ValueError("Nothing to commit")
     # A track split at a junction or at a via's centre, or an arc, belongs
     # to each chain that has a part of it, and is deleted once.
     track_ids = list(dict.fromkeys(i for chain, _ in chains for i in chain.segment_ids))
-    current, current_vias = _unchanged_items(
-        board, track_ids, selected, [m.via for m in vias], arcs
+    current = _unchanged_items(
+        board,
+        track_ids,
+        selected,
+        [m.via for m in vias],
+        arcs,
+        [p.footprint for p in footprints],
     )
     new_items: list[Wrapper] = [
         track
         for chain, polyline in collapsed_merged(chains)
-        for track in track_items(polyline, chain.width, current[chain.segment_ids[0]])
+        for track in track_items(
+            polyline, chain.width, current.tracks[chain.segment_ids[0]]
+        )
     ]
-    new_items += [_moved(current_vias[m.via.id], m.position) for m in vias]
+    new_items += [_moved(current.vias[m.via.id], m.position) for m in vias]
+    updated = [
+        (p, _placed_footprint(current.footprints[p.footprint.id], p))
+        for p in footprints
+    ]
     ids = [*track_ids, *(m.via.id for m in vias)]
     label = commit_label("smooth")
 
@@ -177,6 +225,7 @@ def commit_chains(
     try:
         delete_checked(board, ids)
         created = create_checked(board, new_items)
+        _update_checked(board, updated)
     except BaseException:
         board.drop_commit(commit)
         raise
@@ -191,6 +240,7 @@ def commit_chains(
             [
                 *created[:tracks],
                 *(kiid for m, kiid in moved if m.via.id not in unselected),
+                *(KIID(value=p.footprint.id) for p in footprints),
             ],
         )
     parts: list[str] = []
@@ -199,8 +249,11 @@ def commit_chains(
             f"replaced {_count(len(track_ids), 'track')} with "
             f"{len(new_items) - len(vias)}"
         )
-    if vias:
-        parts.append(f"moved {_count(len(vias), 'via')}")
+    parts += [
+        f"moved {_count(n, noun)}"
+        for n, noun in ((len(vias), "via"), (len(footprints), "footprint"))
+        if n
+    ]
     logger.info(f"Committed '{label}': {' and '.join(parts)}")
 
 
@@ -230,13 +283,13 @@ def commit_detours(
     # both; two moved paths that leave one via on one layer share it.
     vias = list({v.id: v for d in detours for v in d.vias}.values())
     pieces = list({p.id: p for p in [*path, *joins]}.values())
-    current, _ = _unchanged_items(
+    current = _unchanged_items(
         board,
         [p.id for p in pieces],
         [p for p in pieces if isinstance(p, Segment)],
         vias,
         [p for p in pieces if isinstance(p, Arc)],
-    )
+    ).tracks
     moved = [
         _on_layer(current[p.id], current[d.a_tracks[0].id])
         for d in detours
@@ -289,11 +342,19 @@ def _select(board: kipy.board.Board, ids: Sequence[KIID]) -> None:
     try:
         board.client.send(command, SelectionResponse)
     except (ApiError, KiCadConnectionError, KeyboardInterrupt) as e:
-        logger.debug(f"Could not select the new tracks and vias: {e!r}")
+        logger.debug(f"Could not select the new and moved items: {e!r}")
 
 
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+class _Current(NamedTuple):
+    """Items as KiCad has them now, by id."""
+
+    tracks: dict[str, kbt.Track | kbt.ArcTrack]
+    vias: dict[str, kbt.Via]
+    footprints: dict[str, FootprintProto]
 
 
 def _unchanged_items(
@@ -302,11 +363,13 @@ def _unchanged_items(
     selected: Sequence[Segment],
     vias: Sequence[Via],
     arcs: Sequence[Arc],
-) -> tuple[dict[str, kbt.Track | kbt.ArcTrack], dict[str, kbt.Via]]:
-    """The tracks and arcs `track_ids` and the `vias` as KiCad has
-    them now, by id, read in chunks of at most `CHUNK_SIZE`; raise if any
-    changed. An arc is
-    compared as the arc it was read as, not as its segments."""
+    footprints: Sequence[Footprint] = (),
+) -> _Current:
+    """The tracks and arcs `track_ids`, the `vias` and the `footprints` as
+    KiCad has them now, read in chunks of at most `CHUNK_SIZE`, the
+    footprints in requests of their own; raise if any changed. An arc is
+    compared as the arc it was read as, not as its segments, and a
+    footprint as the message it was read as."""
     expected_arcs = {a.id: a for a in arcs}
     # An arc's segments are not expected of a straight track, so a track
     # re-read under an arc's id, or the reverse, counts as changed.
@@ -337,9 +400,38 @@ def _unchanged_items(
         if v.id not in found_vias
         or astuple(via_from_kipy(found_vias[v.id])) != astuple(v)
     ]
+    found_footprints = {
+        m.id.value: m
+        for chunk in batched([f.id for f in footprints], CHUNK_SIZE, strict=False)
+        for m in _found_footprints(board, chunk)
+    }
+    changed += [
+        f"footprint {f.reference}"
+        for f in footprints
+        if f.id not in found_footprints
+        or _serialized(found_footprints[f.id]) != _serialized(f.message)
+    ]
     if changed:
         raise BoardChangedError(changed)
-    return tracks, found_vias
+    return _Current(tracks, found_vias, found_footprints)
+
+
+def _found_footprints(
+    board: kipy.board.Board, ids: Sequence[str]
+) -> Sequence[FootprintProto]:
+    """The footprints of `ids` that KiCad still has, as it sends them, as
+    `_found_items` finds items."""
+    try:
+        with _timed(f"a re-read of {_items(len(ids))}"):
+            return footprints_by_id(board, [KIID(value=i) for i in ids])
+    except ApiError as e:
+        if e.code == ApiStatusCode.AS_BAD_REQUEST:
+            return []
+        raise
+
+
+def _serialized(message: Message) -> bytes:
+    return message.SerializeToString(deterministic=True)
 
 
 def _moved(via: kbt.Via, position: Point2) -> kbt.Via:
@@ -351,6 +443,119 @@ def _moved(via: kbt.Via, position: Point2) -> kbt.Via:
     moved.proto.ClearField("parent")
     moved.position = Vector2.from_xy(_nm(position[0]), _nm(position[1]))
     return moved
+
+
+def _placed_footprint(current: FootprintProto, placement: Placement) -> FootprintProto:
+    """`current`, a footprint as KiCad has it, at `placement`: its pose set,
+    each dedicated field it has moved as a field, and each child of its definition
+    as `CARRIED` moves its kind, in place, so every field kibends does not
+    read stays as it was."""
+    placed = FootprintProto()
+    placed.CopyFrom(current)
+    placed.position.x_nm, placed.position.y_nm = placement.position
+    placed.orientation.value_degrees = placement.angle
+    for present, field in (
+        (placed.HasField("reference_field"), placed.reference_field),
+        (placed.HasField("value_field"), placed.value_field),
+        (placed.HasField("datasheet_field"), placed.datasheet_field),
+        (placed.HasField("description_field"), placed.description_field),
+    ):
+        if present:
+            _place_field(field, placement)
+    for item in placed.definition.items:
+        CARRIED[item.TypeName()](item, placement)
+    return placed
+
+
+def _place_point(point: Vector2Proto, placement: Placement) -> None:
+    point.x_nm, point.y_nm = placement.point((point.x_nm, point.y_nm))
+
+
+def _place_text(text: Text, placement: Placement) -> None:
+    _place_point(text.position, placement)
+    text.attributes.angle.value_degrees += placement.turn
+
+
+def _place_field(field: Field, placement: Placement) -> None:
+    _place_text(field.text.text, placement)
+
+
+def _place_board_text(text: BoardText, placement: Placement) -> None:
+    _place_text(text.text, placement)
+
+
+def _place_pad(pad: PadProto, placement: Placement) -> None:
+    _place_point(pad.position, placement)
+    pad.pad_stack.angle.value_degrees += placement.turn
+
+
+def _place_shape(shape: BoardGraphicShape, placement: Placement) -> None:
+    """`shape` moved point by point; a rectangle that would not stay one
+    becomes a polygon, as kipy and KiCad turn it."""
+    if shape.shape.HasField("rectangle") and placement.turn % 90:
+        polygon = kbt.BoardPolygon.from_rectangle(kbt.BoardRectangle(proto=shape))
+        shape.CopyFrom(polygon.proto)
+    for point in _shape_points(shape.shape):
+        _place_point(point, placement)
+
+
+def _shape_points(shape: GraphicShape) -> list[Vector2Proto]:
+    match shape.WhichOneof("geometry"):
+        case "segment":
+            return [shape.segment.start, shape.segment.end]
+        case "rectangle":
+            return [shape.rectangle.top_left, shape.rectangle.bottom_right]
+        case "arc":
+            return [shape.arc.start, shape.arc.mid, shape.arc.end]
+        case "circle":
+            return [shape.circle.center, shape.circle.radius_point]
+        case "bezier":
+            b = shape.bezier
+            return [b.start, b.control1, b.control2, b.end]
+        case "polygon":
+            return [
+                p
+                for polygon in shape.polygon.polygons
+                for line in (polygon.outline, *polygon.holes)
+                for node in line.nodes
+                for p in (
+                    (node.arc.start, node.arc.mid, node.arc.end)
+                    if node.HasField("arc")
+                    else (node.point,)
+                )
+            ]
+        case _:
+            return []
+
+
+def _placing[M: Message](
+    kind: type[M], place: Callable[[M, Placement], None]
+) -> Callable[[AnyMessage, Placement], None]:
+    """What moves a child of `kind`, packed as KiCad sends it, by `place`."""
+
+    def placed(item: AnyMessage, placement: Placement) -> None:
+        child = kind()
+        item.Unpack(child)
+        place(child, placement)
+        item.Pack(child)
+
+    return placed
+
+
+def _kept(item: AnyMessage, placement: Placement) -> None:
+    """A 3D model is placed relative to its footprint."""
+
+
+CARRIED: Mapping[str, Callable[[AnyMessage, Placement], None]] = {
+    Field.DESCRIPTOR.full_name: _placing(Field, _place_field),
+    BoardText.DESCRIPTOR.full_name: _placing(BoardText, _place_board_text),
+    PadProto.DESCRIPTOR.full_name: _placing(PadProto, _place_pad),
+    BoardGraphicShape.DESCRIPTOR.full_name: _placing(BoardGraphicShape, _place_shape),
+    Footprint3DModel.DESCRIPTOR.full_name: _kept,
+}
+"""What moves each kind of child the commit carries with a footprint, by
+its full name; a footprint holding any other stays fixed
+(`footprints.movable_footprints`)."""
 
 
 def collapsed_merged(
@@ -554,6 +759,68 @@ def create_checked(board: kipy.board.Board, items: Sequence[Wrapper]) -> list[KI
             f"{len(items)} items{reasons}"
         )
     return [cast(kbt.BoardItem, kbt.unwrap(r.item)).id for r in results]
+
+
+def _update_checked(
+    board: kipy.board.Board, footprints: Sequence[tuple[Placement, FootprintProto]]
+) -> None:
+    """Update each footprint to its message, in requests of at most
+    `CHUNK_SIZE`, and raise if KiCad refuses any, or returns one that has
+    not the position, angle or pad positions sent.
+
+    KiCad replaces a footprint with the one it deserializes from the
+    message, so the check finds a KiCad that places it otherwise before a
+    chain end it carries is pushed off its pad's anchor."""
+    results: list[ItemUpdateResult] = []
+    for chunk in batched(footprints, CHUNK_SIZE, strict=False):
+        command = UpdateItems()
+        command.header.document.CopyFrom(board.document)
+        command.items.extend(pack_any(message) for _, message in chunk)
+        with _timed(f"an update of {_items(len(chunk))}"):
+            results += board.client.send(command, UpdateItemsResponse).updated_items
+    refused = [
+        r.status.error_message or ItemStatusCode.Name(r.status.code)
+        for r in results
+        if r.status.code != ItemStatusCode.ISC_OK
+    ]
+    if refused or len(results) != len(footprints):
+        reasons = f": {'; '.join(sorted(set(refused)))}" if refused else ""
+        raise CreateItemsError(
+            f"KiCad updated {len(results) - len(refused)} of "
+            f"{len(footprints)} items{reasons}"
+        )
+    elsewhere = [
+        p.footprint.reference
+        for (p, sent), r in zip(footprints, results, strict=True)
+        if _pose(sent) != _pose(_unpacked_as(r.item, FootprintProto))
+    ]
+    if elsewhere:
+        raise CreateItemsError(
+            f"KiCad placed {', '.join(elsewhere)} other than sent; nothing committed"
+        )
+
+
+def _pose(
+    footprint: FootprintProto,
+) -> tuple[str, NmPoint, float, dict[str, NmPoint]]:
+    """`footprint`'s id, position, angle and pad positions by id."""
+    pads = (
+        _unpacked_as(item, PadProto)
+        for item in footprint.definition.items
+        if item.Is(PadProto.DESCRIPTOR)
+    )
+    return (
+        footprint.id.value,
+        (footprint.position.x_nm, footprint.position.y_nm),
+        footprint.orientation.value_degrees,
+        {p.id.value: (p.position.x_nm, p.position.y_nm) for p in pads},
+    )
+
+
+def _unpacked_as[M: Message](item: AnyMessage, kind: type[M]) -> M:
+    message = kind()
+    item.Unpack(message)
+    return message
 
 
 def push_checked(board: kipy.board.Board, commit: Commit, label: str) -> None:
