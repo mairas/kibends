@@ -7,8 +7,10 @@ import kipy.board
 import kipy.board_types as kbt
 import pytest
 from conftest import (
+    HOLDERS,
     FakeBoard,
     Hop,
+    holding,
     hop,
     in_a_row,
     kipy_arc,
@@ -770,17 +772,19 @@ class TestJudge:
 
         assert outcome(judge(board_of(straight(), pads=pads))) == NOTHING
 
-    def test_a_zone_of_its_net_reaching_a_via_leaves_it(self) -> None:
+    @pytest.mark.parametrize("by", HOLDERS)
+    def test_a_zone_of_its_net_reaching_a_via_leaves_it(self, by: str) -> None:
         zone = kipy_copper_zone("z", "SIG", kipy_rect(9.8, 5.2, 12, 8), [F])
 
-        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
+        assert outcome(judge(holding(board_of(straight()), by, zone))) == left_for(
             Reason.ZONE
         )
 
-    def test_a_zone_of_its_net_meeting_the_path_leaves_it(self) -> None:
+    @pytest.mark.parametrize("by", HOLDERS)
+    def test_a_zone_of_its_net_meeting_the_path_leaves_it(self, by: str) -> None:
         zone = kipy_copper_zone("z", "SIG", kipy_rect(7, 5, 8, 8), [B])
 
-        assert outcome(judge(board_of(straight(), zones=[zone]))) == left_for(
+        assert outcome(judge(holding(board_of(straight()), by, zone))) == left_for(
             Reason.ZONE
         )
 
