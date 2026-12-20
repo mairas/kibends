@@ -221,6 +221,7 @@ impl Member {
                 }),
                 weighs_as,
                 weight: 1.0,
+                rigid: None,
             },
         })
     }
@@ -1000,7 +1001,7 @@ impl Problem {
             if let Some(&i) = carried.iter().flatten().find(|&&i| i >= count) {
                 return Err(invalid(format!("member {i} out of range 0..{count}")));
             }
-            problem.weigh_by_width(&carried);
+            problem.weigh_by_width(&carried, &[]);
         }
         Ok(Self {
             inner: Arc::new(problem),
@@ -1207,6 +1208,8 @@ impl Problem {
                         offsets,
                         via_index,
                         count,
+                        slots: count,
+                        bodies: Vec::new(),
                     },
                     masks,
                 },
