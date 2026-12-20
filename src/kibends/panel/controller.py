@@ -44,7 +44,10 @@ it. The probe reads the board it does not know, on opening, on a board
 switch and after every run, whose commit changed its totals. While a run
 is in progress no probe starts, and one sent before the run started is
 ignored whenever it answers, so the scope line keeps what the run read
-and the board's totals are read again after the commit.
+and the board's totals are read again after the commit. The probe counts
+the selected footprints; the scope line names them only while Move
+footprints is on, so that with it off a selection of footprints alone
+reads as one with nothing to smooth.
 
 Ground nets follow detection until the user types in the field or the
 board's settings file gives a list; a typed list holds until the user
@@ -73,10 +76,13 @@ start, by iteration, with each spacing level's start marked (`Graph`); an
 unhop leaves it as it is. The report area holds a hint while there is no
 outcome, nothing while a smooth runs and a hint while an unhop does, then
 the latest run's outcome (`Outcome`), of either operation:
-a smooth's ending and figures (`present.figures`), an unhop's headline
+a smooth's ending and figures (`present.figures`) and, to copy, the lines
+on its footprints (`present.footprint_lines`), an unhop's headline
 (`present.unhop_headline`), its scope and, to copy, the nets it changed
 and the vias it deleted, or what failed and what to do. Detours an unhop
-left are only counted, in its headline.
+left are only counted, in its headline, and so are footprints a smooth
+left fixed, in their line, with the run's file, which names each and why
+at DEBUG.
 
 Each operation's status line (`status`) holds its latest result and how
 long ago (`ago`): a smooth's ending and what it changed, an unhop's
@@ -117,10 +123,12 @@ from kibends.present import (
     Invalid,
     PanelFields,
     SmoothValues,
+    changed_counts,
     counted,
     error_message,
     figures,
     file_fields,
+    footprint_lines,
     normalised,
     panel_settings,
     read_panel,
@@ -196,6 +204,7 @@ MOVING_ON = "Moving on…"
 NO_RUN_YET = "Track length change appears here during a run"
 NO_OPTIMIZATION = "No optimization ran"
 NOTHING_TO_OPTIMIZE = "Nothing to optimize"
+NOTHING_TO_DO = "These settings leave everything in scope as it is."
 
 UNREACHABLE = (
     "Cannot reach KiCad — is it running with the API server on? Retrying every second"
@@ -210,6 +219,10 @@ SETTINGS_TIP = (
 NO_SETTINGS_FILE = "No settings file yet"
 NO_PROJECT = "Save the board to keep its settings"
 ATTRACTION_OFF = "Ignored while Attraction is 0"
+ROTATE_FOOTPRINTS_CAPTION = "Also rotates the footprints that move."
+MOVE_FOOTPRINTS_OFF = "Ignored while Move footprints is off"
+FIXED_NAMED_BY = "the run's log"
+"""What names each fixed footprint's reason, for `present.footprint_lines`."""
 
 
 class State(Enum):
@@ -304,8 +317,9 @@ class SettingsLine:
 
 
 @dataclass(frozen=True)
-class FreeVias:
-    """What the Add free vias checkbox shows besides its state."""
+class Switch:
+    """What a checkbox that can be ignored shows besides its state, Add
+    free vias or Rotate footprints: whether it is enabled and its caption."""
 
     enabled: bool
     caption: str
@@ -556,15 +570,19 @@ class Controller:
         selected = self._selected
         if selected is None:
             return Line("Whole board", f": {tracks}, {vias} (nothing selected){busy}")
+        counts = f": {selected.tracks} of {tracks}, {selected.vias} of {vias}"
+        what = "tracks or vias"
+        if self._fields.move_footprints:
+            counts += f", {counted(selected.footprints, 'footprint')}"
+            what = "tracks, vias or footprints"
+        else:
+            selected = selected._replace(footprints=0)
         empty = (
-            " — select tracks or vias, or nothing for the whole board"
-            if selected == Counts(0, 0)
+            f" — select {what}, or nothing for the whole board"
+            if selected == Counts(0, 0, 0)
             else ""
         )
-        return Line(
-            "Selection",
-            f": {selected.tracks} of {tracks}, {selected.vias} of {vias}{empty}{busy}",
-        )
+        return Line("Selection", f"{counts}{empty}{busy}")
 
     @property
     def ground(self) -> GroundNets:
@@ -596,9 +614,15 @@ class Controller:
         return GroundNets(text, placeholder, caption, not off, False)
 
     @property
-    def free_vias(self) -> FreeVias:
+    def free_vias(self) -> Switch:
         off = self._attraction_off
-        return FreeVias(not off, ATTRACTION_OFF if off else FREE_VIAS_CAPTION)
+        return Switch(not off, ATTRACTION_OFF if off else FREE_VIAS_CAPTION)
+
+    @property
+    def rotate_footprints(self) -> Switch:
+        """Ignored while footprints stay, keeping its state for the file."""
+        on = self._fields.move_footprints
+        return Switch(on, ROTATE_FOOTPRINTS_CAPTION if on else MOVE_FOOTPRINTS_OFF)
 
     @property
     def settings_line(self) -> SettingsLine:
@@ -941,7 +965,8 @@ class Controller:
             self._notify()
 
     def restore_defaults(self) -> None:
-        """Every field behind Advanced back at its default."""
+        """Every field behind Advanced, and both footprint switches, back
+        at their defaults."""
         if not self.editable:
             return
         f = self._fields
@@ -1052,7 +1077,7 @@ class Controller:
             finally:
                 logger.remove(sink)
             if not isinstance(ending, BaseException):
-                post(partial(self._finished, ending, tuple(warnings)))
+                post(partial(self._finished, ending, tuple(warnings), log))
                 return
             if not isinstance(ending, MAPPED_ERRORS):
                 logger.opt(exception=ending).error("The panel's run failed")
@@ -1247,7 +1272,10 @@ class Controller:
         self._graph_description = text + "."
 
     def _finished(
-        self, report: RunReport | UnhopReport, warnings: tuple[str, ...]
+        self,
+        report: RunReport | UnhopReport,
+        warnings: tuple[str, ...],
+        log: Path | None,
     ) -> None:
         if isinstance(report, UnhopReport):
             self._unhopped(report, warnings)
@@ -1266,7 +1294,7 @@ class Controller:
         self._ending = Line(
             "Finished", f" · {counted(iterations, 'iteration')}" if iterations else ""
         )
-        self._end(State.DONE, self._outcome_of(report, warnings))
+        self._end(State.DONE, self._outcome_of(report, warnings, log))
 
     def _wrote(self, saved: Saved | Unreadable | Failed) -> None:
         """Take what the latest smooth's write of the board's settings file
@@ -1281,7 +1309,12 @@ class Controller:
                 self._source = Source.NOT_SAVED
                 self._detail = reason
 
-    def _outcome_of(self, report: RunReport, warnings: tuple[str, ...]) -> Outcome:
+    def _outcome_of(
+        self, report: RunReport, warnings: tuple[str, ...], log: Path | None
+    ) -> Outcome:
+        """What the report area says of a smooth that ended with `report`,
+        with the lines on its footprints to copy and, when some stay, the
+        run's `log`, which names each and why."""
         f = figures(report)
         total = self._clock() - (self._started or 0.0)
         optimized = (
@@ -1290,8 +1323,14 @@ class Controller:
             f"({duration(total)} in all)",
         )
         kind = "Selection" if f.scope.kind is ScopeKind.SELECTION else "Whole board"
-        scope = ("Scope", f"{kind} of {scope_counts(f.scope)}")
+        candidates = len(report.footprints) + len(report.fixed_footprints)
+        parts = f", {counted(candidates, 'footprint')}" if candidates else ""
+        scope = ("Scope", f"{kind} of {scope_counts(f.scope)}{parts}")
         ran = (optimized,) if f.iterations else ()
+        lines = footprint_lines(report, FIXED_NAMED_BY)
+        if report.fixed_footprints and log is not None:
+            lines += ["", RUN_LOG_MESSAGE.format(path=log)]
+        detail = "\n".join(lines)
         if not report.changes:
             if report.termination is Termination.STOPPED:
                 return Outcome(
@@ -1299,14 +1338,16 @@ class Controller:
                     "Stopped; nothing changed",
                     NOTHING_COMMITTED,
                     rows=(*ran, scope),
+                    detail=detail,
                     warnings=warnings,
                 )
             return Outcome(
                 Icon.INFO,
                 "Nothing to do",
                 NOTHING_COMMITTED,
-                "The tracks are already as short and smooth as these settings allow.",
+                NOTHING_TO_DO,
                 rows=(*ran, scope),
+                detail=detail,
                 warnings=warnings,
             )
         icon, rest = _ENDINGS[report.termination]
@@ -1327,10 +1368,7 @@ class Controller:
             rest,
             rows=(
                 ("Length", f"{signed(f.length_change, 2)} mm"),
-                (
-                    "Changed",
-                    f"{counted(f.chains, 'chain')}, {counted(f.vias, 'via')}",
-                ),
+                ("Changed", changed_counts(f)),
                 optimized,
                 *note,
                 (
@@ -1339,6 +1377,7 @@ class Controller:
                 ),
                 scope,
             ),
+            detail=detail,
             warnings=warnings,
         )
 
@@ -1353,7 +1392,12 @@ class Controller:
     def _failed(
         self, error: BaseException, warnings: tuple[str, ...], log: Path | None
     ) -> None:
-        outcome = replace(failure(error, self._operation), warnings=warnings)
+        outcome = replace(
+            failure(
+                error, self._operation, footprints=self._run_fields.move_footprints
+            ),
+            warnings=warnings,
+        )
         if log is not None and outcome.icon is Icon.CRITICAL:
             named = RUN_LOG_MESSAGE.format(path=log)
             detail = f"{outcome.detail}\n\n{named}" if outcome.detail else named
@@ -1439,7 +1483,7 @@ def _smooth_headline(report: RunReport) -> str:
     if not report.changes:
         return summary(report)
     f = figures(report)
-    return f"{f.ending}: {counted(f.chains, 'chain')}, {counted(f.vias, 'via')} changed"
+    return f"{f.ending}: {changed_counts(f)} changed"
 
 
 def _unhop_outcome(report: UnhopReport) -> Outcome:
@@ -1458,9 +1502,11 @@ def _unhop_outcome(report: UnhopReport) -> Outcome:
     )
 
 
-def failure(error: BaseException, operation: Operation) -> Outcome:
+def failure(
+    error: BaseException, operation: Operation, *, footprints: bool = False
+) -> Outcome:
     """What the report area says of a run of `operation` that failed with
-    `error`."""
+    `error`, one that moved `footprints` asking for them too."""
     again = f"then {operation.value} again."
     match error:
         case ApiError() if error.code == ApiStatusCode.AS_BUSY:
@@ -1490,9 +1536,11 @@ def failure(error: BaseException, operation: Operation) -> Outcome:
         case SelectionError() | ChainError():
             message = str(error).rstrip(".")
             what = (
-                "unlocked tracks or vias"
-                if operation is Operation.SMOOTH
-                else "both vias of a detour and the tracks between them"
+                "both vias of a detour and the tracks between them"
+                if operation is Operation.UNHOP
+                else "unlocked tracks, vias or footprints"
+                if footprints
+                else "unlocked tracks or vias"
             )
             return Outcome(
                 Icon.INFO,

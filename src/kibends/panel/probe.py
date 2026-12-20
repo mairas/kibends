@@ -1,6 +1,6 @@
 """The panel's between-run reads of the board (`Prober`): which board KiCad
-shows, what is selected and, for a board not read before, its totals and
-ground nets."""
+shows, what is selected, footprints included whether or not a run would
+move them, and, for a board not read before, its totals and ground nets."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,6 +33,9 @@ class Counts(NamedTuple):
     tracks: int
     """Tracks and arcs, those of selected groups included."""
     vias: int
+    footprints: int = 0
+    """Those of selected groups included, whether or not a run would move
+    them."""
 
 
 @dataclass(frozen=True)
@@ -88,9 +91,11 @@ class Prober:
         selected = None
         if selected_items(board):
             try:
-                selection = read_selection(board)
+                selection = read_selection(board, with_footprints=True)
                 selected = Counts(
-                    len({s.id for s in selection.segments}), len(selection.vias)
+                    len({s.id for s in selection.segments}),
+                    len(selection.vias),
+                    len(selection.footprints),
                 )
             except SelectionError:
                 selected = Counts(0, 0)

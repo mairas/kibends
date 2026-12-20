@@ -60,11 +60,21 @@ class TestSelection:
     def test_nothing_selected_is_none(self) -> None:
         assert prober(ten_tracks_four_vias())(None).selected is None
 
-    def test_a_selection_without_copper_counts_none(self) -> None:
+    def test_a_selection_of_footprints_counts_them_and_no_copper(self) -> None:
         board = ten_tracks_four_vias()
-        board.selection = [kipy_footprint("U1")]
+        board.selection = [kipy_footprint("U1"), kipy_footprint("U2")]
 
-        assert prober(board)(None).selected == Counts(0, 0)
+        assert prober(board)(None).selected == Counts(0, 0, 2)
+
+    def test_counts_footprints_beside_tracks_and_in_groups(self) -> None:
+        board = ten_tracks_four_vias()
+        grouped = kipy_footprint("U2")
+        group = kipy_group("g", [grouped])
+        board.groups = [group]
+        board.footprints = [grouped]
+        board.selection = [board.tracks[0], kipy_footprint("U1"), group]
+
+        assert prober(board)(None).selected == Counts(1, 0, 2)
 
     def test_items_kicad_sends_without_a_type_count_none(self) -> None:
         board = ten_tracks_four_vias()
