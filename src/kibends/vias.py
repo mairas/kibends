@@ -433,13 +433,14 @@ def movable_vias(
 
 class Joins:
     """The graph whose nodes are the chains and their owners, the selected
-    vias and the footprints that may move, an edge joining each chain to
-    the owner of each of its ends, each chain to each selected via that may
-    not move on whose centre it has a vertex, on a layer of the via's net
-    it reaches, and the chains of one layer and net that share an end:
-    connections the run keeps whatever moves, since a via or a footprint
-    that moves carries the ends it owns, one that stays pins them, a via
-    that may not move cuts no chain and pins the vertex on its centre
+    vias and the pieces of copper of the footprints that may move
+    (`footprints.movable_footprints`), an edge joining each chain to the
+    owner of each of its ends, each chain to each selected via that may not
+    move on whose centre it has a vertex, on a layer of the via's net it
+    reaches, and the chains of one layer and net that share an end:
+    connections the run keeps whatever moves, since a via or a piece that
+    moves carries the ends it owns, one that stays pins them, a via that may
+    not move cuts no chain and pins the vertex on its centre
     (`chain.AnchoredCopper`), and ends that meet stay one point, pinned
     there, carried together or moving together as a junction's. It answers
     only whether copper is joined; the layers a via keeps are
