@@ -21,7 +21,9 @@ from kibends.results import PolylineStats, Termination
 from kibends.run import (
     PLOT_EXTRA_MESSAGE,
     ChainReport,
+    FootprintReport,
     NoBoardError,
+    OptimizerReport,
     PlotUnavailableError,
     RunReport,
     Scope,
@@ -630,3 +632,24 @@ class TestUnhopErrorMessage:
         busy = ApiError("busy", code=ApiStatusCode.AS_BUSY)
 
         assert present.unhop_error_message(busy) == present.error_message(busy)
+
+
+def footprints(*moved: FootprintReport) -> OptimizerReport:
+    return OptimizerReport(
+        (), (), (), Termination.CONVERGED, 1, False, 0.1, (), FRAME, footprints=moved
+    )
+
+
+class TestFootprintLines:
+    def test_names_a_moved_footprint_without_a_negative_zero(self) -> None:
+        start = (10.0004, 6.0)
+        moved = FootprintReport("R1", start, (10.0, 5.0), 0.0, 0.0)
+
+        assert present.footprint_lines(footprints(moved)) == [
+            "Footprint R1 moved by (0.000, -1.000) mm to (9.000, 3.000), at 0°"
+        ]
+
+    def test_an_unmoved_footprint_gets_no_line(self) -> None:
+        held = FootprintReport("R2", (10.0, 5.0), (10.0, 5.0), 0.0, 90.0)
+
+        assert present.footprint_lines(footprints(held)) == []

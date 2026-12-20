@@ -1,9 +1,14 @@
 """The `kibends` command line.
 
 `smooth` prints the optimizer's outcome line, logs its warnings (an
-iteration cap or time limit) and, at debug, the abnormal bursts, all from
-`run_smooth`'s `on_optimized` callback. The per-chain, per-pair and
-per-via figures stay in the reports and are not printed. The first
+iteration cap or time limit), a line on each footprint it moved and each
+selected footprint that stays (`present.footprint_lines`) and, at debug,
+the abnormal bursts, all from `run_smooth`'s `on_optimized` callback. The
+per-chain, per-pair and per-via figures stay in the reports and are not
+printed. `--move-footprints` and `--no-turn-footprints` are experimental:
+until moved footprints are committed they need `--dry-run`, and until
+courtyards are kept apart `--move-footprints` needs a selection, refused
+with `--all` before anything is read. The first
 Ctrl-C while reading, building the obstacles or optimizing is the run's
 `stop`, so the run commits the best
 result so far; a second, or one from simplifying on, raises
@@ -84,6 +89,7 @@ from kibends.present import (
     MAX_SPACING,
     SmoothValues,
     error_message,
+    footprint_lines,
     is_guidance,
     listed,
     non_negative_problem,
@@ -240,6 +246,8 @@ def smooth(options: SmoothOptions) -> RunReport:
         print(format_outcome(optimized))
         for warning in report_warnings(optimized, options.settings.max_iterations):
             logger.warning(warning)
+        for line in footprint_lines(optimized):
+            logger.info(line)
         for description, n in optimized.abnormal:
             logger.debug(
                 f"L-BFGS ended {n} burst{'' if n == 1 else 's'} of "
@@ -586,6 +594,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Do not read the board's settings file: the options it would set "
         "take their built-in defaults",
     )
+    smooth_parser.add_argument(
+        "--move-footprints",
+        action="store_true",
+        help="Experimental: also move and turn each selected footprint as a "
+        "rigid body, carrying the selected tracks on its pads, its turn a "
+        "multiple of 0.1°. Courtyards are not kept apart, so parts may move "
+        "into each other; KiCad's DRC reports it. For now only with --dry-run, "
+        "and not with --all",
+    )
+    smooth_parser.add_argument(
+        "--no-turn-footprints",
+        action="store_true",
+        help="Experimental: with --move-footprints, move the footprints "
+        "without turning them. For now only with --dry-run",
+    )
     _add_verbose(smooth_parser)
     unhop_parser = subparsers.add_parser(
         "unhop",
@@ -598,7 +621,36 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "both vias and every track of the hop. Refill the zones afterwards.",
     )
     _add_verbose(unhop_parser)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "smooth":
+        problem = _footprint_problem(args)
+        if problem is not None:
+            smooth_parser.error(problem)
+    return args
+
+
+def _footprint_problem(args: argparse.Namespace) -> str | None:
+    """Why `smooth` cannot take the footprint switches `args` give, or
+    None."""
+    flags = [
+        flag
+        for flag, given in (
+            ("--move-footprints", args.move_footprints),
+            ("--no-turn-footprints", args.no_turn_footprints),
+        )
+        if given
+    ]
+    if flags and not args.dry_run:
+        return (
+            f"{flags[0]} needs --dry-run: kibends does not commit moved footprints yet"
+        )
+    if args.move_footprints and args.all:
+        return (
+            "--move-footprints needs a selection: kibends does not keep "
+            "footprints' courtyards apart yet, so a whole-board run would move "
+            "parts into each other (https://github.com/mairas/kibends/issues/334)"
+        )
+    return None
 
 
 def _add_version(parser: argparse.ArgumentParser) -> None:
@@ -754,6 +806,8 @@ def _merged(args: argparse.Namespace, file: FileSettings) -> _Merged:
         scope=ScopeOption.BOARD if args.all else ScopeOption.SELECTION,
         dry_run=args.dry_run,
         plot=args.plot,
+        move_footprints=args.move_footprints,
+        turn_footprints=not args.no_turn_footprints,
     )
     return _Merged(values, tuple(sources))
 

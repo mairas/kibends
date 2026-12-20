@@ -324,7 +324,7 @@ def _subdivided(ring: FloatArray, spacing: float) -> FloatArray:
     return np.vstack([*points, ring[-1:]])
 
 
-def _rigid_outlines(
+def rigid_outlines(
     bodies: Sequence[BodyInput],
     spacing: float,
     pair_gaps: Mapping[str, float],
@@ -466,7 +466,7 @@ def _set_up(
     problem of `chains`, checked as `optimize_chains` checks its inputs."""
     junctions(chains)
     blocks = [pair_block(pair, settings.spacing) for pair in pairs]
-    rigid = _rigid_outlines(bodies, settings.spacing, pair_gaps, allow_via_in_pad)
+    rigid = rigid_outlines(bodies, settings.spacing, pair_gaps, allow_via_in_pad)
     everything = [*chains, *(block.chain for block in blocks), *rigid]
     moving_vias = MovingVias(
         everything, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps

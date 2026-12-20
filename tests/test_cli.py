@@ -9183,3 +9183,121 @@ class TestRunLog:
         about_the_log = [line for line in log if "run's log" in line]
         assert len(about_the_log) == 1
         assert about_the_log[0].startswith("WARNING Cannot write the run's log")
+
+
+def part_board(*, locked: bool = False, angle: float = 0.0) -> CommitBoard:
+    """A part, its pads of nets A and B 1 mm below a straight route from
+    (0, 0) to (10, 0) that runs through them, selected with its tracks."""
+    fp = kipy_footprint(
+        "R1",
+        "R1",
+        items=[
+            kipy_pad("R1-1", "A", 4.2, 1.0, number="1"),
+            kipy_pad("R1-2", "B", 5.8, 1.0, number="2"),
+        ],
+        position=(5.0, 1.0),
+        angle=angle,
+        locked=locked,
+    )
+    tracks = [
+        kipy_track("a", "A", (0, 0), (4.2, 1.0), width=WIDTH),
+        kipy_track("b", "B", (5.8, 1.0), (10, 0), width=WIDTH),
+    ]
+    return CommitBoard(selection=[*tracks, fp], tracks=list(tracks), footprints=[fp])
+
+
+FOOTPRINT_LINE = re.compile(
+    r"INFO Footprint R1 moved by \((-?\d+\.\d{3}), (-?\d+\.\d{3})\) mm to "
+    r"\((-?\d+\.\d{3}), (-?\d+\.\d{3})\), at (-?[\d.]+)°"
+)
+
+
+class TestMoveFootprints:
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_dry_run_reports_the_moved_part_and_commits_nothing(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        board = connect.to(off_grid(part_board()))
+
+        run("--dry-run", "--move-footprints")
+
+        assert board.calls == []
+        (report,) = reports
+        (moved,) = report.footprints
+        (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
+        dx, dy, x, y, angle = (float(v) for v in line.groups())
+        assert (dx, dy) == pytest.approx(
+            (moved.end[0] - 5.0, moved.end[1] - 1.0), abs=REPORTED
+        )
+        assert (x, y) == pytest.approx(
+            (moved.end[0] - GRID_ORIGIN[0], moved.end[1] - GRID_ORIGIN[1]),
+            abs=REPORTED,
+        )
+        assert dy < -0.3
+        assert angle == pytest.approx(moved.angle, abs=REPORTED)
+        assert "INFO Dry run: nothing committed" in "".join(log)
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_held_from_turning_the_part_keeps_its_angle(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        connect.to(part_board(angle=90.0))
+
+        run("--dry-run", "--move-footprints", "--no-turn-footprints")
+
+        (report,) = reports
+        (moved,) = report.footprints
+        assert (moved.turn, moved.angle) == (0.0, 90.0)
+        (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
+        assert line.group(5) == "90"
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_locked_part_is_printed_with_its_reason(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = connect.to(part_board(locked=True))
+
+        run("--dry-run", "--move-footprints")
+
+        assert board.calls == []
+        assert "INFO Footprint R1 stays fixed: it is locked\n" in log
+        assert not any(FOOTPRINT_LINE.match(line) for line in log)
+
+    @pytest.mark.parametrize("flag", ["--move-footprints", "--no-turn-footprints"])
+    def test_without_a_dry_run_the_switch_is_refused(
+        self, connect: Connector, capsys: pytest.CaptureFixture[str], flag: str
+    ) -> None:
+        connect.to(part_board())
+
+        with pytest.raises(SystemExit) as raised:
+            run(flag)
+
+        assert raised.value.code == 2
+        assert connect.connections == []
+        assert f"{flag} needs --dry-run" in capsys.readouterr().err
+
+    def test_a_whole_board_run_is_refused_before_reading_naming_courtyards(
+        self, connect: Connector, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        connect.to(part_board())
+
+        with pytest.raises(SystemExit) as raised:
+            run("--dry-run", "--all", "--move-footprints")
+
+        assert raised.value.code == 2
+        assert connect.connections == []
+        error = capsys.readouterr().err
+        assert "--move-footprints needs a selection" in error
+        assert "courtyards" in error
+
+    def test_help_marks_both_switches_experimental(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit):
+            run("--help")
+
+        text = " ".join(capsys.readouterr().out.split())
+        for flag in ("--move-footprints", "--no-turn-footprints"):
+            (after,) = re.findall(rf"{flag}\s+(.*?)(?= --|$)", text)
+            assert after.startswith("Experimental:")
+        assert "Courtyards are not kept apart" in text

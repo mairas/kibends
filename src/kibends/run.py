@@ -72,8 +72,15 @@ carries the chain ends on its pads' anchors and connection points,
 pinned, a junction's all together, as a moving via carries those on its
 centre. A pad's outline keeps its own clearance where it has one, stays
 in the zones of its net that connect it, and keeps out of the rule areas
-that keep out pads. The commit does not write footprints yet: the switch
-is for dry runs. Without the switch no footprint is read as a
+that keep out pads. After optimizing, each is placed (`place`): its turn
+snapped to 0.1° about its copper's centroid, the ends it carries on that
+pose, a pose that rounds to the drawn one leaving it and them as drawn;
+simplification sees its copper there, as it sees the moved vias where
+they end up, and the reports give its pose (`FootprintReport`), and the
+reason of each selected footprint that stays (`FixedFootprintReport`).
+The run checks no clearance of its own after placing: what the snap does
+is KiCad's DRC's to report. The commit does not write footprints yet: the
+switch is for dry runs. Without the switch no footprint is read as a
 candidate, and a run is as it would be without footprints selected.
 
 Before optimizing, the optimizer refuses a selection whose drawn copper
@@ -113,6 +120,7 @@ from typing import NamedTuple
 import kipy
 import kipy.board
 import numpy as np
+import shapely
 from kipy.errors import ApiError
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from loguru import logger
@@ -122,6 +130,7 @@ from kibends.bursts import DEFAULT_CHORD_TOLERANCE, DEFAULT_SETTINGS, OptimizerS
 from kibends.chain import (
     NM_PER_MM,
     Chain,
+    NmPoint,
     Point2,
     SameNetCopper,
     Segment,
@@ -147,6 +156,7 @@ from kibends.footprints import (
 )
 from kibends.footprints import owned_ends as footprint_ends
 from kibends.inside import START_TOLERANCE, InsideClearanceError, arc_chords
+from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
     Board,
@@ -169,6 +179,7 @@ from kibends.optimize import (
     Progress,
     StoppedInSetupError,
     optimize_chains,
+    rigid_outlines,
     start_violations,
 )
 from kibends.pair_blocks import Hold, PairInput
@@ -182,6 +193,7 @@ from kibends.pair_layout import (
     lay_out,
     pair_up,
 )
+from kibends.place import Body, Placement, place
 from kibends.polylines import measure
 from kibends.results import (
     ChainResult,
@@ -392,6 +404,34 @@ class ViaReport:
 
 
 @dataclass(frozen=True)
+class FootprintReport:
+    """A selected footprint that may move, and where the run leaves it
+    (`place.Placement`)."""
+
+    reference: str
+    start: Point2
+    end: Point2
+    """Its origin, on KiCad's 1 nm grid, mm."""
+    turn: float
+    """Degrees, counterclockwise as KiCad gives angles, a multiple of
+    0.1°."""
+    angle: float
+    """Its orientation after the run, degrees as KiCad gives it."""
+
+    @property
+    def moved(self) -> bool:
+        return self.end != self.start or self.turn != 0
+
+
+@dataclass(frozen=True)
+class FixedFootprintReport:
+    """A selected footprint that stays, and why (`footprints`)."""
+
+    reference: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class PairReport:
     """A differential pair among the selected chains."""
 
@@ -438,6 +478,11 @@ class OptimizerReport:
     """The frame to print positions in. The report's positions stay in the
     board frame; its descriptions are text already formatted in this
     frame."""
+    footprints: tuple[FootprintReport, ...] = field(default=(), kw_only=True)
+    """The selected footprints that may move, in selection order."""
+    fixed_footprints: tuple[FixedFootprintReport, ...] = field(default=(), kw_only=True)
+    """The selected footprints that stay, in the order the judges fixed
+    them."""
 
 
 @dataclass(frozen=True)
@@ -453,9 +498,13 @@ class RunReport(OptimizerReport):
 
     @property
     def changes(self) -> bool:
-        """Whether some chain changed or some via moved: whether there is
-        anything to commit."""
-        return any(c.changed for c in self.chains) or any(v.moved for v in self.vias)
+        """Whether some chain changed, or some via or footprint moved:
+        whether there is anything to commit."""
+        return (
+            any(c.changed for c in self.chains)
+            or any(v.moved for v in self.vias)
+            or any(f.moved for f in self.footprints)
+        )
 
 
 @dataclass(frozen=True)
@@ -564,8 +613,11 @@ class _Built:
 class _Optimized:
     built: _Built
     run: RunResult
+    """Once placed, its chains carry their ends on the placements."""
     elapsed: float
     """Wall time of the optimize stage, s."""
+    placements: tuple[Placement, ...] = ()
+    """One per moving footprint, once placed (`_placed`)."""
 
 
 @dataclass(frozen=True)
@@ -595,6 +647,7 @@ class _Outcome:
     reports: tuple[ChainReport, ...]
     via_reports: tuple[ViaReport, ...]
     pair_reports: tuple[PairReport, ...]
+    footprint_reports: tuple[FootprintReport, ...]
 
 
 def run_smooth(
@@ -671,6 +724,7 @@ def run_smooth(
     optimized = _optimize(read, built, options, stop, skip, on_progress)
     if optimized is None:
         return _stopped(read, settings)
+    optimized = _placed(read, optimized)
     on_stage(Stage.SIMPLIFYING)
     outcome = _simplify_and_report(read, optimized, options)
     run = optimized.run
@@ -690,6 +744,8 @@ def run_smooth(
             optimized.elapsed,
             run.abnormal,
             read.frame,
+            footprints=outcome.footprint_reports,
+            fixed_footprints=_fixed_reports(read),
         )
     )
     return _commit(board, name, read, optimized, outcome, options, on_stage, settings)
@@ -1377,6 +1433,45 @@ def _optimize(
     return _Optimized(built, run, elapsed)
 
 
+def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
+    """`optimized` with each moving footprint of `read` placed
+    (`place.place`), the chain ends it carries on its placement."""
+    built, run = optimized.built, optimized.run
+    layout = built.layout
+    pads = {p.id: p for snapshot in read.snapshots.values() for p in snapshot.pads}
+    bodies = [
+        Body(
+            m.footprint,
+            shapely.union_all([o.geometry for o in given.outlines]),
+            frozenset(_nm(pads[i].position) for i in m.footprint.pad_ids if i in pads),
+            laid_out.ends,
+            pose,
+        )
+        for m, given, laid_out, pose in zip(
+            read.footprints,
+            built.bodies,
+            _laid_out_bodies(layout, built.bodies),
+            run.bodies,
+            strict=True,
+        )
+    ]
+    placements, polylines = place(
+        bodies,
+        [c.polyline for c in run.chains],
+        [given.centreline.points for given in layout.inputs],
+    )
+    chains = tuple(
+        replace(c, polyline=p) for c, p in zip(run.chains, polylines, strict=True)
+    )
+    return replace(
+        optimized, run=replace(run, chains=chains), placements=tuple(placements)
+    )
+
+
+def _nm(p: Point2) -> NmPoint:
+    return round(p[0] * NM_PER_MM), round(p[1] * NM_PER_MM)
+
+
 def _log_gave_up(gave_up: Sequence[tuple[str, int]]) -> None:
     for description, streak in gave_up:
         logger.debug(
@@ -1434,7 +1529,34 @@ def _simplify_and_report(
         reports,
         via_reports,
         pair_reports,
+        _footprint_reports(optimized.placements),
     )
+
+
+def _footprint_reports(
+    placements: Sequence[Placement],
+) -> tuple[FootprintReport, ...]:
+    return tuple(
+        FootprintReport(
+            p.footprint.reference,
+            _mm(p.footprint.position),
+            _mm(p.position),
+            p.turn,
+            p.angle,
+        )
+        for p in placements
+    )
+
+
+def _fixed_reports(read: _Read) -> tuple[FixedFootprintReport, ...]:
+    return tuple(
+        FixedFootprintReport(f.footprint.reference, f.reason)
+        for f in read.fixed_footprints
+    )
+
+
+def _mm(p: NmPoint) -> Point2:
+    return p[0] / NM_PER_MM, p[1] / NM_PER_MM
 
 
 def _commit(
@@ -1467,6 +1589,8 @@ def _commit(
             committed,
             read.scope,
             settings,
+            footprints=outcome.footprint_reports,
+            fixed_footprints=_fixed_reports(read),
         )
 
     if options.dry_run or not report().changes:
@@ -1784,30 +1908,39 @@ def _simplify(
     pair_gaps: Mapping[str, float],
 ) -> tuple[list[FloatArray], list[tuple[FloatArray, FloatArray]]]:
     """The optimizer's chains and each section's centreline simplified
-    together, each against the others and the moved vias where they end
-    up, and each section's two tracks offset from its simplified centreline
-    as the run offset them; `tracks` where the run did nothing."""
+    together, each against the others, the moved vias where they end up
+    and the moved footprints' copper where they are placed, and each
+    section's two tracks offset from its simplified centreline as the run
+    offset them; `tracks` where the run did nothing."""
     run, layout = optimized.run, optimized.built.layout
     count = len(run.chains)
     if run.termination is Termination.NOTHING_TO_DO:
         return [c.polyline for c in run.chains], [(t.a, t.b) for t in tracks]
     blocks = {count + k: result.block for k, result in enumerate(run.pairs)}
+    placed = _placed_outlines(optimized, options, pair_gaps)
+    spacing = options.settings.spacing
     inputs = [
-        *layout.inputs,
-        *(block.facing for block in blocks.values()),
-    ]
-    results = [
-        *run.chains,
-        *(ChainResult(r.centreline, r.fixed, 0, r.before) for r in run.pairs),
-    ]
-    simplified = simplify_chains(
-        _with_vias(
-            inputs,
+        *_with_vias(
+            [*layout.inputs, *(block.facing for block in blocks.values())],
             _laid_out_vias(layout, optimized.built.via_inputs),
             via_reports,
             clearances,
             pair_gaps,
         ),
+        *placed,
+    ]
+    results = [
+        *run.chains,
+        *(ChainResult(r.centreline, r.fixed, 0, r.before) for r in run.pairs),
+        *(
+            ChainResult(
+                p.centreline.points, p.fixed, 0, measure(p.centreline.points, spacing)
+            )
+            for p in placed
+        ),
+    ]
+    simplified = simplify_chains(
+        inputs,
         replace(run, chains=tuple(results)),
         tolerance=options.chord_tolerance,
         sections=blocks,
@@ -1815,6 +1948,29 @@ def _simplify(
     return simplified[:count], [
         block.offset(simplified[i]) for i, block in blocks.items()
     ]
+
+
+def _placed_outlines(
+    optimized: _Optimized, options: SmoothOptions, pair_gaps: Mapping[str, float]
+) -> list[RigidOutline]:
+    """The rigid outlines of the moving footprints' copper where they are
+    placed, as the optimizer builds them (`optimize.rigid_outlines`)."""
+    built = optimized.built
+    return rigid_outlines(
+        [
+            replace(
+                body,
+                outlines=tuple(
+                    replace(o, geometry=placement.geometry(o.geometry))
+                    for o in body.outlines
+                ),
+            )
+            for body, placement in zip(built.bodies, optimized.placements, strict=True)
+        ],
+        options.settings.spacing,
+        pair_gaps,
+        options.allow_via_in_pad,
+    )
 
 
 def _via_reports(

@@ -18,6 +18,7 @@ from scenarios import (
 from shapely.geometry import LineString
 
 from kibends.bursts import INSIDE_TOLERANCE, OptimizerSettings
+from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
 from kibends.obstacles import ChainCentreline, track_inflation
 from kibends.optimize import optimize, optimize_chains
@@ -253,6 +254,42 @@ def test_a_neighbour_beside_a_chain_s_box_blocks_a_merge_within_clearance(
     result, _ = simplify_chains(chains, run, WIDE_TOLERANCE)
 
     assert len(result) == kept
+
+
+BUMPED = path((0.0, 0.0), (2.5, BUMP), (5.0, 0.0))
+
+
+@pytest.mark.parametrize(
+    ("net", "kept"), [("B", 3), ("A", 2)], ids=["other net", "own net"]
+)
+def test_a_rigid_outline_of_another_net_blocks_a_merge_within_clearance(
+    net: str, kept: int
+) -> None:
+    # A pad's outline lies below the chain's chord, nearer than the chain
+    # keeps from it; the chain bumps up over it within the tolerance.
+    chain = ChainInput(
+        ChainCentreline("A", "A", PAIR_WIDTH, PAIR_CLEARANCE, BUMPED),
+        "F.Cu",
+        free(len(BUMPED)),
+        FreeSpace(),
+    )
+    top = -track_inflation(PAIR_WIDTH, PAIR_CLEARANCE, 0.0, PAIR_CLEARANCE) + NEAR
+    ring = path((2.0, top), (3.0, top), (3.0, top - 0.5), (2.0, top - 0.5), (2.0, top))
+    pad = RigidOutline(
+        ChainCentreline("pad 1", net, 0.0, PAIR_CLEARANCE, ring),
+        "F.Cu",
+        np.ones(len(ring), dtype=bool),
+        FreeSpace(),
+    )
+
+    (alone,) = simplify_chains([chain], unmoved((BUMPED, chain.fixed)), WIDE_TOLERANCE)
+    beside, outline = simplify_chains(
+        [chain, pad], unmoved((BUMPED, chain.fixed), (ring, pad.fixed)), WIDE_TOLERANCE
+    )
+
+    assert len(alone) == 2
+    assert len(beside) == kept
+    assert np.array_equal(outline, ring)
 
 
 BEND = 1.0
