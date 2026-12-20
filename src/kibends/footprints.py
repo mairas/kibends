@@ -42,7 +42,7 @@ the report:
   contact.
 
 The start clearance, which needs the optimizer's fields, is the run's to
-judge.
+judge (`run`), with the same log line (`stays`).
 """
 
 import math
@@ -68,7 +68,7 @@ from loguru import logger
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
-from kibends.chain import NO_CUTS, Chain, Cuts, Point2
+from kibends.chain import NO_CUTS, AnchoredCopper, Chain, Cuts, Point2
 from kibends.snapshot import Footprint, Graphic, LayerSnapshot, Pad, Via, pad_copper
 from kibends.vias import ChainEnd, Joins, may_move
 from kibends.vias import owned_ends as via_ends
@@ -109,9 +109,16 @@ def pad_cuts(
     """`cuts`, the vias', with the pads of the footprints `moving`, by id,
     added (`Cuts.pads`): those of each layer and net with copper there."""
 
+    pads: dict[tuple[str, str], list[AnchoredCopper]] = defaultdict(list)
+    for layer, snapshot in snapshots.items():
+        for p in snapshot.pads:
+            if p.owner in moving and p.shape is not None:
+                pads[layer, p.net].append(pad_copper(p))
+
     def with_pads(layer: str, net: str) -> Cuts:
-        pads = tuple(pad_copper(p) for p in _moving_pads(snapshots[layer], moving, net))
-        return cuts(layer, net)._replace(pads=pads)
+        given = cuts(layer, net)
+        here = pads.get((layer, net))
+        return given if here is None else given._replace(pads=tuple(here))
 
     return with_pads
 
@@ -172,9 +179,14 @@ def movable_footprints(
                 MovableFootprint(fp, tuple(end for end, _ in carried))
             )
         else:
-            logger.debug(f"Footprint {fp.reference} stays fixed: {reason}")
-            judged.fixed.append(FixedFootprint(fp, reason))
+            judged.fixed.append(stays(fp, reason))
     return judged
+
+
+def stays(fp: Footprint, reason: str) -> FixedFootprint:
+    """`fp` fixed for `reason`, logged at debug."""
+    logger.debug(f"Footprint {fp.reference} stays fixed: {reason}")
+    return FixedFootprint(fp, reason)
 
 
 def _moving_pads(
