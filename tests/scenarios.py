@@ -1098,8 +1098,9 @@ def body_board(
     graphics: Sequence[Graphic] = (),
     pair_gaps: Mapping[str, float] = MappingProxyType({}),
     cutouts: Sequence[Polygon] = (),
+    outline: Sequence[Point2] = BODY_BOARD,
 ) -> LayerSnapshot:
-    """BODY_LAYER of a board in BODY_BOARD, less `cutouts`, with this
+    """BODY_LAYER of a board in `outline`, less `cutouts`, with this
     copper, every net keeping PAIR_CLEARANCE, and each net of `pair_gaps`
     that gap from the other net of its diff pair."""
     return LayerSnapshot(
@@ -1111,7 +1112,7 @@ def body_board(
         (),
         (),
         (
-            BODY_BOARD,
+            tuple(outline),
             *(tuple((x, y) for x, y in c.exterior.coords) for c in cutouts),
         ),
         {},

@@ -20,14 +20,19 @@ A chain's static field is one per (layer, net, width), from other nets'
 copper, holes, keepouts and the board edge (`build_obstacles`); no copper
 of the chain's net is an obstacle. A rigid outline of a moving body's
 copper gets a chain's field of its net and no width, without track
-keepouts (`build_rigid_obstacles`), and the rings of its net's vias only
-stop it (`build_rigid_stops`). The moving vias and the moving bodies'
-copper are no item of any static field (`board_items`), since the
-optimizer adds them where they are. A moving via's field spans every layer
-it spans (`split_via_obstacles`). What only limits a via without
-repelling it is held apart, as the board edge is: the outside of where its
-zones connect it (`containment`) and the fabrication rules within its net
-(`own_net_stops`).
+keepouts (`build_rigid_obstacles`). What only stops it is held apart, as
+a via's is: on its layer the outside of where the zones of its net
+connect it (`containment`). Unless Allow via in pad, a pad's outline
+never newly covers the rings of its net's vias standing still, nor covers
+them deeper (`build_rigid_stops`), which the optimizer's checks judge by
+area and its pads' stop terms hold; a copper shape or text may cover
+them. The
+moving vias and the moving bodies' copper are no item of any static field
+(`board_items`), since the optimizer adds them where they are. A moving
+via's field spans every layer it spans (`split_via_obstacles`). What
+only limits a via without repelling it is held apart, as the board edge
+is: the outside of where its zones connect it (`containment`) and the
+fabrication rules within its net (`own_net_stops`).
 
 With ground nets, the vias standing still that a moving via pairs with,
 ground with regular or of two ground nets (`vias.pairs_with`), leave its

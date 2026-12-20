@@ -1,6 +1,8 @@
 //! The energy of one optimization problem: every member's terms, what the
 //! members see of each other, the moving vias' own terms and the pairwise
 //! via term, as one function of the problem's variables with its gradient.
+//! A rigid member, a ring of a moving footprint's copper, has the terms
+//! `members` gives it: its obstacle term and its stops' hinge, no length.
 //!
 //! A moving via's own obstacle terms are its ring's, standing for a track
 //! as long as it is wide, and there are two of them, each taking the
@@ -10,8 +12,10 @@
 //! not pair with (`repel`). The second, the clearance hinge alone, which
 //! limits without repelling, covers what only stops the via: the outside
 //! of its zones' regions and the fabrication rules that hold within its
-//! net, and the moving vias of its net (`stop`). Each term's gradient also
-//! reaches every edge or via that answers it, by its share
+//! net, and the moving vias of its net, held hole to hole (`stop`). Unless
+//! Allow via in pad, the pads of its net that move hold it by the pads'
+//! stop terms (`own_pads`), below. Each term's gradient
+//! also reaches every edge or via that answers it, by its share
 //! (`members::pull_answers`). The pairs of ground vias are the pairwise
 //! term's (`vias::pairs::ViaPairs`).
 //!
@@ -22,18 +26,22 @@
 //! anchor, the width of the track it hangs off
 //! (`members::Member::weight_width`), and a via's own terms and their pull
 //! on what answers them by the largest weight of the members whose ends it
-//! carries. The pairwise term takes, for two moving vias,
+//! carries. A rigid member, of no width, is left out of the narrowest, and
+//! weighs as the heaviest member whose ends its body carries, 1 if it
+//! carries none. The pairwise term takes, for two moving vias,
 //! the mean of their weights, and for a moving via and a via or pad
 //! standing still, the moving via's.
 //!
 //! A burst's objective (`Objective`) takes the problem's variables, lays
 //! them out into the members' polylines and the vias' centres (`Layout`),
 //! a rigid body's points by its pose (`Body`), and keeps what it searched
-//! between evaluations (`Lookups`). Each evaluation counts in `stats`. It
-//! adds to the problem's energy the stop terms between the pads of moving
-//! bodies and the vias of their nets, the clearance hinge alone, whose
-//! limits are where the run started (`outlines::PadStops`); a problem
-//! without bodies has none, and its energy is the problem's to the bit.
+//! between evaluations (`Lookups`); a body's gradient is the force on its
+//! points and their torque about its pivot (`Layout::gradient`). Each
+//! evaluation counts in `stats`. It adds to the problem's energy the stop
+//! terms between the pads of moving bodies and the vias of their nets, the
+//! clearance hinge alone, whose limits are where the run started
+//! (`outlines::PadStops`); a problem without bodies has none, and its
+//! energy is the problem's to the bit.
 
 use std::sync::Arc;
 
