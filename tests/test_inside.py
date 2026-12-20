@@ -32,7 +32,7 @@ from conftest import (
 from distance_fields import Disc, FreeSpace
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import PadType
-from scenarios import PAIR_CLEARANCE, PAIR_WIDTH, selected
+from scenarios import PAIR_CLEARANCE, PAIR_WIDTH, ChainEnd, selected
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
@@ -2714,3 +2714,43 @@ def test_a_via_in_a_moving_pad_s_interior_ring_starts() -> None:
     pad = scenarios.smd_pad("R1-1", "A", scenarios.BIG_PAD_AT, 0.0, (0.0, 0.0), ring)
 
     start_bodies(scenarios.via_onto_pad(pad, start=(x, y + 0.2)))
+
+
+def pad_beside_its_pair_s_track(apart: float) -> scenarios.BodiesScenario:
+    """`scenarios.pair_part`'s part, pad 2 of D_N, with a short pinned track
+    of D_P under that pad's copper `apart` mm from it."""
+    pads = scenarios.part_0603("R1", ("A", "D_N"), angle=0.0)
+    board = scenarios.BodyBoard.of(
+        scenarios.body_board(pads, pair_gaps=scenarios.DP_GAPS),
+        [p.id for p in pads],
+    )
+    p, q = (pad.position for pad in pads)
+    assert pads[1].shape is not None
+    y = pads[1].shape.bounds[1] - apart - PAIR_WIDTH / 2
+    chains = (
+        board.chain("in", "A", (0.0, 0.0), p),
+        board.chain("out", "D_N", q, (10.0, 0.0)),
+        board.chain("D_P beside", "D_P", (5.4, y), (6.2, y), pinned=True),
+    )
+    body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+    return scenarios.BodiesScenario(
+        "pad-beside-pair-track",
+        chains,
+        (body,),
+        pair_gaps=scenarios.DP_GAPS,
+        drawn=(pads,),
+    )
+
+
+def test_a_pad_inside_the_pair_gap_of_its_pair_s_track_is_refused_by_the_gap() -> None:
+    gap = scenarios.DP_GAPS["D_N"]
+
+    found = refused(lambda: start_bodies(pad_beside_its_pair_s_track(gap / 2)))
+
+    assert {(v.subject, v.obstacle) for v in found} == {
+        ("D_P beside", "pad R1-2"),
+        ("pad R1-2", "D_P beside"),
+    }
+    for v in found:
+        assert v.required == pytest.approx(gap)
+        assert v.distance == pytest.approx(gap / 2, abs=NM_ROUNDING)

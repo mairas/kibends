@@ -525,16 +525,19 @@ def _held_depth(
     return depth if depth > START_TOLERANCE else None
 
 
-def _rigid_keep(ring: RigidOutline, member: Member, track: ChainCentreline) -> float:
-    """The clearance between `ring`'s copper and `track`, one of `member`'s:
-    the diff-pair gap where either names the other's net as its pair's
-    (`RigidOutline.pair`), else the larger netclass clearance."""
-    for rigid, net in ((ring, track.net), (member, ring.centreline.net)):
+def _keep(
+    member: Member, track: ChainCentreline, other: Member, against: ChainCentreline
+) -> float:
+    """The clearance between `track`, one of `member`'s, and `against`, one
+    of `other`'s: the diff-pair gap where a rigid outline of the two names
+    the other's net as its pair's (`RigidOutline.pair`), else the larger
+    netclass clearance."""
+    for rigid, net in ((member, against.net), (other, track.net)):
         if isinstance(rigid, RigidOutline) and rigid.pair is not None:
-            other, gap = rigid.pair
-            if other == net:
+            paired, gap = rigid.pair
+            if paired == net:
                 return gap
-    return max(track.clearance, ring.centreline.clearance)
+    return max(track.clearance, against.clearance)
 
 
 def _in_outline(
@@ -574,7 +577,7 @@ def _in_outline(
     track = min(
         _tracks(member), key=lambda t: float(LineString(t.points).distance(Point(at)))
     )
-    keep = _rigid_keep(ring, member, track)
+    keep = _keep(ring, ring.centreline, member, track)
     return Violation(
         _member_name(member),
         _member_name(ring),
@@ -884,7 +887,8 @@ def _two_members(
     member: Member, other: Member, run: Sequence[Point2], rules: Rules
 ) -> Violation | None:
     """Two members inside each other's clearance, judged by their drawn
-    tracks and the larger netclass clearance: the member's along `run`, at
+    tracks and the clearance the two keep (`_keep`): the member's along
+    `run`, at
     each of its samples and its nearest point to the other, each by its
     depth less its own allowance (`_edge_allowance`) and the other's there:
     the worst."""
@@ -894,7 +898,7 @@ def _two_members(
         copper = _along(track, run)
         for against in _tracks(other):
             far = LineString(against.points)
-            keep = max(track.clearance, against.clearance)
+            keep = _keep(member, track, other, against)
             for a, b, start, end in _sub_edges(track, copper):
                 nearest = _point(
                     shapely.ops.nearest_points(_segment(start, end), far)[0]
