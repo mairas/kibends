@@ -14,6 +14,7 @@ from conftest import (
     PAD_HALF_SIZE,
     FakeBoard,
     FakeKiCad,
+    kipy_copper_zone,
     kipy_footprint,
     kipy_pad,
     kipy_polygon,
@@ -26,12 +27,12 @@ from kipy.geometry import PolygonWithHoles
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.wrapper import Wrapper
 from shapely import affinity
-from shapely.geometry import box
+from shapely.geometry import LineString, box
 from shapely.geometry.base import BaseGeometry
 
 import kibends.run as pipeline
-from kibends.bursts import OptimizerSettings
-from kibends.chain import Point2
+from kibends.bursts import INSIDE_TOLERANCE, OptimizerSettings
+from kibends.chain import NM_PER_MM, Point2
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, RunResult
 
@@ -82,9 +83,11 @@ def smooth(
     *,
     move: bool = True,
     turn: bool = True,
+    repulsion: float | None = None,
 ) -> RunResult:
     """The optimizer's result of a dry run on `fake`, moving the selected
-    footprints with `move`, turning them with `turn`."""
+    footprints with `move`, turning them with `turn`, with the weight of
+    `repulsion` where given."""
     results: list[RunResult] = []
 
     def kicad(**_options: object) -> FakeKiCad:
@@ -100,6 +103,8 @@ def smooth(
         move_footprints=move,
         turn_footprints=turn,
     )
+    if repulsion is not None:
+        options = replace(options, params=replace(options.params, repulsion=repulsion))
 
     pipeline.run_smooth(options)
 
@@ -166,6 +171,12 @@ def square(at: Point2) -> BaseGeometry:
     x, y = at
     h = PAD_HALF_SIZE
     return box(x - h, y - h, x + h, y + h)
+
+
+def track_copper(track: kbt.Track) -> BaseGeometry:
+    """`track`'s copper: its centreline grown by its half width."""
+    ends = [(p.x / NM_PER_MM, p.y / NM_PER_MM) for p in (track.start, track.end)]
+    return LineString(ends).buffer(track.width / NM_PER_MM / 2)
 
 
 def fixed_lines(log: Sequence[str]) -> list[str]:
@@ -471,3 +482,54 @@ def test_a_moving_pad_keeps_out_of_a_rule_area_keeping_out_pads(
 
     assert pads_in_area([]) > 0.01
     assert pads_in_area([keepout]) <= NM_ROUNDING
+
+
+class TestPadRules:
+    def test_a_moving_pad_stays_in_the_zone_connecting_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The zone of net A reaches pad 1's lower edge only: the straight
+        # route would pull the pad up out of it.
+        region = box(3.5, OFF + 0.1, 4.9, OFF + 1)
+        zone = kipy_copper_zone("plane", "A", kipy_rect(*region.bounds), [BL.BL_F_Cu])
+        fp = part()
+
+        def pad_in_zone(zones: Sequence[kbt.Zone]) -> bool:
+            result = smooth(
+                monkeypatch, board([*route(), fp], route(), [fp], zones=zones)
+            )
+            (pose,) = result.bodies
+            return region.intersection(moved(pose, square(LEFT))).area > 0
+
+        assert not pad_in_zone([])
+        assert pad_in_zone([zone])
+
+    def test_a_moving_pad_keeps_its_own_clearance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Pad 1's override, three times the netclass clearance, is all that
+        # holds it below the track of net C that the route pulls it toward.
+        # Without repulsion, which would hold it well away, the pull presses
+        # it against the clearance it keeps.
+        override = 0.6
+        fp = kipy_footprint(
+            "R1",
+            "R1",
+            items=[
+                kipy_pad("R1-1", "A", *LEFT, override=override, number="1"),
+                kipy_pad("R1-2", "B", *RIGHT, number="2"),
+            ],
+            position=(5, OFF),
+        )
+        above = kipy_track("u", "C", (3, -0.6), (5, -0.6))
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), fp], [*route(), above], [fp]),
+            repulsion=0.0,
+        )
+
+        (pose,) = result.bodies
+        assert image(pose, LEFT)[1] < OFF - 0.3
+        gap = moved(pose, square(LEFT)).distance(track_copper(above))
+        assert gap >= override - INSIDE_TOLERANCE
