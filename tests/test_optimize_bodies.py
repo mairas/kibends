@@ -658,17 +658,21 @@ class TestStartViolations:
         assert found.obstacle == "pad U1-1"
         assert found.bodies == frozenset()
 
-    def test_a_part_s_own_pads_closer_than_their_clearance_start(self) -> None:
+    @pytest.mark.parametrize("on_pad_layer", [False, True], ids=["copper", "pad-layer"])
+    def test_a_part_s_own_pads_closer_than_their_clearance_start(
+        self, on_pad_layer: bool
+    ) -> None:
         # Its pads are 0.1 mm apart, half the netclass clearance; the part
-        # moves them together, so the start check judges them not.
+        # moves them together, so the start check judges them not, on
+        # their copper layer nor, `on_pad_layer`, on its pad layer, and
+        # they hold it nowhere.
         centre = scenarios.PART_AT
-        pads = (
-            scenarios.smd_pad(
-                "R1-1", "A", centre, 0.0, (-0.5, 0.0), box(4.1, 1.1, 4.95, 1.9)
-            ),
-            scenarios.smd_pad(
-                "R1-2", "B", centre, 0.0, (0.5, 0.0), box(5.05, 1.1, 5.9, 1.9)
-            ),
+        pads = tuple(
+            replace(scenarios.smd_pad(pad_id, net, centre, 0.0, at, shape), owner="R1")
+            for pad_id, net, at, shape in (
+                ("R1-1", "A", (-0.5, 0.0), box(4.1, 1.1, 4.95, 1.9)),
+                ("R1-2", "B", (0.5, 0.0), box(5.05, 1.1, 5.9, 1.9)),
+            )
         )
         board = BodyBoard.of(scenarios.body_board(pads), [p.id for p in pads])
         p, q = (pad.position for pad in pads)
@@ -677,8 +681,19 @@ class TestStartViolations:
             board.chain("out", "B", q, (10.0, 0.0)),
         )
         body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+        if on_pad_layer:
+            clearance = scenarios.PAIR_CLEARANCE
+            field = build_pad_obstacles(board.snapshot, clearance, ["R1"])
+            on_pads = [
+                pad_outline(pad, "R1", scenarios.BODY_LAYER, clearance, field)
+                for pad in pads
+            ]
+            body = replace(body, outlines=(*body.outlines, *on_pads))
+        scenario = BodiesScenario("close-pads", chains, (body,))
 
-        assert start_of(BodiesScenario("close-pads", chains, (body,))) == []
+        assert start_of(scenario) == []
+        (pose,) = run(scenario).bodies
+        assert pose != BodyResult(0.0, (0.0, 0.0))
 
 
 class TestHoleStarts:
