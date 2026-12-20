@@ -1,4 +1,4 @@
-"""Decide which selected footprints move as rigid bodies, and the chain
+"""Decide which candidate footprints move as rigid bodies, and the chain
 ends each carries.
 
 A footprint that moves is a body carrying everything it holds: its pads,
@@ -10,7 +10,8 @@ of its layer and net, one whose copper its copper reaches, on whose anchor
 it lies, else the nearest anchor, then the smaller id, so that the order of
 the footprints does not matter.
 
-The candidates are the selected footprints. One moves only when kibends can
+The candidates are the selected footprints, every footprint of the board
+in a whole-board run. One moves only when kibends can
 carry everything it holds and nothing else holds it (`movable_footprints`);
 every other stays fixed, with its reason logged at debug and returned for
 the report:

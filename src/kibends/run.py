@@ -54,42 +54,41 @@ clearance refuses the run as selected copper does, named as added
 KiCad's selection, so a second run measures the range from what the user
 selected. A whole-board run adds none.
 
-With `SmoothOptions.move_footprints`, the selected footprints are
-candidates to move as rigid bodies, as the selected vias are
-(`footprints`). The chains are extracted cut at the candidates' pads,
-whose copper and copper shapes pin nothing, and the vias' judge and the
-footprints' take them; a candidate the footprints' judge fixes pins the
-chains at its pads again, so they are extracted and judged again until it
-fixes none (`_judged`). The bodies' start is judged by the optimizer's own
-start check on the problem built from them (`optimize.start_violations`):
-each footprint whose copper or courtyard a place names, against anything
-but its own, stays fixed with that place for its reason, both where two
-start too close, and the run judges and builds again (`_crowded`), so that
-the start check that may refuse the run names no footprint's copper. Each
-footprint that moves is a body (`optimize.BodyInput`) of its pads, copper
-shapes and courtyards (`snapshot.Courtyard`), turning unless
-`SmoothOptions.turn_footprints` is off, and
-carries the chain ends on its pads' anchors and connection points,
+With `SmoothOptions.move_footprints`, the selected footprints, every
+footprint of the board in a whole-board run, are candidates to move as
+rigid bodies, as the selected vias are (`footprints`). The chains are
+extracted cut at the candidates' pads, whose copper and copper shapes pin
+nothing, and the vias' judge and the footprints' take them; a candidate the
+footprints' judge fixes pins the chains at its pads again, so they are
+extracted and judged again until it fixes none (`_judged`). The bodies'
+start is judged by the optimizer's own start check on the problem built
+from them (`optimize.start_violations`): each footprint whose copper or
+courtyard a place names, against anything but its own, stays fixed with
+that place for its reason, both where two start too close, and the run
+judges and builds again (`_crowded`), so that the start check that may
+refuse the run names no footprint's copper. Each footprint that moves is a
+body (`optimize.BodyInput`) of its pads, copper shapes and courtyards
+(`snapshot.Courtyard`), turning unless `SmoothOptions.turn_footprints` is
+off, and carries the chain ends on its pads' anchors and connection points,
 pinned, a junction's all together, as a moving via carries those on its
-centre. A pad's outline keeps its own clearance where it has one, stays
-in the zones of its net that connect it, and keeps out of the rule areas
-that keep out pads. Its courtyard on each side keeps COURTYARD_GAP from
-every other footprint's there, the moving ones' and those of every
-footprint that stays, fixed by a judge or never a candidate, which are its
-field (`obstacles.build_courtyard_obstacles`), and pushes them only within
-COURTYARD_RANGE beyond it; a footprint without a
-courtyard moves with its copper alone. After optimizing, each is placed
-(`place`): its turn
-snapped to 0.1° about its copper's centroid, the ends it carries on that
-pose, a pose that rounds to the drawn one leaving it and them as drawn;
-simplification sees its copper there, as it sees the moved vias where
-they end up, and the reports give its pose (`FootprintReport`), and the
-reason of each selected footprint that stays (`FixedFootprintReport`).
-The run checks no clearance of its own after placing: what the snap does
-is KiCad's DRC's to report. The commit moves each footprint that moved to
-its placement in the run's one commit (`commit.commit_chains`). Without
-the switch no footprint is read as a candidate, and a run is as it would
-be without footprints selected.
+centre. A pad's outline keeps its own clearance where it has one, stays in
+the zones of its net that connect it, and keeps out of the rule areas that
+keep out pads. Its courtyard on each side keeps COURTYARD_GAP from every
+other footprint's there, the moving ones' and those of every footprint that
+stays, fixed by a judge or never a candidate, which are its field
+(`obstacles.build_courtyard_obstacles`), and pushes them only within
+COURTYARD_RANGE beyond it; a footprint without a courtyard moves with its
+copper alone. After optimizing, each is placed (`place`): its turn snapped
+to 0.1° about its copper's centroid, the ends it carries on that pose, a
+pose that rounds to the drawn one leaving it and them as drawn;
+simplification sees its copper there, as it sees the moved vias where they
+end up, and the reports give its pose (`FootprintReport`), and the reason
+of each candidate that stays (`FixedFootprintReport`).
+The run checks no clearance of its own after placing: what the snap does is
+KiCad's DRC's to report. The commit moves each footprint that moved to its
+placement in the run's one commit (`commit.commit_chains`). Without the
+switch no footprint is read as a candidate, and a run is as it would be
+without footprints selected.
 
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
@@ -333,8 +332,9 @@ class SmoothOptions:
     (`BoardSnapshot.ground_nets`)."""
     scope: ScopeOption = ScopeOption.SELECTION
     move_footprints: bool = False
-    """Move each selected footprint the judge lets move as a rigid body,
-    carrying the chain ends on its pads (`footprints.movable_footprints`)."""
+    """Move each selected footprint, each footprint of the board in a
+    whole-board run, that the judge lets move as a rigid body, carrying the
+    chain ends on its pads (`footprints.movable_footprints`)."""
     turn_footprints: bool = True
     """With `move_footprints`, let the footprints turn as they move; else
     they only translate."""
@@ -416,8 +416,9 @@ class ViaReport:
 
 @dataclass(frozen=True)
 class FootprintReport:
-    """A selected footprint that may move, and where the run leaves it
-    (`place.Placement`)."""
+    """A candidate footprint that may move, and where the run leaves it
+    (`place.Placement`). The candidate footprints are the selected ones, or
+    every footprint of the board in a whole-board run."""
 
     reference: str
     start: Point2
@@ -436,7 +437,9 @@ class FootprintReport:
 
 @dataclass(frozen=True)
 class FixedFootprintReport:
-    """A selected footprint that stays, and why (`footprints`)."""
+    """A candidate footprint that stays, and why (`footprints`). The
+    candidate footprints are the selected ones, or every footprint of the
+    board in a whole-board run."""
 
     reference: str
     reason: str
@@ -490,10 +493,13 @@ class OptimizerReport:
     board frame; its descriptions are text already formatted in this
     frame."""
     footprints: tuple[FootprintReport, ...] = field(default=(), kw_only=True)
-    """The selected footprints that may move, in selection order."""
+    """The candidate footprints that may move: the selected ones, or every
+    footprint of the board in a whole-board run, in selection order or
+    board order."""
     fixed_footprints: tuple[FixedFootprintReport, ...] = field(default=(), kw_only=True)
-    """The selected footprints that stay, in the order the judges fixed
-    them."""
+    """The candidate footprints that stay: the selected ones, or every
+    footprint of the board in a whole-board run, in the order the judges
+    fixed them."""
 
 
 @dataclass(frozen=True)
@@ -549,13 +555,16 @@ class _Read:
     added: frozenset[str]
     """The ids of the free vias the run added (`_free_vias`)."""
     footprints: list[MovableFootprint]
-    """The selected footprints that move, in selection order, each with the
-    chain ends it carries."""
+    """The candidate footprints that move: the selected ones, or every
+    footprint of the board in a whole-board run, in selection order or board
+    order, each with the chain ends it carries."""
     fixed_footprints: tuple[FixedFootprint, ...]
-    """The selected footprints that stay, each with its reason, in the
-    order the judges fixed them."""
+    """The candidate footprints that stay: the selected ones, or every
+    footprint of the board in a whole-board run, each with its reason, in
+    the order the judges fixed them."""
     pad_zones: Mapping[str, tuple[ViaZone, ...]]
-    """By id of each pad of the selected footprints, the zones of its net
+    """By id of each pad of the candidate footprints (the selected ones, or
+    every footprint of the board in a whole-board run), the zones of its net
     that connect it (`BoardSnapshot.pad_zones`)."""
     parts: list[ChainPart]
     """The chains' parts (`pair_layout.cut_parts`), which `pairing` pairs."""
@@ -804,12 +813,12 @@ def _read(
     cuts the chains into the parts that pair (`pair_layout.cut_parts`)."""
     match scope:
         case ScopeOption.SELECTION:
-            selection = read_selection(board, footprints_alone=move_footprints)
+            selection = read_selection(board, with_footprints=move_footprints)
         case ScopeOption.BOARD:
-            selection = read_board(board)
+            selection = read_board(board, with_footprints=move_footprints)
         case ScopeOption.SELECTION_ELSE_BOARD:
             selection = read_selection(
-                board, else_board=True, footprints_alone=move_footprints
+                board, else_board=True, with_footprints=move_footprints
             )
     selected = selection.segments
     # Locked tracks stay on the board, so they are obstacles or pins like any

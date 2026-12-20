@@ -1137,7 +1137,7 @@ def footprint_board(
 def read_footprint(board: CommitBoard) -> Footprint:
     """R1 as a run reads it."""
     kipy_board = cast(kipy.board.Board, board)
-    selection = read_selection(kipy_board, footprints_alone=True)
+    selection = read_selection(kipy_board, with_footprints=True)
     snapshot = BoardSnapshot.read(
         kipy_board, ["F.Cu"], selected_footprints=selection.footprints
     )

@@ -578,8 +578,8 @@ def summary(report: RunReport) -> str:
 def footprint_lines(report: OptimizerReport) -> list[str]:
     """A line for each footprint the run moved, by reference: how far its
     origin moved, where to in the report's frame and its angle as KiCad
-    gives it; then one for each selected footprint that stays, with its
-    reason."""
+    gives it; then one for each candidate footprint that stays, selected
+    or, in a whole-board run, any, with its reason."""
     frame = report.frame
     moved = [
         f"Footprint {f.reference} moved by "

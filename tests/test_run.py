@@ -95,8 +95,9 @@ def smooth(
     turn: bool = True,
     repulsion: float | None = None,
     bodies: list[Sequence[BodyInput]] | None = None,
+    scope: pipeline.ScopeOption = pipeline.ScopeOption.SELECTION,
 ) -> RunResult:
-    """The optimizer's result of a dry run on `fake`, moving the selected
+    """The optimizer's result of a dry run on `fake` in `scope`, moving the
     footprints with `move`, turning them with `turn`, with the weight of
     `repulsion` where given; the bodies the optimizer was given go into
     `bodies` where given."""
@@ -116,6 +117,7 @@ def smooth(
         settings=FAST,
         move_footprints=move,
         turn_footprints=turn,
+        scope=scope,
     )
     if repulsion is not None:
         options = replace(options, params=replace(options.params, repulsion=repulsion))
@@ -264,6 +266,55 @@ class TestPartInRoute:
         result = smooth(monkeypatch, board(route(), route(), [fp]))
 
         assert result.bodies == ()
+
+
+def second_route() -> list[kbt.Track]:
+    """`route` for a part of nets C and D, BELOW mm lower."""
+    return [
+        kipy_track("c", "C", (0, BELOW), (LEFT[0], LEFT[1] + BELOW)),
+        kipy_track("d", "D", (RIGHT[0], RIGHT[1] + BELOW), (10, BELOW)),
+    ]
+
+
+BELOW = 5.0
+"""How far `second_route` lies below `route`, mm."""
+
+
+class TestNothingSelectedElseBoard:
+    """The panel's run: with nothing selected, the whole board."""
+
+    def test_every_part_is_a_candidate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        first, second = part(), part(fp_id="R2", nets=("C", "D"), dy=BELOW)
+        tracks = [*route(), *second_route()]
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([], tracks, [first, second]),
+            bodies=given,
+            scope=pipeline.ScopeOption.SELECTION_ELSE_BOARD,
+        )
+
+        assert [b.description for b in given[0]] == ["R1", "R2"]
+        for pose, dy in zip(result.bodies, (0.0, BELOW), strict=True):
+            # Each pulled toward its straight route, up the board.
+            assert image(pose, (LEFT[0], LEFT[1] + dy))[1] < OFF + dy - 0.3
+
+    def test_without_the_switch_no_part_is(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fp = part()
+
+        result = smooth(
+            monkeypatch,
+            board([], route(), [fp]),
+            move=False,
+            scope=pipeline.ScopeOption.SELECTION_ELSE_BOARD,
+        )
+
+        assert result.bodies == ()
+        (_, a_end), (b_start, _) = ends(result)
+        assert (a_end, b_start) == (LEFT, RIGHT)
 
 
 L_ANCHOR = (4.2, 1.8)

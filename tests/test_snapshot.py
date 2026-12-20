@@ -344,7 +344,7 @@ class TestSelectedFootprints:
 
         with pytest.raises(SelectionError, match="no tracks or vias"):
             read_selection(board(fake))
-        selection = read_selection(board(fake), footprints_alone=True)
+        selection = read_selection(board(fake), with_footprints=True)
 
         assert (selection.segments, selection.vias) == ([], ())
         assert [f.id.value for f in selection.footprints] == ["fp"]
@@ -353,7 +353,7 @@ class TestSelectedFootprints:
         self,
     ) -> None:
         with pytest.raises(SelectionError, match="no tracks, vias or footprints"):
-            read_selection(board(FakeBoard()), footprints_alone=True)
+            read_selection(board(FakeBoard()), with_footprints=True)
 
     def test_a_footprint_holding_a_point_is_kept_with_every_child(self) -> None:
         fp = kipy_footprint("fp", items=[kipy_pad("p", "A", 0, 0)])
@@ -361,7 +361,7 @@ class TestSelectedFootprints:
             selection=[fp], footprints=[fp], unreadable_children={"fp": [UNKNOWN_TYPE]}
         )
 
-        (read,) = read_selection(board(fake), footprints_alone=True).footprints
+        (read,) = read_selection(board(fake), with_footprints=True).footprints
 
         assert [c.type_url for c in read.definition.items] == [
             PAD_URL,
@@ -389,7 +389,7 @@ class TestSelectedFootprints:
             selection=[fp, kipy_group("g", [fp])], footprints=[fp], groups=[]
         )
 
-        selection = read_selection(board(fake), footprints_alone=True)
+        selection = read_selection(board(fake), with_footprints=True)
 
         assert [f.id.value for f in selection.footprints] == ["fp"]
 
@@ -495,6 +495,49 @@ class TestReadBoard:
         with pytest.raises(SelectionError, match="board has no tracks or vias"):
             read_board(board(fake))
 
+    def test_holds_no_footprint_and_reads_none_unless_asked_for(self) -> None:
+        fake = whole_board_fake()
+        fake.footprints = [kipy_footprint("fp")]
+
+        selection = read_board(board(fake))
+
+        assert selection.footprints == ()
+        assert fake.reads["get_footprints"] == 0
+
+    def test_with_footprints_holds_every_footprint_with_every_child(self) -> None:
+        fake = whole_board_fake([kipy_footprint("selected")])
+        fake.footprints = [
+            kipy_footprint("fp", items=[kipy_pad("p", "A", 0, 0)]),
+            kipy_footprint("locked", locked=True),
+        ]
+        fake.unreadable_children = {"fp": [UNKNOWN_TYPE]}
+
+        selection = read_board(board(fake), with_footprints=True)
+
+        assert [f.id.value for f in selection.footprints] == ["fp", "locked"]
+        assert [c.type_url for c in selection.footprints[0].definition.items] == [
+            PAD_URL,
+            UNKNOWN_TYPE.type_url,
+        ]
+        assert [s.id for s in selection.segments] == ["a", "b"]
+        assert selection.whole_board
+
+    def test_a_board_of_footprints_alone_is_read_with_footprints(self) -> None:
+        fake = FakeBoard(footprints=[kipy_footprint("fp")])
+
+        with pytest.raises(SelectionError, match="board has no tracks or vias"):
+            read_board(board(fake))
+        selection = read_board(board(fake), with_footprints=True)
+
+        assert (selection.segments, selection.vias) == ([], ())
+        assert [f.id.value for f in selection.footprints] == ["fp"]
+
+    def test_an_empty_board_with_footprints_is_an_error(self) -> None:
+        with pytest.raises(
+            SelectionError, match="board has no tracks, vias or footprints"
+        ):
+            read_board(board(FakeBoard()), with_footprints=True)
+
 
 class TestReadSelectionElseBoard:
     def test_an_empty_selection_reads_the_whole_board(self) -> None:
@@ -502,6 +545,27 @@ class TestReadSelectionElseBoard:
 
         assert [s.id for s in selection.segments] == ["a", "b"]
         assert selection.whole_board
+
+    def test_an_empty_selection_with_footprints_reads_every_footprint(
+        self,
+    ) -> None:
+        fake = whole_board_fake()
+        fake.footprints = [kipy_footprint("fp"), kipy_footprint("other")]
+
+        selection = read_selection(board(fake), else_board=True, with_footprints=True)
+
+        assert [f.id.value for f in selection.footprints] == ["fp", "other"]
+        assert [s.id for s in selection.segments] == ["a", "b"]
+        assert selection.whole_board
+
+    def test_an_empty_selection_without_footprints_reads_none(self) -> None:
+        fake = whole_board_fake()
+        fake.footprints = [kipy_footprint("fp")]
+
+        selection = read_selection(board(fake), else_board=True)
+
+        assert selection.footprints == ()
+        assert fake.reads["get_footprints"] == 0
 
     def test_a_selection_reads_only_the_selection(self) -> None:
         fake = whole_board_fake([kipy_track("x", "SIG", (5, 5), (6, 5))])
@@ -2227,7 +2291,7 @@ def read_footprints(
     fake: FakeBoard, layers: Sequence[str] = ("F.Cu",)
 ) -> BoardSnapshot:
     """The board read for `layers` and the selected footprints."""
-    selection = read_selection(board(fake), footprints_alone=True)
+    selection = read_selection(board(fake), with_footprints=True)
     return BoardSnapshot.read(
         board(fake), layers, selected_footprints=selection.footprints
     )
