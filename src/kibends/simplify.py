@@ -7,7 +7,10 @@ are simplified in turn, each against its own field plus the other chains
 on its layer at their latest shapes, those it ignores left out, as the
 optimizer leaves them out. A coupled section of a differential pair is
 simplified as its centreline, and its two tracks follow it as they do in
-the optimizer.
+the optimizer. A rigid outline among the chains (`members.RigidOutline`),
+every vertex fixed, merges nothing, and the others keep clear of it by the
+rule the optimizer keeps them by: so the run hands over the copper of
+moved footprints where it places them.
 """
 
 from collections.abc import Mapping, Sequence
