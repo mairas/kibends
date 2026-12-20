@@ -2,7 +2,8 @@
 each other and their summed energy are Rust's (`kibends._core.Members`;
 their design is in `kibends_core::members` and `kibends_core::seen`).
 
-A `Member` is a chain or a coupled section as its centreline. The others
+A `Member` is a chain, a coupled section as its centreline, or a rigid
+outline of a moving footprint's copper (`RigidOutline`). The others
 see a chain as itself and a section as its two tracks (`shown`), laid one
 after another, then each via's centre twice. `core_members`
 reads the members once into the Rust `Members`, which gives what each
@@ -11,6 +12,7 @@ member sees of the others (`seen_parts`) and their summed energy
 """
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -22,9 +24,26 @@ from kibends.pair_blocks import PairBlock
 from kibends.pairs import diff_pair_nets
 from kibends.seen import Seen
 
+
+@dataclass(frozen=True, eq=False)
+class RigidOutline(ChainInput):
+    """One ring of a footprint's copper that a body carries whole
+    (`kibends_core::members::Rigid`): a closed polyline of no width, every
+    vertex pinned but moved by its body's pose. It is no track, so it
+    ignores only its own net's copper, and keeps `pair`'s gap from the
+    other net of its diff pair instead (`viewer_of`)."""
+
+    body: int = 0
+    """The body that carries it, by its index among the run's bodies."""
+    pair: tuple[str, float] | None = None
+    """The other net of its diff pair and the gap it keeps from that net's
+    copper; None where it keeps the netclass clearance."""
+
+
 Member = ChainInput | PairBlock
-"""What a problem optimises: a chain, or a coupled section as its
-centreline."""
+"""What a problem optimises: a chain, a coupled section as its
+centreline, or a rigid outline (`RigidOutline`), a chain of its own
+kind."""
 
 
 def shown(member: Member, points: FloatArray) -> list[tuple[ChainInput, FloatArray]]:
@@ -43,9 +62,12 @@ def body_of(member: Member) -> ChainInput:
 def viewer_of(member: Member) -> tuple[ChainInput, frozenset[str]]:
     """The chain a member keeps clear of the others as, and the nets whose
     tracks it ignores, as `kibends_core::members` takes them: a
-    chain's own and the other net of its diff pair, a section's two."""
+    chain's own and the other net of its diff pair, a section's two, a
+    rigid outline's own only."""
     if isinstance(member, PairBlock):
         return member.facing, member.nets
+    if isinstance(member, RigidOutline):
+        return member, frozenset({member.centreline.net})
     return member, diff_pair_nets(member.centreline.net)
 
 
@@ -60,7 +82,7 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
     (`shown`), its body's field and width (`body_of`), and a
     section's offset, its bend-radius limit and spacing, which set its fold
     length, and, `hinged`, its bend-radius hinge; the width it weighs as
-    (`ChainCentreline.weighs_as`)."""
+    (`ChainCentreline.weighs_as`); a rigid outline's body and pair gap."""
     own, ignored = viewer_of(member)
     body = body_of(member)
     section: _core.PairOffset | None = None
@@ -84,6 +106,8 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
         spacing,
         hinged,
         body.centreline.weighs_as,
+        member.body if isinstance(member, RigidOutline) else None,
+        member.pair if isinstance(member, RigidOutline) else None,
     )
 
 

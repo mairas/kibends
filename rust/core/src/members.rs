@@ -42,7 +42,10 @@
 //! rigid members of one body do not see each other, whatever their nets,
 //! since a footprint may hold its pads closer than their clearance. Where
 //! the rule by net would see such copper otherwise, `Members::seen` exempts
-//! the net and lists what is seen as exceptions.
+//! the net and lists what is seen as exceptions. A rigid member's energy is
+//! its obstacle term alone: its length, which its body's motion keeps,
+//! would only push the body by round-off, so a body nothing pushes keeps
+//! its pose exactly.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -565,7 +568,13 @@ impl Members {
                     k,
                 );
                 let barrier = member.layout_limits().map(|limits| limits.shortest);
-                let (shape, shape_gradient) = shape_energy(points, masks[i], barrier);
+                // A rigid member's length, which its body's motion keeps,
+                // would only push its body by round-off.
+                let (shape, shape_gradient) = if member.rigid.is_some() {
+                    (0.0, vec![V2::default(); points.len()])
+                } else {
+                    shape_energy(points, masks[i], barrier)
+                };
                 let mut gradient: Vec<V2> = shape_gradient
                     .iter()
                     .zip(&obstacle_gradient)
@@ -949,6 +958,33 @@ mod tests {
             &[0.0, 0.1, 0.6],
         );
         assert_near(&chain_b, &[0.3, 0.2, 0.2]);
+    }
+
+    #[test]
+    fn a_rigid_member_alone_has_no_energy_of_its_own() {
+        let members = Members::new(vec![rigid("A", 0, None)]);
+        let ring = [
+            V2::new(0.0, 0.0),
+            V2::new(1.0, 0.0),
+            V2::new(1.0, 0.5),
+            V2::new(0.0, 0.5),
+            V2::new(0.0, 0.0),
+        ];
+        let polylines: [&[V2]; 1] = [&ring];
+        let seen = members.seen(&polylines, &[]);
+        let energy = members
+            .energy(
+                &polylines,
+                &[&[false; 5]],
+                &params(),
+                &seen,
+                &[],
+                None,
+                None,
+            )
+            .expect("finite");
+        assert_eq!(energy.value, 0.0);
+        assert!(energy.gradients[0].iter().all(|&g| g == V2::default()));
     }
 
     #[test]

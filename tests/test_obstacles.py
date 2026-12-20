@@ -57,6 +57,7 @@ from kibends.obstacles import (
     Obstacles,
     build_obstacles,
     build_pair_obstacles,
+    build_rigid_obstacles,
     containment,
 )
 from kibends.seen import ViaSight
@@ -588,6 +589,61 @@ class TestMovingVias:
             for _, field in built
             for o in field.items
         )
+
+
+class TestRigidObstacles:
+    """The field of a rigid outline of a moving body's copper."""
+
+    @staticmethod
+    def board() -> FakeBoard:
+        """A body's two pads, p of NET and q of GND, and its copper text;
+        another footprint's pad r of GND, a GND track and a track keepout,
+        all on F.Cu."""
+        return FakeBoard(
+            pads=[
+                kipy_pad("p", NET, 0, 0),
+                kipy_pad("q", "GND", 1.6, 0),
+                kipy_pad("r", "GND", 5, 0),
+            ],
+            tracks=[kipy_track("gnd", "GND", (0, 3), (5, 3), width=0.4)],
+            texts=[kipy_text("R1", 0.8, -2)],
+            zones=[kipy_zone(kipy_rect(0, 5, 2, 7), [BL.BL_F_Cu])],
+        )
+
+    def test_it_holds_no_moving_body_s_copper_and_no_track_keepout(self) -> None:
+        snap = layer_snapshot(self.board(), LAYER)
+        (text,) = snap.graphics
+        moving = {"p", "q", text.id}
+
+        field = build_rigid_obstacles(snap, NET, moving=moving)
+
+        # Pad q is of another net but of the moving body: no item of the
+        # field. Pad r and the track keep the larger clearance from the
+        # outline, which has no width.
+        (r,) = (p for p in snap.pads if p.id == "r")
+        assert by_description(field) == {
+            f"pad {r.name}": pytest.approx(DEFAULT_CLEARANCE),
+            "track gnd": pytest.approx(0.2 + DEFAULT_CLEARANCE),
+        }
+        # A chain's field of that board keeps the keepout, as it leaves the
+        # moving copper out.
+        chain = by_description(build_obstacles(snap, NET, WIDTH, moving=moving))
+        assert set(chain) == {f"pad {r.name}", "track gnd", "track keepout"}
+
+    def test_still_copper_text_and_other_pads_are_obstacles(self) -> None:
+        snap = layer_snapshot(self.board(), LAYER)
+
+        field = build_rigid_obstacles(snap, NET, moving={"p"})
+
+        assert len(field.items) == 4
+        assert "copper text 'R1'" in by_description(field)
+
+    def test_a_pad_s_own_clearance_replaces_its_netclass_s(self) -> None:
+        snap = layer_snapshot(self.board(), LAYER)
+
+        field = build_rigid_obstacles(snap, NET, clearance=0.5, moving={"p", "q"})
+
+        assert by_description(field)["track gnd"] == pytest.approx(0.2 + 0.5)
 
 
 class TestBoardEdge:

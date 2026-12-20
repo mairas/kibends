@@ -6,6 +6,7 @@ clearance.
 The problem's energy and gradient with moving vias are checked against a
 reference built via by via (`reference_via_energy`)."""
 
+import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import replace
@@ -1601,6 +1602,54 @@ def test_two_layers_joined_by_a_via_are_one_problem(
     assert result.gave_up == ((problem, MAX_ABNORMAL_BURSTS),)
     assert result.abnormal == ((problem, every),)
     assert result.vias[0].position[1] < scenarios.DETOUR_VIA[1]
+
+
+ROW_VIAS = 24
+"""Vias in `via_row`: enough that a result build that settles each carrier
+by settling every carrier before it again, twice over, runs for minutes."""
+
+
+def via_row() -> ViasScenario:
+    """A row of moving vias of one net, each pair of neighbours joined by a
+    chain on F.Cu and another on B.Cu."""
+    vias = [
+        scenarios.through_via(f"v{i}", "A", (float(i), 0.0)) for i in range(ROW_VIAS)
+    ]
+    chains: list[ChainInput] = []
+    ends: list[list[ChainEnd]] = [[] for _ in vias]
+    for i in range(ROW_VIAS - 1):
+        for layer in ("F.Cu", "B.Cu"):
+            ends[i].append(ChainEnd(len(chains), False))
+            ends[i + 1].append(ChainEnd(len(chains), True))
+            chains.append(
+                selected(
+                    f"{layer} {i}",
+                    "A",
+                    FreeSpace(),
+                    vias[i].position,
+                    vias[i + 1].position,
+                    layer=layer,
+                )
+            )
+    return ViasScenario(
+        "via-row",
+        tuple(chains),
+        tuple(
+            ViaInput(
+                via, tuple(own), FreeSpace(), scenarios.PAIR_CLEARANCE, own_vias=()
+            )
+            for via, own in zip(vias, ends, strict=True)
+        ),
+    )
+
+
+def test_a_row_of_vias_joined_on_two_layers_ends_on_its_vias() -> None:
+    result = run(via_row())
+
+    for i, (via, after) in enumerate(itertools.pairwise(result.vias)):
+        for chain in result.chains[2 * i : 2 * i + 2]:
+            assert np.linalg.norm(chain.polyline[0] - via.position) < NM_ROUNDING
+            assert np.linalg.norm(chain.polyline[-1] - after.position) < NM_ROUNDING
 
 
 def bump_under(height: float) -> PairInput:

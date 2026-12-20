@@ -19,10 +19,25 @@ and moving via by width (`OptimizerSettings.weight_by_width`,
 the members whose ends it carries, which `_Problem` hands the Rust problem.
 Every free point where widths meet then moves toward the wide side.
 
-Nothing in the energy keeps a chain's ends apart, so a moving via may shrink
-a chain it carries to nothing, as a fan-out whose via reaches its pad's
-anchor. The result then moves the via by at most MIN_TRACK_LENGTH, so that
-the chain commits as a track (`_Problem.via_shift`).
+A moving footprint is a rigid body (`BodyInput`): each ring of its copper
+outlines, pads, copper shapes and copper text, is a rigid member of no
+width (`members.RigidOutline`), subdivided to the final spacing once at
+setup and never laid out again, and its pose, a translation and a turn,
+carries those rings and the chain ends on its pads' connection points
+(`kibends_core::optimize::layout`). Its outlines keep their clearance
+from every other net's copper as the chains do: through each outline's
+static field (`obstacles.build_rigid_obstacles`) and through what the
+members and moving vias see of each other. Each body's result is its pose
+as a rigid motion of the board frame, fitted from its drawn to its final
+outlines (`results.BodyResult`). Footprint copper takes no attraction,
+which pulls only between vias and plated through-hole pads.
+
+Nothing in the energy keeps a chain's ends apart, so moving vias and
+bodies may shrink a chain whose ends they carry to nothing, as a fan-out
+whose via reaches its pad's anchor, or a chain between the pads of two
+parts. The result then moves one of its carriers, a via or a body's
+translation, by less than twice MIN_TRACK_LENGTH, so that the chain
+commits as a track (`_Problem.carrier_shift`).
 """
 
 import math
@@ -32,7 +47,10 @@ from dataclasses import dataclass, replace
 from typing import cast
 
 import numpy as np
+import shapely
 from loguru import logger
+from shapely.geometry import Polygon
+from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
 from kibends.bursts import (
@@ -61,7 +79,13 @@ from kibends.inside import (
     Violation,
     violations,
 )
-from kibends.members import Member, body_of, core_members, positions_array
+from kibends.members import (
+    Member,
+    RigidOutline,
+    body_of,
+    core_members,
+    positions_array,
+)
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
     HOLE_CLEARANCE,
@@ -70,8 +94,10 @@ from kibends.obstacles import (
     core_field,
 )
 from kibends.pair_blocks import Hold, PairBlock, PairInput, pair_block
+from kibends.pairs import complementary_net
 from kibends.polylines import measure
 from kibends.results import (
+    BodyResult,
     ChainResult,
     OptimizeResult,
     PairResult,
@@ -82,7 +108,7 @@ from kibends.results import (
 from kibends.seen import Seen, ViaSight
 from kibends.via_moves import FreeDistances, MovingVias
 from kibends.via_pairs import ViaPairs
-from kibends.vias import StaticPad, StaticVia, ViaInput
+from kibends.vias import ChainEnd, StaticPad, StaticVia, ViaInput
 
 MAX_ABNORMAL_BURSTS = _core.MAX_ABNORMAL_BURSTS
 """After this many abnormal L-BFGS ends in a row a problem counts as
@@ -98,7 +124,7 @@ LEVEL_GAIN = _core.LEVEL_GAIN
 
 
 MIN_TRACK_LENGTH = math.sqrt(2) / NM_PER_MM
-"""The shortest chain a moving via leaves, mm: its ends, each rounded to
+"""The shortest chain a moving via or body leaves, mm: its ends, each rounded to
 KiCad's 1 nm grid, stay apart. KiCad takes a track whose ends coincide for
 null and deletes it in its track cleanup, and its footprint drag, carrying
 the track ends on a pad's anchor, would leave a via with no track to it
@@ -181,6 +207,177 @@ def stalled(
     )
 
 
+@dataclass(frozen=True)
+class Outline:
+    """Copper of a footprint on one layer that its body carries: a pad's,
+    a copper shape's or a copper text's polygons, as KiCad gives them, in
+    the board frame. Each ring of each polygon, outer and interior, is a
+    rigid member of the run (`members.RigidOutline`)."""
+
+    description: str
+    net: str
+    """A text's is its own (`snapshot.text_net`)."""
+    layer: str
+    geometry: BaseGeometry
+    """A polygon or several."""
+    clearance: float
+    """Its netclass clearance, or its pad's own where `own_clearance`."""
+    field: ObstacleField
+    """Its static field (`obstacles.build_rigid_obstacles`), without the
+    copper of any moving body."""
+    own_clearance: bool = False
+    """Whether `clearance` is its pad's own override, which replaces its
+    diff pair's gap as it replaces its netclass clearance, as in KiCad's
+    DRC."""
+
+    @property
+    def rings(self) -> list[FloatArray]:
+        """Each ring of each of its polygons, closed, outer ring first."""
+        parts = shapely.get_parts(np.array([self.geometry], dtype=object))
+        polygons = [p for p in parts if isinstance(p, Polygon) and not p.is_empty]
+        return [
+            np.asarray(ring.coords, dtype=float)
+            for polygon in polygons
+            for ring in (polygon.exterior, *polygon.interiors)
+        ]
+
+
+@dataclass(frozen=True)
+class BodyInput:
+    """A footprint that moves as one rigid body: its copper `outlines` and
+    the chain ends on its pads' connection points, which it carries,
+    keeping their offset in its frame. Raises ValueError for a body with
+    no copper outline, which has no pose to fit."""
+
+    description: str
+    outlines: tuple[Outline, ...]
+    ends: tuple[ChainEnd, ...] = ()
+    """Pinned ends of the chains given to `optimize_chains`."""
+    turns: bool = True
+    """Whether it turns; one that does not only translates."""
+
+    def __post_init__(self) -> None:
+        if not any(outline.rings for outline in self.outlines):
+            raise ValueError(f"{self.description} has no copper outline to carry")
+
+
+def _subdivided(ring: FloatArray, spacing: float) -> FloatArray:
+    """`ring` with each edge split evenly into edges no longer than
+    `spacing`, its own vertices kept exactly."""
+    a, b = ring[:-1], ring[1:]
+    pieces = np.maximum(np.ceil(np.linalg.norm(b - a, axis=1) / spacing).astype(int), 1)
+    counts: list[int] = pieces.tolist()
+    points: list[FloatArray] = [
+        a[k] + (b[k] - a[k]) * (np.arange(n, dtype=float)[:, None] / n)
+        for k, n in enumerate(counts)
+    ]
+    return np.vstack([*points, ring[-1:]])
+
+
+def _rigid_outlines(
+    bodies: Sequence[BodyInput], spacing: float, pair_gaps: Mapping[str, float]
+) -> list[RigidOutline]:
+    """Each ring of each body's outlines as a rigid member, subdivided to
+    the final `spacing`, keeping the gap `pair_gaps` gives its net from the
+    other net of its diff pair, but where its pad's own clearance replaces
+    it."""
+    rigid: list[RigidOutline] = []
+    for b, body in enumerate(bodies):
+        for outline in body.outlines:
+            other = complementary_net(outline.net)
+            gap = pair_gaps.get(outline.net)
+            pair = (
+                None
+                if outline.own_clearance or other is None or gap is None
+                else (other, gap)
+            )
+            for ring in outline.rings:
+                points = _subdivided(ring, spacing)
+                rigid.append(
+                    RigidOutline(
+                        ChainCentreline(
+                            outline.description,
+                            outline.net,
+                            0.0,
+                            outline.clearance,
+                            points,
+                        ),
+                        outline.layer,
+                        np.ones(len(points), dtype=bool),
+                        outline.field,
+                        body=b,
+                        pair=pair,
+                    )
+                )
+    return rigid
+
+
+def _check_carried(
+    chains: Sequence[ChainInput],
+    vias: Sequence[ViaInput],
+    moving_vias: MovingVias,
+    bodies: Sequence[BodyInput],
+) -> None:
+    """Raises ValueError for a chain end a body carries that is not a
+    pinned end of one of `chains`, that is an end of a held chain, or that
+    a moving via or another body carries too: one end moves with one
+    carrier, a loose one moves with its junction, and a held chain, a
+    selected group's tracks, stays as drawn."""
+    carriers: dict[tuple[int, int], str] = {
+        (end.chain, end.index): f"via {vias[v].via.id}"
+        for v, ends in enumerate(moving_vias.ends)
+        for end in ends
+    }
+    for body in bodies:
+        for carried in body.ends:
+            i, end = carried.chain, -1 if carried.last else 0
+            if not 0 <= i < len(chains):
+                raise ValueError(f"{body.description} carries an end of no chain {i}")
+            name = chains[i].centreline.description
+            if not chains[i].fixed[end]:
+                raise ValueError(
+                    f"{body.description} carries a loose end of {name}; "
+                    "a body carries pinned ends only"
+                )
+            if chains[i].held:
+                raise ValueError(
+                    f"{body.description} carries an end of {name}, which is held; "
+                    "a body carries no end of a held chain"
+                )
+            other = carriers.get((i, end))
+            if other is not None:
+                raise ValueError(
+                    f"an end of {name} is carried by both {other} and "
+                    f"{body.description}"
+                )
+            carriers[(i, end)] = body.description
+
+
+def _pose(drawn: FloatArray, final: FloatArray, turns: bool) -> BodyResult:
+    """The rigid motion p ↦ R(angle) p + t of the board frame that takes
+    the `drawn` points nearest to the `final` ones, by least squares,
+    turning only where it `turns`. Points that did not move give exactly
+    the identity, and a held turn exactly no angle."""
+    drawn_centre = drawn.mean(axis=0)
+    final_centre = final.mean(axis=0)
+    angle = 0.0
+    if turns:
+        a = drawn - drawn_centre
+        b = final - final_centre
+        cross = float(np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]))
+        dot = float(np.sum(a * b))
+        angle = math.atan2(cross, dot)
+    c, s = math.cos(angle), math.sin(angle)
+    x, y = float(drawn_centre[0]), float(drawn_centre[1])
+    return BodyResult(
+        angle,
+        (
+            float(final_centre[0]) - (c * x - s * y),
+            float(final_centre[1]) - (s * x + c * y),
+        ),
+    )
+
+
 class StoppedInSetupError(Exception):
     """`stop` answered true while the optimizer set its problem up:
     nothing optimized."""
@@ -200,6 +397,7 @@ def optimize_chains(
     hole_to_hole: float = HOLE_TO_HOLE,
     pair_gaps: Mapping[str, float],
     pairs: Sequence[PairInput] = (),
+    bodies: Sequence[BodyInput] = (),
     clock: Callable[[], float] = time.monotonic,
     started: float | None = None,
     static_vias: Sequence[StaticVia] = (),
@@ -210,13 +408,16 @@ def optimize_chains(
     on_progress: Callable[[Progress], None] | None = None,
     arc_chords: ArcChords = NO_CHORDS,
 ) -> RunResult:
-    """Minimise the chains', sections' and vias' summed energy jointly, as
-    one problem on every layer they are on.
+    """Minimise the chains', sections', vias' and bodies' summed energy
+    jointly, as one problem on every layer they are on.
 
     Takes chains whose ends are fixed or loose where they meet at junctions
-    (`junctions`), coupled sections of pairs (`pairs`) and moving `vias`,
-    and returns each chain's, section's and via's best state; a junction's
-    ends come back at one point, loose. A via keeps `hole_clearance` and
+    (`junctions`), coupled sections of pairs (`pairs`), moving `vias` and
+    moving footprints (`bodies`), and returns each chain's, section's and
+    via's best state and each body's pose; a junction's ends come back at
+    one point, loose. Raises ValueError for a body that carries an end
+    that is not a pinned chain end, or one a via or another body carries
+    (`_check_carried`). A via keeps `hole_clearance` and
     `hole_to_hole` where holes are involved, and keeps `pair_gaps`, by net,
     from the other net of its diff pair. `static_vias` are the board's
     vias that are none of `vias`; the problem keeps those its moving vias
@@ -338,10 +539,12 @@ def optimize_chains(
     set_up = clock()
     junctions(chains)
     blocks = [pair_block(pair, settings.spacing) for pair in pairs]
-    everything = [*chains, *(block.chain for block in blocks)]
+    rigid = _rigid_outlines(bodies, settings.spacing, pair_gaps)
+    everything = [*chains, *(block.chain for block in blocks), *rigid]
     moving_vias = MovingVias(
         everything, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps
     )
+    _check_carried(chains, vias, moving_vias, bodies)
 
     def stopped_in_setup() -> None:
         if stop is not None and stop():
@@ -351,7 +554,15 @@ def optimize_chains(
         stopped_in_setup()
         return RunResult((), Termination.NOTHING_TO_DO, 0)
     problem = _problem_of(
-        chains, blocks, moving_vias, params, settings, static_vias, static_pads
+        chains,
+        blocks,
+        moving_vias,
+        params,
+        settings,
+        static_vias,
+        static_pads,
+        rigid=rigid,
+        bodies=bodies,
     )
     stopped_in_setup()
     if problem.moving:
@@ -372,12 +583,14 @@ def optimize_chains(
         given_up = gave_up
         if given_up is None and problem.gave_up:
             given_up = (problem.description, problem.abnormal_streak)
+        shifts = problem.carrier_shifts() if best else None
         return RunResult(
-            tuple(problem.result(i, best=best) for i in range(len(chains))),
+            tuple(problem.result(i, shifts) for i in range(len(chains))),
             termination,
             iterations,
-            vias=tuple(problem.via_result(v, best=best) for v in range(len(vias))),
+            vias=tuple(problem.via_result(v, shifts) for v in range(len(vias))),
             pairs=sections(best=best),
+            bodies=tuple(problem.body_result(b, shifts) for b in range(len(bodies))),
             gave_up=() if given_up is None else (given_up,),
             abnormal=(
                 ((problem.description, problem.abnormal_bursts),)
@@ -509,7 +722,15 @@ def optimize_chains(
         if gave_up is None and problem.gave_up:
             gave_up = (problem.description, problem.abnormal_streak)
         rebuilt = _problem_of(
-            chains, blocks, moving_vias, params, settings, static_vias, static_pads
+            chains,
+            blocks,
+            moving_vias,
+            params,
+            settings,
+            static_vias,
+            static_pads,
+            rigid=rigid,
+            bodies=bodies,
         )
         members, vias_back = rebuilt.go_on_from(problem)
         logger.info(
@@ -747,9 +968,13 @@ def _problem_of(
     settings: OptimizerSettings,
     static_vias: Sequence[StaticVia] = (),
     static_pads: Sequence[StaticPad] = (),
+    *,
+    rigid: Sequence[RigidOutline] = (),
+    bodies: Sequence[BodyInput] = (),
 ) -> _Problem:
-    """The run's problem on its `_layers`: every chain, section and moving
-    via, with the `static_vias` that share a layer with a moving via and
+    """The run's problem on its `_layers`: every chain, section, moving
+    via and body, the bodies' `rigid` outlines last among the members of
+    `vias`, with the `static_vias` that share a layer with a moving via and
     the `static_pads`."""
     return _Problem(
         _layers(vias),
@@ -763,6 +988,8 @@ def _problem_of(
         hole_clearance=vias.hole_clearance,
         hole_to_hole=vias.hole_to_hole,
         pair_gaps=vias.pair_gaps,
+        rigid=rigid,
+        bodies=bodies,
     )
 
 
@@ -854,18 +1081,19 @@ def _listed(names: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def _description(layers: Sequence[str], vias: bool) -> str:
+def _description(layers: Sequence[str], vias: bool, bodies: bool = False) -> str:
     """How log lines and results name a problem of `layers`, with moving
-    `vias` or without."""
-    named = _listed(layers)
-    return f"the chains and vias on {named}" if vias else f"the chains on {named}"
+    `vias` or without, and with moving footprints, `bodies`, or without."""
+    parts = ["chains", *(["vias"] if vias else []), *(["footprints"] if bodies else [])]
+    return f"the {_listed(parts)} on {_listed(layers)}"
 
 
 class _Problem:
-    """The run's chains, coupled sections and vias, read once into their Rust
-    state (`kibends._core.ProblemState`), with what the Python side builds
-    them from. The chains come first, then the sections, as their
-    centrelines."""
+    """The run's chains, coupled sections, vias and bodies, read once into
+    their Rust state (`kibends._core.ProblemState`), with what the Python
+    side builds them from. The chains come first, then the sections, as
+    their centrelines, then the bodies' rigid outlines. A carrier is a
+    moving via, by its index, or a body, by its index after the vias."""
 
     def __init__(
         self,
@@ -881,8 +1109,11 @@ class _Problem:
         hole_clearance: float,
         hole_to_hole: float,
         pair_gaps: Mapping[str, float],
+        rigid: Sequence[RigidOutline] = (),
+        bodies: Sequence[BodyInput] = (),
     ) -> None:
         self.vias = list(vias)
+        self.rigid_bodies = list(bodies)
         self.hole_clearance = hole_clearance
         self.hole_to_hole = hole_to_hole
         self.pair_gaps = pair_gaps
@@ -903,13 +1134,27 @@ class _Problem:
         self.pairs = None if pairs.empty else pairs
         """The pairwise term (`via_pairs`); None without a pair, so that
         the energy is the one without ground vias term for term."""
-        self.description = _description(layers, bool(vias))
+        self.description = _description(layers, bool(vias), bool(bodies))
         groups = junctions(chains)
-        count = len(chains) + len(sections)
+        self.members: list[Member] = [*chains, *sections, *rigid]
+        count = len(self.members)
+        self.body_ends = [
+            [(e.chain, -1 if e.last else 0) for e in body.ends] for body in bodies
+        ]
+        """Per body, the chain ends it carries: the member and 0 or -1."""
+        first_rigid = len(chains) + len(sections)
+        self.outlines: list[list[int]] = [[] for _ in bodies]
+        """Per body, its rigid outlines by member."""
+        for i, outline in enumerate(rigid, start=first_rigid):
+            self.outlines[outline.body].append(i)
         self.carried: list[list[tuple[int, int]]] = [[] for _ in range(count)]
+        """Per member, the carriers of its ends and which end each carries."""
         for k, via in enumerate(vias):
             for i, end, _ in via.carried:
                 self.carried[i].append((k, end))
+        for b, ends in enumerate(self.body_ends):
+            for i, end in ends:
+                self.carried[i].append((len(vias) + b, end))
         self.rings = [via.rings for via in vias]
         apart = [via.apart for via in vias]
         # Vias of one net only stop each other; the pairs of the pairwise
@@ -937,8 +1182,8 @@ class _Problem:
             count,
         )
         self.via_stop = ViaSight([{} for _ in vias], own_net, count)
-        self.members: list[Member] = [*chains, *sections]
         self.bodies = [body_of(member) for member in self.members]
+        """Each member's own chain (`members.body_of`)."""
         self.params = params
         self.settings = settings
         self.reach = obstacle_reach(params)
@@ -957,6 +1202,7 @@ class _Problem:
             params,
             [[i for i, _, _ in via.carried] for via in vias],
             settings.weight_by_width,
+            [[i for i, _ in ends] for ends in self.body_ends],
         )
         """The problem's energy and what its members see of each other
         (`kibends_core::optimize::problem`)."""
@@ -979,6 +1225,10 @@ class _Problem:
                 for v in vias
             ],
             [[(i, end == -1) for i, end in group] for group in groups],
+            [
+                ([(i, end == -1) for i, end in ends], body.turns)
+                for ends, body in zip(self.body_ends, bodies, strict=True)
+            ],
             self.via_sight,
             settings.spacing,
             settings.coarse_spacings,
@@ -1146,7 +1396,7 @@ class _Problem:
         return self.core.via_stiffness(list(polylines), positions_array(positions))
 
     def energy_masks(self, masks: Sequence[BoolArray]) -> list[BoolArray]:
-        """`masks` with the ends the moving vias carry loose."""
+        """`masks` with the ends the moving vias and bodies carry loose."""
         loose = [mask.copy() for mask in masks]
         for mask, carried in zip(loose, self.carried, strict=True):
             for _, end in carried:
@@ -1218,14 +1468,14 @@ class _Problem:
         as for `objective`."""
         return self.state.scale(list(starts), seen, lookups)
 
-    def result(self, k: int, *, best: bool) -> ChainResult:
-        """Chain k's best state, with `best`, its ends moved with their
-        vias' `via_shift`, else its input."""
-        polyline, mask, rejected = self.state.member(k, best)
-        if best:
+    def result(self, k: int, shifts: Sequence[FloatArray] | None) -> ChainResult:
+        """Chain k's best state, given `shifts` (`carrier_shifts`), its
+        ends moved with their carriers' shifts, else its input."""
+        polyline, mask, rejected = self.state.member(k, shifts is not None)
+        if shifts is not None:
             polyline = polyline.copy()
-            for v, end in self.carried[k]:
-                polyline[end] += self.via_shift(v)
+            for c, end in self.carried[k]:
+                polyline[end] += shifts[c]
         return ChainResult(
             polyline=polyline,
             fixed=mask,
@@ -1252,28 +1502,64 @@ class _Problem:
             bend=block.bend(points) if moved else block.tight_start,
         )
 
-    def via_result(self, k: int, *, best: bool) -> ViaResult:
-        """Via k's best centre, with `best`, moved by its `via_shift`, else
-        its input."""
-        (x, y), rejected = self.state.via(k, best)
-        if best:
-            dx, dy = self.via_shift(k)
+    def via_result(self, k: int, shifts: Sequence[FloatArray] | None) -> ViaResult:
+        """Via k's best centre, given `shifts` (`carrier_shifts`), moved by
+        its shift, else its input."""
+        (x, y), rejected = self.state.via(k, shifts is not None)
+        if shifts is not None:
+            dx, dy = shifts[k]
             x, y = x + float(dx), y + float(dy)
         return ViaResult((x, y), rejected)
 
-    def via_shift(self, k: int) -> FloatArray:
-        """How far via k moves from its best centre so that no chain it
-        carries alone, with its other end staying, is shorter than
+    def body_result(self, b: int, shifts: Sequence[FloatArray] | None) -> BodyResult:
+        """Body b's pose, given `shifts` (`carrier_shifts`), fitted from its
+        drawn outlines to their best state over its own pose variables, its
+        translation alone where its turn is held (`_pose`), and moved by its
+        shift; else the identity."""
+        if shifts is None:
+            return BodyResult(0.0, (0.0, 0.0))
+        members = self.outlines[b]
+        drawn = np.vstack([self.state.member(i, False)[0] for i in members])
+        final = np.vstack([self.state.member(i, True)[0] for i in members])
+        pose = _pose(drawn, final, self.rigid_bodies[b].turns)
+        dx, dy = shifts[len(self.vias) + b]
+        x, y = pose.translation
+        return replace(pose, translation=(x + float(dx), y + float(dy)))
+
+    def _carried_by(self, c: int) -> list[tuple[int, int]]:
+        """The chain ends carrier c carries: the member and 0 or -1."""
+        if c < len(self.vias):
+            return [(i, end) for i, end, _ in self.vias[c].carried]
+        return self.body_ends[c - len(self.vias)]
+
+    def carrier_shifts(self) -> list[FloatArray]:
+        """Each carrier's `carrier_shift` at the best state, vias first,
+        then bodies at `len(vias) + b`, each computed once."""
+        shifts: list[FloatArray] = []
+        for c in range(len(self.vias) + len(self.body_ends)):
+            shifts.append(self.carrier_shift(c, shifts))
+        return shifts
+
+    def carrier_shift(self, c: int, earlier: Sequence[FloatArray]) -> FloatArray:
+        """How far carrier c, a via's centre or a body's translation, moves
+        from its best state so that no chain it carries is shorter than
         MIN_TRACK_LENGTH: its end of that chain goes to MIN_TRACK_LENGTH
-        from the other end, toward where it was drawn, so that the
-        direction comes from the drawn geometry and not from what rounding
-        leaves of a chain shrunk to nothing. A chain drawn with both ends on
-        one point aims along its end's offset now instead, and one shrunk
-        to exactly that point as well keeps it. Zero for most."""
-        for i, end, _ in self.vias[k].carried:
-            if len(self.carried[i]) > 1:
+        from the other end, where that end stays or its carrier leaves it,
+        toward where it was drawn, so that the direction comes from the
+        drawn geometry and not from what rounding leaves of a chain shrunk
+        to nothing. Of two carriers of a chain's ends the later by index,
+        a body after every via, moves; one that carries both ends cannot
+        lengthen the chain. A chain drawn with both ends on one point aims
+        along its end's offset now instead, and one shrunk to exactly that
+        point as well keeps it. Zero for most. `earlier` holds the shifts
+        of the carriers before c, the only ones c's depends on."""
+        for i, end in self._carried_by(c):
+            others = [(k, e) for k, e in self.carried[i] if (k, e) != (c, end)]
+            if any(k >= c for k, _ in others):
                 continue
-            points = self.state.member(i, True)[0]
+            points = self.state.member(i, True)[0].copy()
+            for k, e in others:
+                points[e] += earlier[k]
             other = points[-1 if end == 0 else 0]
             if float(np.linalg.norm(np.diff(points, axis=0), axis=1).sum()) >= (
                 MIN_TRACK_LENGTH

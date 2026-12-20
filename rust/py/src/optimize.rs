@@ -26,7 +26,7 @@ use kibends_core::geometry::V2;
 use kibends_core::optimize::checks::{Check, Round};
 use kibends_core::optimize::layout;
 use kibends_core::optimize::problem::{self, Layout};
-use kibends_core::optimize::state::{self, MemberSetup, Setup, State, ViaSetup};
+use kibends_core::optimize::state::{self, BodySetup, MemberSetup, Setup, State, ViaSetup};
 use kibends_core::optimize::{
     self as core, Bursts, CoarseSpacings, End, NotFinite, Notice, Outcome, Ran, Settings,
 };
@@ -124,9 +124,12 @@ impl ProblemState {
     /// whether it is its last point and its offset from the centre, its
     /// static `copper` and what only stops it in parts (`stop_parts`); the
     /// loose ends that share a point (`groups`, each member and whether it
-    /// is its last point), what the vias' checks see (`sight`) and the
-    /// run's settings, the final `spacing` after the `coarse_spacings`.
-    /// Raises ValueError if its energy is not finite or there are more
+    /// is its last point); per rigid body, the chain ends it carries, each
+    /// the member and whether it is its last point, and whether it turns
+    /// (`bodies`), its rigid members those of `energy` that name it; what
+    /// the vias' checks see (`sight`) and the run's settings, the final
+    /// `spacing` after the `coarse_spacings`. Raises ValueError if its
+    /// energy is not finite, a body has no rigid member, or there are more
     /// than `MAX_COARSE_LEVELS` coarse spacings.
     #[new]
     #[allow(clippy::too_many_arguments)]
@@ -141,6 +144,7 @@ impl ProblemState {
         copper: Vec<FieldArg>,
         stop_parts: Vec<Vec<Option<FieldArg>>>,
         groups: Vec<Vec<(usize, bool)>>,
+        bodies: Vec<(Vec<(usize, bool)>, bool)>,
         sight: PyRef<'_, ViaSight>,
         spacing: f64,
         coarse_spacings: Vec<f64>,
@@ -176,6 +180,32 @@ impl ProblemState {
             check_count(what, got, vias)?;
         }
         check_count("members seen by the checks", sight.members, count)?;
+        let mut rigid = vec![0usize; bodies.len()];
+        for member in &energy.inner.members.members {
+            if let Some(r) = &member.rigid {
+                *rigid.get_mut(r.body).ok_or_else(|| {
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "body {} out of range 0..{}",
+                        r.body,
+                        bodies.len()
+                    ))
+                })? += 1;
+            }
+        }
+        if let Some(b) = rigid.iter().position(|&n| n == 0) {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "body {b} has no rigid member"
+            )));
+        }
+        if let Some(&(i, _)) = bodies
+            .iter()
+            .flat_map(|(ends, _)| ends)
+            .find(|&&(i, _)| i >= count)
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "member {i} out of range 0..{count}"
+            )));
+        }
         let members = originals
             .into_iter()
             .zip(anchors)
@@ -208,7 +238,16 @@ impl ProblemState {
                 .into_iter()
                 .map(|g| g.into_iter().map(|(i, last)| (i, end(last))).collect())
                 .collect(),
-            bodies: Vec::new(),
+            bodies: bodies
+                .into_iter()
+                .map(|(carried, turns)| BodySetup {
+                    carried: carried
+                        .into_iter()
+                        .map(|(i, last)| (i, end(last)))
+                        .collect(),
+                    turns,
+                })
+                .collect(),
             sight: sight.inner.clone(),
             settings: Settings {
                 spacing,
