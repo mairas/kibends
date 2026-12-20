@@ -2,21 +2,19 @@
 
 `smooth` prints the optimizer's outcome line, logs its warnings (an
 iteration cap or time limit), a line on each footprint it moved and each
-selected footprint that stays (`present.footprint_lines`) and, at debug,
-the abnormal bursts, all from `run_smooth`'s `on_optimized` callback. The
-per-chain, per-pair and per-via figures stay in the reports and are not
-printed. `--move-footprints` and `--no-turn-footprints` are experimental:
-until whole-board runs move footprints, `--move-footprints` needs a
-selection, refused with `--all` before anything is read. The first
-Ctrl-C while reading, building the obstacles or optimizing is the run's
-`stop`, so the run commits the best
-result so far; a second, or one from simplifying on, raises
-`KeyboardInterrupt`, which ends the run with nothing committed, or, during
-the push, as one that may have landed. Every IPC failure ends the
-run with one log line (`_exit_on_failure`), except a copper-text render
-KiCad refuses for another reason, which only warns, and the selection
-after the push (`commit._select`), logged at debug since the commit has
-landed.
+footprint it was to move that stays, selected or, with `--all`, any
+(`present.footprint_lines`) and, at debug, the abnormal bursts, all from
+`run_smooth`'s `on_optimized` callback. The per-chain, per-pair and
+per-via figures stay in the reports and are not printed.
+`--move-footprints` and `--no-turn-footprints` are experimental. The
+first Ctrl-C while reading, building the obstacles or optimizing is the
+run's `stop`, so the run commits the best result so far; a second, or one
+from simplifying on, raises `KeyboardInterrupt`, which ends the run with
+nothing committed, or, during the push, as one that may have landed.
+Every IPC failure ends the run with one log line (`_exit_on_failure`),
+except a copper-text render KiCad refuses for another reason, which only
+warns, and the selection after the push (`commit._select`), logged at
+debug since the commit has landed.
 
 `smooth` takes the board's settings file (`settings`) as the defaults of
 the options it holds: a flag given wins, else the file's value, else the
@@ -596,11 +594,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     smooth_parser.add_argument(
         "--move-footprints",
         action="store_true",
-        help="Experimental: also move and turn each selected footprint as a "
-        "rigid body, carrying the selected tracks on its pads, its turn a "
-        "multiple of 0.1°, keeping its courtyard apart from every other "
-        "footprint's on its side; one whose courtyard starts overlapping "
-        "another's stays. Not with --all",
+        help="Experimental: also move and turn each selected footprint, or "
+        "with --all every footprint, as a rigid body, carrying the tracks on "
+        "its pads, its turn a multiple of 0.1°, keeping its courtyard apart "
+        "from every other footprint's on its side; one whose courtyard starts "
+        "overlapping another's stays",
     )
     smooth_parser.add_argument(
         "--no-turn-footprints",
@@ -620,13 +618,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "both vias and every track of the hop. Refill the zones afterwards.",
     )
     _add_verbose(unhop_parser)
-    args = parser.parse_args(argv)
-    if args.command == "smooth" and args.move_footprints and args.all:
-        smooth_parser.error(
-            "--move-footprints needs a selection: a whole-board run does not "
-            "move footprints yet (https://github.com/mairas/kibends/issues/334)"
-        )
-    return args
+    return parser.parse_args(argv)
 
 
 def _add_version(parser: argparse.ArgumentParser) -> None:
