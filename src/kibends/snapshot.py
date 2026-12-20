@@ -557,6 +557,8 @@ class LayerSnapshot:
     """By net, the clearance it keeps from the other net of its diff pair
     instead of the netclass clearance, mm (`_pair_gaps`)."""
     edge_arcs: EdgeArcs = NO_EDGE_ARCS
+    pad_keepouts: tuple[BaseGeometry, ...] = ()
+    """Rule areas on the layer that keep out pads."""
 
     def clearance(self, net: str) -> float:
         """The net's netclass clearance; the Default one for no net."""
@@ -642,6 +644,7 @@ class BoardSnapshot:
     graphics: Mapping[str, tuple[Graphic, ...]]
     track_keepouts: Mapping[str, tuple[BaseGeometry, ...]]
     via_keepouts: Mapping[str, tuple[BaseGeometry, ...]]
+    pad_keepouts: Mapping[str, tuple[BaseGeometry, ...]]
     edge_paths: tuple[tuple[Point2, ...], ...]
     clearances: Mapping[str, float]
     """Netclass clearance of every net on the board, in mm."""
@@ -792,6 +795,10 @@ class BoardSnapshot:
                 layer: _read_keepouts(zones, layer, lambda r: r.keepout_vias)
                 for layer in wanted
             },
+            pad_keepouts={
+                layer: _read_keepouts(zones, layer, lambda r: r.keepout_pads)
+                for layer in wanted
+            },
             edge_paths=tuple(tuple(path) for path in read_edge_paths(shapes)),
             edge_arcs=read_edge_arcs(shapes),
             clearances=clearances,
@@ -863,6 +870,7 @@ class BoardSnapshot:
             clearances=self.clearances,
             default_clearance=self.default_clearance,
             pair_gaps=self.pair_gaps,
+            pad_keepouts=self.pad_keepouts[layer],
         )
         logger.debug(
             f"Snapshot of {layer}: {len(snap.pads)} pads, {len(snap.tracks)} tracks, "

@@ -2546,6 +2546,31 @@ class TestPadZones:
         assert set(read_footprints(fake).pad_zones) == {"fp-1"}
 
 
+class TestPadKeepouts:
+    def test_a_rule_area_keeping_out_pads_is_a_pad_keepout_on_its_layers(
+        self,
+    ) -> None:
+        zones = [
+            kipy_zone(
+                kipy_rect(0, 0, 2, 2),
+                [BL.BL_F_Cu, BL.BL_B_Cu],
+                keepout_tracks=False,
+                keepout_pads=True,
+            ),
+            kipy_zone(kipy_rect(0, 0, 3, 3), [BL.BL_F_Cu]),
+            kipy_zone(kipy_rect(0, 0, 4, 4), [BL.BL_In1_Cu], keepout_pads=True),
+        ]
+        fake = FakeBoard(zones=zones)
+
+        snap = BoardSnapshot.read(board(fake), ["F.Cu", "B.Cu"])
+
+        for layer in ("F.Cu", "B.Cu"):
+            (keepout,) = snap.pad_keepouts[layer]
+            assert keepout.area == pytest.approx(4)
+        (sliced,) = snap.slice("F.Cu", ()).pad_keepouts
+        assert sliced.area == pytest.approx(4)
+
+
 class TestGeometryHelpers:
     def test_arc_points_keep_exact_endpoints_and_pass_through_mid(self) -> None:
         start, mid, end = (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)
