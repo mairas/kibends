@@ -63,6 +63,17 @@ of its net on its layer (`RigidOutline.copper`): a point inside it, by
 more than START_TOLERANCE, is as deep inside the clearance as the two
 keep plus its depth in the copper.
 
+A hole's wall (`members.Wall`) is judged by the hole it rings, the capsule
+as drawn, not by the ring drawn just outside it: by the hole clearance it
+keeps from copper, as a via's ring, or by hole-to-hole between two holes
+(`_hole`, `_keep`, `_via_wall_keep`); a moving via of its net, which a
+plated hole only stops, by hole-to-hole alone. The walls of a body's holes
+of one net on a layer are one outline, so a point it holds whole is
+judged by, and named for, the hole it lies deepest in (`_holding`). What
+only stops a wall, its net's plated holes standing still, names no place,
+as nothing that only stops a rigid outline does: the bursts take it no
+nearer them.
+
 A moving footprint's courtyard is such a ring too, on its courtyard layer,
 keeping `obstacles.COURTYARD_GAP` from the other courtyards there, and the
 courtyard of a footprint standing still an obstacle of their fields. A
@@ -106,6 +117,7 @@ from kibends.obstacles import (
     Obstacles,
     via_chain_inflation,
     via_via_inflation,
+    via_wall_inflation,
 )
 from kibends.pair_blocks import PairBlock
 from kibends.snapshot import COURTYARD_LAYERS, Arc, circle_centre
@@ -376,10 +388,44 @@ def _via_name(via_id: str) -> str:
 
 def _tracks(member: Member) -> tuple[ChainCentreline, ...]:
     """A member's copper as drawn: a chain itself, a section its two
-    tracks."""
+    tracks, a hole's wall its hole (`_hole`)."""
     if isinstance(member, PairBlock):
         return member.given.a, member.given.b
-    return (member.centreline,)
+    hole = _hole(member)
+    return (member.centreline,) if hole is None else (hole,)
+
+
+def _hole(member: Member) -> ChainCentreline | None:
+    """The hole a wall rings, as drawn: a track as wide as its drill along
+    the segment between its ends, keeping its wall's hole clearance; None
+    for any other member."""
+    if not isinstance(member, RigidOutline) or member.wall is None:
+        return None
+    ring = member.centreline
+    wall = member.wall
+    return ChainCentreline(
+        ring.description,
+        ring.net,
+        wall.drill,
+        ring.clearance,
+        np.array(wall.ends, dtype=float),
+    )
+
+
+def _is_wall(member: Member) -> bool:
+    return isinstance(member, RigidOutline) and member.wall is not None
+
+
+def _copper_along(
+    member: Member, track: ChainCentreline, run: Sequence[Point2]
+) -> BaseGeometry:
+    """The copper of `track`, one of `member`'s, that a place along `run`
+    stands for: a hole's whole, since its wall's run lies around it, else
+    the track along the run (`_along`)."""
+    if _is_wall(member):
+        a, b = _vertices(track.points)
+        return _segment(a, b)
+    return _along(track, run)
 
 
 def _vertices(drawn: FloatArray) -> list[Point2]:
@@ -562,37 +608,62 @@ def _violation(
     return _member_and_static(inside, member, rules)
 
 
-def _held_depth(
+def _holding(
     ring: RigidOutline, members: Sequence[Member], at: Point2
-) -> float | None:
-    """How far inside the copper of `ring`'s outline `at` lies, mm, its
-    body's polygons of its net on its layer together
-    (`RigidOutline.copper`); None where it lies outside or within
-    START_TOLERANCE of the edge."""
-    copper = shapely.union_all(
-        [
-            m.copper
-            for m in members
-            if isinstance(m, RigidOutline)
-            and m.copper is not None
-            and (m.body, m.layer, m.centreline.net)
-            == (ring.body, ring.layer, ring.centreline.net)
-        ]
-    )
+) -> tuple[RigidOutline, float] | None:
+    """Which of `members` holds `at` in `ring`'s outline, and how far
+    inside it `at` lies, mm; None where it lies outside or within
+    START_TOLERANCE of the edge. An outline of copper is its body's
+    polygons of its net on its layer together (`RigidOutline.copper`),
+    held by `ring`; one of walls is its body's holes of its net on its
+    layer, held by the hole `at` lies deepest in."""
     point = Point(at)
+    group = [
+        m
+        for m in members
+        if isinstance(m, RigidOutline)
+        and (m.wall is None) == (ring.wall is None)
+        and (m.body, m.layer, m.centreline.net)
+        == (ring.body, ring.layer, ring.centreline.net)
+    ]
+    if ring.wall is not None:
+        holder, depth = max(
+            ((m, _hole_depth(m, point)) for m in group), key=lambda h: h[1]
+        )
+        return (holder, depth) if depth > START_TOLERANCE else None
+    copper = shapely.union_all([m.copper for m in group if m.copper is not None])
     if not copper.contains(point):
         return None
     depth = float(copper.boundary.distance(point))
-    return depth if depth > START_TOLERANCE else None
+    return (ring, depth) if depth > START_TOLERANCE else None
+
+
+def _hole_depth(wall: RigidOutline, point: Point) -> float:
+    """How far inside the hole `wall` rings `point` lies, mm, negative
+    outside it."""
+    assert wall.wall is not None
+    a, b = wall.wall.ends
+    return wall.wall.drill / 2 - float(_segment(a, b).distance(point))
 
 
 def _keep(
-    member: Member, track: ChainCentreline, other: Member, against: ChainCentreline
+    member: Member,
+    track: ChainCentreline,
+    other: Member,
+    against: ChainCentreline,
+    rules: Rules,
 ) -> float:
     """The clearance between `track`, one of `member`'s, and `against`, one
-    of `other`'s: the diff-pair gap where a rigid outline of the two names
-    the other's net as its pair's (`RigidOutline.pair`), else the larger
-    netclass clearance."""
+    of `other`'s: hole-to-hole between two holes' walls, a wall's hole
+    clearance between a wall and copper, the diff-pair gap where a rigid
+    outline of the two names the other's net as its pair's
+    (`RigidOutline.pair`), else the larger netclass clearance."""
+    if _is_wall(member) and _is_wall(other):
+        return rules.hole_to_hole
+    if _is_wall(member):
+        return track.clearance
+    if _is_wall(other):
+        return against.clearance
     for rigid, net in ((member, against.net), (other, track.net)):
         if isinstance(rigid, RigidOutline) and rigid.pair is not None:
             paired, gap = rigid.pair
@@ -611,41 +682,54 @@ def _in_outline(
     clearance_of: Callable[[str], float],
 ) -> Violation | None:
     """A point `at` of a member's or a via's copper that `ring`'s outline
-    holds whole, judged by the outline's copper (`_held_depth`): as deep
-    inside the clearance as the two keep, plus the point's depth in the
-    copper and how far the member's or via's copper reaches beyond it."""
-    depth = _held_depth(ring, members, at)
-    if depth is None:
+    holds whole, judged by the outline's copper or the hole that holds it
+    (`_holding`): as deep inside the clearance as the two keep, plus the
+    point's depth in the copper and how far the member's or via's copper
+    reaches beyond it."""
+    held = _holding(ring, members, at)
+    if held is None:
         return None
+    ring, depth = held
     if via is not None:
-        keep = via_chain_inflation(
-            via.via,
-            ring.centreline,
-            clearance_of,
-            hole_clearance=rules.hole_clearance,
-            pair_gaps=rules.pair_gaps,
-        )
-        if keep is None:
-            return None
+        if ring.wall is not None:
+            kept = _via_wall_keep(via, ring, rules)
+            if kept is None:
+                return None
+            keep, required = kept
+        else:
+            inflation = via_chain_inflation(
+                via.via,
+                ring.centreline,
+                clearance_of,
+                hole_clearance=rules.hole_clearance,
+                pair_gaps=rules.pair_gaps,
+            )
+            if inflation is None:
+                return None
+            keep, required = inflation, inflation - via.via.diameter / 2
         return Violation(
-            _via_name(via.via.id),
-            _member_name(ring),
-            at,
-            keep + depth,
-            keep - via.via.diameter / 2,
+            _via_name(via.via.id), _member_name(ring), at, keep + depth, required
         )
     assert member is not None
     track = min(
         _tracks(member), key=lambda t: float(LineString(t.points).distance(Point(at)))
     )
-    keep = _keep(ring, ring.centreline, member, track)
+    keep = _keep(ring, ring.centreline, member, track, rules)
+    # A wall's point lies on its hole's edge, not on the hole's axis.
+    reach = 0.0 if _is_wall(member) else track.width / 2
     return Violation(
         _member_name(member),
         _member_name(ring),
         at,
-        keep + depth + track.width / 2,
-        keep,
+        keep + depth + reach,
+        _copper_clearance(member, ring, keep),
     )
+
+
+def _copper_clearance(member: Member, other: Member, keep: float) -> float | None:
+    """The copper clearance `keep` is between `member` and `other`: none
+    between two holes, which keep hole-to-hole."""
+    return None if _is_wall(member) and _is_wall(other) else keep
 
 
 def _board_edges(field: ObstacleField | None) -> list[tuple[BaseGeometry, float]]:
@@ -661,13 +745,14 @@ def _covered(
     at: Point2, ring: RigidOutline, members: Sequence[Member]
 ) -> Violation | None:
     """A point `at` of static copper, a hole or a board cutout that `ring`'s
-    outline holds whole, judged by the outline's copper (`_held_depth`) and
-    named by what of its static field lies on the point: an item, or the
-    board edge. As deep inside the clearance as that keeps, plus the
-    point's depth in the copper."""
-    depth = _held_depth(ring, members, at)
-    if depth is None:
+    outline holds whole, judged by the outline's copper or the hole that
+    holds it (`_holding`) and named by what of its static field lies on the
+    point: an item, or the board edge. As deep inside the clearance as that
+    keeps, plus the point's depth in the copper."""
+    held = _holding(ring, members, at)
+    if held is None:
         return None
+    ring, depth = held
     point = Point(at)
     # Each: how far it lies from the point, its name, its inflation and the
     # copper clearance it keeps.
@@ -698,7 +783,10 @@ def _via_and_member(
     """A via inside a member's clearance, judged by each drawn track's
     netclass and hole rules without the via's zones, at each edge of the
     track, or of the stretch of it along `run`, by its depth less its own
-    allowance (`_edge_allowance`): the worst."""
+    allowance (`_edge_allowance`): the worst. A hole's wall is judged by
+    its hole (`_via_and_wall`)."""
+    if isinstance(member, RigidOutline) and member.wall is not None:
+        return _via_and_wall(via, member, rules)
     centre = Point(via.via.position)
     worst: tuple[float, float, ChainCentreline] | None = None
     for track in _tracks(member):
@@ -725,6 +813,50 @@ def _via_and_member(
     required = keep - track.width / 2 - via.via.diameter / 2
     return Violation(
         _via_name(via.via.id), _member_name(member), via.via.position, depth, required
+    )
+
+
+def _via_wall_keep(
+    via: ViaInput, wall: RigidOutline, rules: Rules
+) -> tuple[float, float | None] | None:
+    """How far `via`'s centre keeps from the edge of the hole `wall` rings
+    (`obstacles.via_wall_inflation`), and the copper clearance that is
+    where the via's ring keeps it, None where its hole's hole-to-hole
+    binds; None for neither."""
+    assert wall.wall is not None
+    plated = wall.wall.plated
+    keep = via_wall_inflation(
+        via.via,
+        wall.centreline.net,
+        plated=plated,
+        hole_clearance=rules.hole_clearance,
+        hole_to_hole=rules.hole_to_hole,
+    )
+    if keep is None:
+        return None
+    radius = via.via.diameter / 2
+    own = plated and via.via.net == wall.centreline.net
+    by_ring = not own and radius + rules.hole_clearance >= (
+        via.via.drill / 2 + rules.hole_to_hole
+    )
+    return keep, rules.hole_clearance if by_ring else None
+
+
+def _via_and_wall(via: ViaInput, wall: RigidOutline, rules: Rules) -> Violation | None:
+    """A via inside the hole rules of the hole `wall` rings, judged by the
+    hole as drawn (`_via_wall_keep`)."""
+    kept = _via_wall_keep(via, wall, rules)
+    if kept is None:
+        return None
+    keep, required = kept
+    assert wall.wall is not None
+    a, b = wall.wall.ends
+    gap = float(_segment(a, b).distance(Point(via.via.position))) - wall.wall.drill / 2
+    depth = keep - gap
+    if depth <= START_TOLERANCE:
+        return None
+    return Violation(
+        _via_name(via.via.id), _member_name(wall), via.via.position, depth, required
     )
 
 
@@ -956,10 +1088,10 @@ def _two_members(
     along = np.linspace(0.0, 1.0, EDGE_SAMPLES)
     worst: tuple[float, float, Point2] | None = None
     for track in _tracks(member):
-        copper = _along(track, run)
+        copper = _copper_along(member, track, run)
         for against in _tracks(other):
             far = LineString(against.points)
-            keep = _keep(member, track, other, against)
+            keep = _keep(member, track, other, against, rules)
             for a, b, start, end in _sub_edges(track, copper):
                 nearest = _point(
                     shapely.ops.nearest_points(_segment(start, end), far)[0]
@@ -987,7 +1119,13 @@ def _two_members(
     if worst is None or worst[0] <= START_TOLERANCE:
         return None
     depth, keep, at = worst
-    return Violation(_member_name(member), _member_name(other), at, depth, keep)
+    return Violation(
+        _member_name(member),
+        _member_name(other),
+        at,
+        depth,
+        _copper_clearance(member, other, keep),
+    )
 
 
 def _same_net(item: Obstacle, track: ChainCentreline) -> bool:
@@ -1285,13 +1423,14 @@ def _member_and_static(
     place = _subject(inside.start, inside.end)
     run = (inside.run_start, inside.run_end)
     tracks = _tracks(member)
-    coppers = [(track, _along(track, run)) for track in tracks]
+    coppers = [(track, _copper_along(member, track, run)) for track in tracks]
     if isinstance(member, PairBlock):
         field = member.chain.field
         offset = (member.given.gap + member.given.a.width) / 2
     else:
         field = member.field
-        offset = 0.0
+        # A wall's field keeps clear of its ring, at the hole's edge.
+        offset = -tracks[0].width / 2 if _is_wall(member) else 0.0
     section = isinstance(member, PairBlock)
     worst: tuple[float, str, Point2, float | None] | None = None
     for track, copper in coppers:

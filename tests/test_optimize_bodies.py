@@ -31,6 +31,7 @@ from kibends.obstacles import (
     COURTYARD_RANGE,
     EDGE_CLEARANCE,
     HOLE_CLEARANCE,
+    HOLE_TO_HOLE,
 )
 from kibends.optimize import (
     MIN_TRACK_LENGTH,
@@ -82,6 +83,7 @@ def run(
         bodies=scenario.bodies if bodies is None else bodies,
         pair_gaps=scenario.pair_gaps,
         allow_via_in_pad=scenario.allow_via_in_pad,
+        hole_clearance=scenario.hole_clearance,
         on_progress=None if on_progress is None else on_progress.append,
     )
 
@@ -399,6 +401,103 @@ def test_a_pad_ends_no_nearer_static_copper_of_another_net_than_its_clearance() 
     assert to_pad < scenarios.PAIR_CLEARANCE + PRESSED
 
 
+def hole_at_end(pose: BodyResult, pad: Pad) -> BaseGeometry:
+    """`pad`'s hole, a capsule `drill` wide, moved by `pose`."""
+    a, b = pad.hole_ends
+    core = Point(a) if a == b else LineString([a, b])
+    return moved(pose, core.buffer(pad.drill / 2, quad_segs=64))
+
+
+class TestHoles:
+    """A moving part's holes keep a via's hole's rules: the hole clearance
+    from copper, but of their own net where plated, and hole-to-hole from
+    other holes."""
+
+    def test_a_plated_hole_keeps_the_hole_clearance_from_another_net_s_track(
+        self,
+    ) -> None:
+        scenario, track = scenarios.tht_part_over_track()
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        copper_of_track = track.centreline.buffer(scenarios.PAIR_WIDTH / 2)
+        holes = [hole_at_end(pose, p) for p in scenario.drawn[0]]
+        gap = min(h.distance(copper_of_track) for h in holes)
+        assert gap >= scenarios.HOLE_KEEPS - NM_ROUNDING
+        assert gap < scenarios.HOLE_KEEPS + PRESSED
+
+    @pytest.mark.parametrize("slot", [False, True])
+    def test_an_unplated_hole_keeps_the_hole_clearance_from_its_part_s_net(
+        self, slot: bool
+    ) -> None:
+        scenario = scenarios.part_with_mounting_hole("track", slot=slot)
+        y = scenarios.UNDER_SLOT_Y if slot else scenarios.UNDER_MOUNT_Y
+        track = LineString([(0.0, y), (10.0, y)]).buffer(scenarios.PAIR_WIDTH / 2)
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        gap = hole_at_end(pose, scenario.drawn[0][-1]).distance(track)
+        assert gap >= scenarios.HOLE_KEEPS - NM_ROUNDING
+        assert gap < scenarios.HOLE_KEEPS + PRESSED
+
+    @pytest.mark.parametrize("under", ["still hole", "moving hole"])
+    def test_a_hole_keeps_hole_to_hole_from_another_hole(self, under: str) -> None:
+        # Nothing holds the part along its route, so the other hole pushes
+        # it aside rather than pressing it.
+        scenario = scenarios.part_with_mounting_hole(under)
+
+        result = run(scenario)
+
+        own = hole_at_end(result.bodies[0], scenario.drawn[0][-1])
+        other = (
+            hole_at_end(result.bodies[1], scenario.drawn[1][0])
+            if under == "moving hole"
+            else Point(scenarios.HOLE_UNDER).buffer(scenarios.MOUNT_DRILL / 2)
+        )
+        assert own.distance(other) >= HOLE_TO_HOLE - NM_ROUNDING
+
+    def test_a_plated_hole_keeps_hole_to_hole_from_a_still_one_of_its_net(
+        self,
+    ) -> None:
+        # Its route pulls the part, both pads of net A, up onto the line
+        # through the still pad of net A midway between them, where its
+        # holes would lie within hole-to-hole of the pad's.
+        pads = scenarios.tht_part("J1", ("A", "A"), (5.0, 1.0), 0.0)
+        still = scenarios.tht_pad("H2", "A", (5.0, 0.0), 0.0, (0.0, 0.0))
+        board = BodyBoard.of(scenarios.body_board((*pads, still)), [p.id for p in pads])
+        p, q = (pad.position for pad in pads)
+        chains = (
+            board.chain("in", "A", (0.0, 0.0), p),
+            board.chain("out", "A", q, (10.0, 0.0)),
+        )
+        body = board.body("J1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+
+        result = run(BodiesScenario("plated-holes", chains, (body,)))
+
+        (pose,) = result.bodies
+        other = hole_at_end(BodyResult(0.0, (0.0, 0.0)), still)
+        gap = min(hole_at_end(pose, p).distance(other) for p in pads)
+        assert HOLE_TO_HOLE - NM_ROUNDING <= gap < HOLE_TO_HOLE + PRESSED
+
+    def test_a_via_of_its_net_keeps_hole_to_hole_alone_from_a_plated_hole(
+        self,
+    ) -> None:
+        # The fan pulls its via onto pad 1's anchor, into the pad's copper,
+        # which the via may cover, until its hole stops hole-to-hole from
+        # the pad's.
+        pads = scenarios.tht_part("J1", ("A", "B"), scenarios.FAN_PART_AT, 0.0)
+        scenario = scenarios.fan_out_to_part(allow_via_in_pad=True, pads=pads)
+
+        result = run(scenario)
+
+        hole = hole_at_end(result.bodies[0], pads[0])
+        (via,) = result.vias
+        gap = hole.distance(Point(via.position)) - scenarios.VIA_DRILL / 2
+        assert HOLE_TO_HOLE - NM_ROUNDING <= gap < HOLE_TO_HOLE + PRESSED
+
+
 def test_a_part_s_copper_shape_and_text_keep_their_clearance_from_a_track() -> None:
     scenario, shape, text = scenarios.part_with_shape_and_text()
 
@@ -472,6 +571,35 @@ def start_of(scenario: BodiesScenario) -> list[Violation]:
         scenario.vias,
         bodies=scenario.bodies,
         pair_gaps=scenario.pair_gaps,
+        hole_clearance=scenario.hole_clearance,
+        allow_via_in_pad=scenario.allow_via_in_pad,
+    )
+
+
+def holes_over_track(gap: float) -> BodiesScenario:
+    """A through-hole part, unturned at (5, 0), carrying its route, over a
+    track of net C whose copper lies `gap` mm from its holes, and beyond
+    its pads' copper clearance where `gap` is HOLE_KEEPS."""
+    pads = scenarios.tht_part("J1", ("A", "B"), (5.0, 0.0), 0.0)
+    y = -(scenarios.THT_DRILL / 2 + gap + scenarios.PAIR_WIDTH / 2)
+    track = Track("c", "C", scenarios.PAIR_WIDTH, LineString([(0.0, y), (10.0, y)]))
+    board = BodyBoard.of(
+        scenarios.body_board(pads, (track,)),
+        [p.id for p in pads],
+        hole_clearance=scenarios.HOLE_KEEPS,
+    )
+    p, q = (pad.position for pad in pads)
+    chains = (
+        board.chain("in", "A", (0.0, 0.0), p),
+        board.chain("out", "B", q, (10.0, 0.0)),
+    )
+    body = board.body("J1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+    return BodiesScenario(
+        "holes-over-track",
+        chains,
+        (body,),
+        drawn=(pads,),
+        hole_clearance=scenarios.HOLE_KEEPS,
     )
 
 
@@ -548,6 +676,137 @@ class TestStartViolations:
         body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
 
         assert start_of(BodiesScenario("close-pads", chains, (body,))) == []
+
+
+class TestHoleStarts:
+    """The start check judges a hole by the hole as drawn, not by the ring
+    its wall is drawn as just outside it."""
+
+    def test_a_hole_within_its_hole_clearance_of_a_track_is_a_place(self) -> None:
+        gap = scenarios.HOLE_KEEPS - 0.05
+
+        found = start_of(holes_over_track(gap))
+
+        assert {v.subject for v in found} == {"hole of pad J1-1", "hole of pad J1-2"}
+        for v in found:
+            assert v.required == scenarios.HOLE_KEEPS
+            assert v.distance == pytest.approx(gap, abs=REPORTED)
+            assert v.bodies == frozenset({0})
+
+    def test_a_hole_just_beyond_its_hole_clearance_starts(self) -> None:
+        # Its wall's ring lies up to HOLE_ERROR outside the hole, so within
+        # the clearance.
+        assert start_of(holes_over_track(scenarios.HOLE_KEEPS + 0.002)) == []
+
+    def test_two_parts_holes_within_hole_to_hole_name_both(self) -> None:
+        apart = HOLE_TO_HOLE / 2
+        first = scenarios.tht_pad(
+            "R1-H", "", (5.0, 0.0), 0.0, (0.0, 0.0), kind=PadKind.NPTH
+        )
+        x = 5.0 + scenarios.THT_DRILL + apart
+        second = scenarios.tht_pad(
+            "R2-H", "", (x, 0.0), 0.0, (0.0, 0.0), kind=PadKind.NPTH
+        )
+        board = BodyBoard.of(scenarios.body_board((first, second)), ["R1-H", "R2-H"])
+        bodies = (board.body("R1", (first,)), board.body("R2", (second,)))
+
+        found = start_of(BodiesScenario("holes", (), bodies))
+
+        assert {v.subject for v in found} == {"hole of pad R1-H", "hole of pad R2-H"}
+        for v in found:
+            assert v.bodies == frozenset({0, 1})
+            assert v.required is None
+            assert v.depth == pytest.approx(HOLE_TO_HOLE - apart, abs=REPORTED)
+
+    def test_a_moving_via_within_the_hole_clearance_of_a_hole_is_a_place(
+        self,
+    ) -> None:
+        x, y = scenarios.FAN_VIA
+        gap = scenarios.HOLE_KEEPS / 2
+        below = y - scenarios.VIA_DIAMETER / 2 - gap - scenarios.MOUNT_DRILL / 2
+        hole = scenarios.tht_pad(
+            "R1-H",
+            "",
+            scenarios.FAN_PART_AT,
+            0.0,
+            (x - scenarios.FAN_PART_AT[0], below),
+            kind=PadKind.NPTH,
+            drill=scenarios.MOUNT_DRILL,
+        )
+        part = scenarios.part_0603("R1", ("A", "B"), scenarios.FAN_PART_AT, 0.0)
+        pads = (*part, hole)
+        scenario = scenarios.fan_out_to_part(
+            pads=pads, hole_clearance=scenarios.HOLE_KEEPS
+        )
+
+        found = [v for v in start_of(scenario) if v.subject == "via v"]
+
+        (v,) = found
+        assert v.obstacle == "hole of pad R1-H"
+        assert v.required == scenarios.HOLE_KEEPS
+        assert v.distance == pytest.approx(gap, abs=REPORTED)
+
+    @pytest.mark.parametrize("held", [0, 1])
+    @pytest.mark.parametrize("what", ["via", "track end"])
+    def test_copper_wholly_inside_a_hole_of_its_net_s_two_is_named_in_it(
+        self, what: str, held: int
+    ) -> None:
+        # Two plated holes of net A, wide enough to hold a via; copper of
+        # net C lies OFF_CENTRE from the centre of one, wholly inside it.
+        drill = 1.6
+        pads = tuple(
+            Pad(
+                f"J1-{n}",
+                f"J1-{n}",
+                "A",
+                PadKind.PTH,
+                (x, 0.0),
+                drill,
+                Point(x, 0.0).buffer(1.0),
+            )
+            for n, x in ((1, 3.0), (2, 6.0))
+        )
+        x, y = pads[held].position
+        at = (x + OFF_CENTRE, y)
+        vias = (
+            Via(
+                "s",
+                "C",
+                at,
+                scenarios.VIA_DIAMETER,
+                scenarios.VIA_DRILL,
+                ("F.Cu", "B.Cu"),
+            ),
+        )
+        board = BodyBoard.of(
+            scenarios.body_board(pads, vias=vias if what == "via" else ()),
+            [p.id for p in pads],
+        )
+        chains = (
+            (board.chain("c", "C", (at[0], 4.0), at, pinned=True),)
+            if what == "track end"
+            else ()
+        )
+        scenario = BodiesScenario("holes", chains, (board.body("J1", pads),))
+        reach = (
+            scenarios.VIA_DIAMETER / 2 if what == "via" else scenarios.PAIR_WIDTH / 2
+        )
+
+        found = start_of(scenario)
+
+        (v,) = [v for v in found if v.at == at and "hole" in v.subject + v.obstacle]
+        assert {v.subject, v.obstacle} == {
+            f"hole of pad J1-{held + 1}",
+            "via s" if what == "via" else "c",
+        }
+        assert v.required == pytest.approx(HOLE_CLEARANCE, abs=REPORTED)
+        assert v.distance == pytest.approx(
+            -(drill / 2 - OFF_CENTRE + reach), abs=REPORTED
+        )
+
+
+OFF_CENTRE = 0.2
+"""mm, how far from a hole's centre the copper wholly inside it lies."""
 
 
 class TestBoundary:
@@ -666,6 +925,12 @@ def square(at: tuple[float, float], side: float) -> Polygon:
     return scenarios.rect(at, 0.0, (0.0, 0.0), (side, side))
 
 
+HOLE_FROM = (6.0, 0.0)
+"""Where `test_an_unplated_hole_slides_over_no_static_via`'s hole starts,
+mm: from there a coarse burst slides it along x over IN_THE_WAY onto
+SLIDE_TO, but for the via it may not hold there."""
+
+
 class TestContainment:
     """No copper ends wholly inside a moving outline it started outside."""
 
@@ -712,6 +977,31 @@ class TestContainment:
         pad = pad_at_end(result, scenario)
 
         assert pad.distance(hole) >= keeps - NM_ROUNDING
+
+    def test_an_unplated_hole_slides_over_no_static_via(self) -> None:
+        # The chain pulls the anchor at the hole's centre; the pad's copper
+        # lies aside, so that the hole alone would hold the via.
+        x, y = HOLE_FROM
+        drill = 2.0
+        aside = square((x, y - 2.5), 1.0)
+        pad = scenarios.smd_pad("R1-1", "A", HOLE_FROM, 0.0, (0.0, 0.0), aside)
+        npth = Pad("H1", "H1", "", PadKind.NPTH, HOLE_FROM, drill, None)
+        via = static_via(scenarios.IN_THE_WAY)
+        board = BodyBoard.of(
+            scenarios.body_board((pad, npth), vias=(via,)), [pad.id, npth.id]
+        )
+        free = scenarios.FreeSpace()
+        chain = scenarios.selected(
+            "in", "A", free, scenarios.SLIDE_TO, HOLE_FROM, layer="B.Cu"
+        )
+        body = board.body("R1", (pad, npth), (ChainEnd(0, True),))
+
+        result = run(BodiesScenario("sliding-hole", (chain,), (body,)))
+
+        hole = moved(result.bodies[0], Point(HOLE_FROM).buffer(drill / 2))
+        copper_of_via = Point(via.position).buffer(scenarios.VIA_DIAMETER / 2)
+        gap = hole.distance(copper_of_via)
+        assert HOLE_CLEARANCE - NM_ROUNDING <= gap < HOLE_CLEARANCE + PRESSED
 
     def test_a_small_pad_cannot_end_inside_a_large_pad_of_another_body(self) -> None:
         scenario = scenarios.small_pad_into_big()

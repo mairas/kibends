@@ -10,6 +10,11 @@ offsets from it.
 On a zone's layers a moving via keeps the zone's clearance from the
 chains and vias moving with it.
 
+A moving footprint's hole is a wall on each copper layer
+(`members.Wall`): a via sees each hole once, on the first layer of it the
+via reaches, and a plated hole of its net only stops it, at
+hole-to-hole (`MovingVias.stops`).
+
 A via's clearance is judged obstacle by obstacle (`newly_inside`) in the
 optimizer's checks, so that a via inside one obstacle is still kept out of
 the others: each member, each other via, and each obstacle of its static
@@ -25,6 +30,7 @@ import numpy as np
 
 from kibends import _core
 from kibends.energy import DistanceField, FloatArray, ObstacleField
+from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
 from kibends.obstacles import ChainField, core_field, core_via, core_zones
 from kibends.seen import ViaSight
@@ -86,6 +92,12 @@ class MovingVias:
         self.hole_to_hole = hole_to_hole
         self.pair_gaps = pair_gaps
         lines = [c.centreline for c in chains]
+        walls = [
+            (c.wall.plated, c.hole)
+            if isinstance(c, RigidOutline) and c.wall is not None and c.hole is not None
+            else None
+            for c in chains
+        ]
         self.core = _core.MovingVias(
             [c.net for c in lines],
             [layer_ordinal(c.layer) for c in chains],
@@ -100,6 +112,7 @@ class MovingVias:
             hole_clearance,
             hole_to_hole,
             dict(pair_gaps),
+            walls,
         )
         self.ends = [
             tuple(
@@ -131,6 +144,12 @@ class MovingVias:
         each keeps its centreline from v's centre, by v's zones on that
         chain's layer."""
         return dict(self.core.rings(v))
+
+    def stops(self, v: int) -> dict[int, float]:
+        """The walls of the plated holes of via v's net that only stop it,
+        each hole once, and how far each keeps from v's centre:
+        hole-to-hole."""
+        return dict(self.core.stops(v))
 
 
 StaticParts = Sequence[DistanceField | None]

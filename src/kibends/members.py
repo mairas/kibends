@@ -4,7 +4,8 @@ their design is in `kibends_core::members` and `kibends_core::seen`).
 
 A `Member` is a chain, a coupled section as its centreline, or a rigid
 outline of a moving footprint's copper or courtyard (`RigidOutline`),
-a courtyard's on its courtyard layer (`optimize.courtyard_outline`). The
+a courtyard's on its courtyard layer (`optimize.courtyard_outline`), or
+of one of its holes, the hole's wall on a copper layer (`Wall`). The
 others see a chain as itself and a section as its two tracks (`shown`),
 laid one after another, then each via's centre twice. `core_members`
 reads the members once into the Rust `Members`, which gives what each
@@ -19,12 +20,36 @@ import numpy as np
 from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
+from kibends.chain import Point2
 from kibends.energy import BoolArray, EnergyParams, FloatArray, ObstacleField
 from kibends.neighbours import ChainInput
 from kibends.obstacles import core_field
 from kibends.pair_blocks import PairBlock
 from kibends.pairs import diff_pair_nets
 from kibends.seen import Seen
+
+
+@dataclass(frozen=True, eq=False)
+class Wall:
+    """What makes a rigid outline the wall of a hole its body carries on
+    one copper layer, a ring of no width around the hole
+    (`kibends_core::members::Wall`), which keeps a via's hole's rules alone
+    (`obstacles.build_wall_obstacles`): the hole clearance, its outline's
+    clearance, from copper of every net but its own where it is `plated`,
+    and hole-to-hole from every other hole on the one layer that counts
+    them."""
+
+    plated: bool
+    ends: tuple[Point2, Point2]
+    """The ends of the segment its hole is `drill` wide around
+    (`snapshot.Pad.hole_ends`), by which the start check measures it."""
+    drill: float
+    hole_to_hole: float | None
+    """On the one layer where its hole counts the other holes; None on the
+    others."""
+    stops: ObstacleField | None = None
+    """What only stops it, there: its net's plated holes standing still
+    (`obstacles.build_wall_stops`)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -58,6 +83,11 @@ class RigidOutline(ChainInput):
     falloff_range: float | None = None
     """The range its repulsion falls off over, mm, None for the run's
     (`optimize.Outline.falloff_range`)."""
+    wall: Wall | None = None
+    """For the wall of a hole, its rule; None for copper or a courtyard."""
+    hole: int | None = None
+    """For the wall of a hole, the hole's number among the run's, which its
+    walls on the other layers share (`optimize.rigid_outlines`)."""
 
 
 Member = ChainInput | PairBlock
@@ -103,8 +133,8 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
     section's offset, its bend-radius limit and spacing, which set its fold
     length, and, `hinged`, its bend-radius hinge; the width it weighs as
     (`ChainCentreline.weighs_as`); a rigid outline's body and pair gap,
-    what only stops it, its net's vias it may not cover and its repulsion's
-    range."""
+    what only stops it, its net's vias it may not cover, its repulsion's
+    range and, for a hole's wall, its rule."""
     own, ignored = viewer_of(member)
     body = body_of(member)
     section: _core.PairOffset | None = None
@@ -134,7 +164,15 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
         _core_of(member.own_net if isinstance(member, RigidOutline) else None),
         member.pad if isinstance(member, RigidOutline) else None,
         member.falloff_range if isinstance(member, RigidOutline) else None,
+        _wall_of(member),
     )
+
+
+def _wall_of(member: Member) -> tuple[bool, float | None] | None:
+    """A wall's rule as the Rust energy takes it, else None."""
+    if not isinstance(member, RigidOutline) or member.wall is None:
+        return None
+    return member.wall.plated, member.wall.hole_to_hole
 
 
 def _core_of(field: ObstacleField | None) -> _core.Field | None:

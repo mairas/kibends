@@ -19,6 +19,8 @@ from kibends.chain import Chain
 from kibends.energy import EnergyParams, ObstacleField
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
+    HOLE_CLEARANCE,
+    HOLE_TO_HOLE,
     Board,
     ChainCentreline,
     board_items,
@@ -26,9 +28,12 @@ from kibends.obstacles import (
     build_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
+    build_wall_obstacles,
+    build_wall_stops,
+    hole_net,
     own_net_stops,
 )
-from kibends.optimize import BodyInput, Outline, courtyard_outline
+from kibends.optimize import BodyInput, Outline, courtyard_outline, wall_outline
 from kibends.pair_blocks import PairInput
 from kibends.pair_layout import split_pair
 from kibends.pairs import find_pair, offset_pair
@@ -1126,14 +1131,22 @@ def body_board(
 @dataclass(frozen=True)
 class BodyBoard:
     """A board's layer and its items as a run's fields share them, the
-    copper of `moving` left out."""
+    copper of `moving` left out, its holes keeping `hole_clearance` from
+    copper."""
 
     snapshot: LayerSnapshot
     board: Board
+    hole_clearance: float = HOLE_CLEARANCE
 
     @classmethod
-    def of(cls, snapshot: LayerSnapshot, moving: Sequence[str]) -> BodyBoard:
-        return cls(snapshot, board_items([snapshot], moving))
+    def of(
+        cls,
+        snapshot: LayerSnapshot,
+        moving: Sequence[str],
+        *,
+        hole_clearance: float = HOLE_CLEARANCE,
+    ) -> BodyBoard:
+        return cls(snapshot, board_items([snapshot], moving), hole_clearance)
 
     def chain(
         self,
@@ -1149,7 +1162,13 @@ class BodyBoard:
         fixed = (
             np.ones(len(polyline), dtype=bool) if pinned else endpoints_fixed(polyline)
         )
-        field = build_obstacles(self.snapshot, net, width, board=self.board)
+        field = build_obstacles(
+            self.snapshot,
+            net,
+            width,
+            hole_clearance=self.hole_clearance,
+            board=self.board,
+        )
         return ChainInput(
             ChainCentreline(description, net, width, PAIR_CLEARANCE, polyline),
             BODY_LAYER,
@@ -1169,7 +1188,9 @@ class BodyBoard:
         """`geometry`, copper of `net` a body carries, a `pad`'s or else a
         copper shape's, in its field, held by `zones` and, a pad's, stopped
         by its net's vias standing still."""
-        field = build_rigid_obstacles(self.snapshot, net, board=self.board)
+        field = build_rigid_obstacles(
+            self.snapshot, net, hole_clearance=self.hole_clearance, board=self.board
+        )
         own_net = build_rigid_stops(self.snapshot, net, board=self.board)
         return Outline(
             description,
@@ -1181,6 +1202,36 @@ class BodyBoard:
             zones=tuple(zones),
             own_net=own_net,
             pad=pad,
+        )
+
+    def wall(self, pad: Pad) -> Outline:
+        """The wall of drilled `pad`'s hole, in its field of the board,
+        stopped by its net's plated holes if plated."""
+        plated = pad.kind is not PadKind.NPTH
+        net = pad.net if plated else hole_net(pad.id)
+        field = build_wall_obstacles(
+            self.snapshot,
+            net,
+            plated=plated,
+            holes=True,
+            hole_clearance=self.hole_clearance,
+            board=self.board,
+        )
+        stops = (
+            build_wall_stops(
+                self.snapshot, net, hole_clearance=self.hole_clearance, board=self.board
+            )
+            if plated
+            else None
+        )
+        return wall_outline(
+            pad,
+            net,
+            BODY_LAYER,
+            field,
+            hole_clearance=self.hole_clearance,
+            hole_to_hole=HOLE_TO_HOLE,
+            stops=stops,
         )
 
     def body(
@@ -1195,10 +1246,10 @@ class BodyBoard:
         courtyard: Courtyard | None = None,
         fixed: Sequence[Courtyard] = (),
     ) -> BodyInput:
-        """A body of `pads` and `graphics` carrying `ends`, each outline
-        held by the `zones` of its net and each pad's stopped by its net's
-        vias, and of `courtyard`, kept apart from the `fixed` courtyards on
-        its layer."""
+        """A body of `pads`, their holes' walls and `graphics` carrying
+        `ends`, each outline held by the `zones` of its net and each pad's
+        stopped by its net's vias, and of `courtyard`, kept apart from the
+        `fixed` courtyards on its layer."""
         copper = [
             *((f"pad {p.name}", p.net, p.shape, True) for p in pads if p.shape),
             *((g.description, g.net, g.geometry, False) for g in graphics),
@@ -1207,6 +1258,7 @@ class BodyBoard:
             self.outline(name, net, geometry, zones=zones.get(net, ()), pad=pad)
             for name, net, geometry, pad in copper
         ]
+        outlines += [self.wall(p) for p in pads if p.drill > 0]
         if courtyard is not None:
             others = [c for c in fixed if c.layer == courtyard.layer]
             field = build_courtyard_obstacles(others)
@@ -1230,6 +1282,8 @@ class BodiesScenario:
     """Whether a pad and a via of its net may overlap."""
     fixed: tuple[Courtyard, ...] = ()
     """The courtyards of the footprints that stay."""
+    hole_clearance: float = HOLE_CLEARANCE
+    """How far holes keep from copper."""
 
 
 OTHER_PAD = (2.0, 1.9)
@@ -1613,17 +1667,28 @@ FAN_WIDTH = 0.5
 width pulls the via onto its pad's anchor."""
 
 
-def fan_out_to_part(*, allow_via_in_pad: bool = False) -> BodiesScenario:
-    """A 0603 part at (5, 0), not turned, between chain "in" of net A from
-    (0, 0) to a moving via at FAN_VIA, chain "fan", FAN_WIDTH wide, from
-    the via to pad 1's anchor, and chain "out" of net B from pad 2's anchor
-    to (10, 0): the via and the part carry the two ends of "fan", which
-    pulls the via onto pad 1 if `allow_via_in_pad`."""
-    pads = part_0603("R1", ("A", "B"), (5.0, 0.0), 0.0)
+FAN_PART_AT = (5.0, 0.0)
+
+
+def fan_out_to_part(
+    *,
+    allow_via_in_pad: bool = False,
+    pads: Sequence[Pad] | None = None,
+    hole_clearance: float = HOLE_CLEARANCE,
+) -> BodiesScenario:
+    """A part of `pads`, else a 0603 part, at FAN_PART_AT, not turned,
+    between chain "in" of net A from (0, 0) to a moving via at FAN_VIA,
+    chain "fan", FAN_WIDTH wide, from the via to pad 1's anchor, and chain
+    "out" of net B from pad 2's anchor to (10, 0): the via and the part
+    carry the two ends of "fan", which pulls the via onto pad 1 if
+    `allow_via_in_pad`. Holes keep `hole_clearance` from copper."""
+    pads = tuple(pads or part_0603("R1", ("A", "B"), FAN_PART_AT, 0.0))
     via = Via("v", "A", FAN_VIA, VIA_DIAMETER, VIA_DRILL, ("F.Cu", "B.Cu"))
     snapshot = body_board(pads, vias=(via,))
-    board = BodyBoard.of(snapshot, [via.id, *(p.id for p in pads)])
-    p, q = (pad.position for pad in pads)
+    board = BodyBoard.of(
+        snapshot, [via.id, *(p.id for p in pads)], hole_clearance=hole_clearance
+    )
+    p, q = pads[0].position, pads[1].position
     chains = (
         board.chain("in", "A", (0.0, 0.0), FAN_VIA),
         board.chain("fan", "A", FAN_VIA, p, width=FAN_WIDTH),
@@ -1644,6 +1709,7 @@ def fan_out_to_part(*, allow_via_in_pad: bool = False) -> BodiesScenario:
         drawn=(pads,),
         vias=(moving,),
         allow_via_in_pad=allow_via_in_pad,
+        hole_clearance=hole_clearance,
     )
 
 
@@ -1679,6 +1745,149 @@ def part_over_static_copper() -> tuple[BodiesScenario, Track, Pad]:
     body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
     scenario = BodiesScenario("part-over-static-copper", chains, (body,), drawn=(pads,))
     return scenario, track, floor
+
+
+THT_PAD = 1.2
+"""mm, the diameter of a through-hole part's round pads."""
+THT_DRILL = 0.8
+THT_PITCH = 2.0
+"""mm between a through-hole part's pad centres."""
+HOLE_KEEPS = 0.5
+"""The hole clearance of the hole scenarios, mm: wider than a through-hole
+pad's copper reaches beyond its hole plus its clearance, so that its
+hole's rule is the one that binds."""
+
+
+def tht_pad(
+    pad_id: str,
+    net: str,
+    centre: Point2,
+    angle: float,
+    at: Point2,
+    *,
+    kind: PadKind = PadKind.PTH,
+    drill: float = THT_DRILL,
+    slot: Point2 = (0.0, 0.0),
+) -> Pad:
+    """A drilled pad of a part at `centre` turned `angle` degrees, anchored
+    at `at` in the part's frame, a round THT_PAD of copper there unless
+    unplated, its hole's `slot` given in the part's frame."""
+    position = turned(centre, angle, at)
+    shape = None if kind is PadKind.NPTH else Point(position).buffer(THT_PAD / 2)
+    ox, oy = turned((0.0, 0.0), angle, slot)
+    return Pad(pad_id, pad_id, net, kind, position, drill, shape, slot=(ox, oy))
+
+
+def tht_part(
+    ref: str, nets: tuple[str, str], centre: Point2 = PART_AT, angle: float = PART_TURN
+) -> tuple[Pad, Pad]:
+    """A through-hole part's two plated pads, of `nets`, at `centre` turned
+    `angle` degrees, pad 1 on its -x side."""
+    half = THT_PITCH / 2
+    return (
+        tht_pad(f"{ref}-1", nets[0], centre, angle, (-half, 0.0)),
+        tht_pad(f"{ref}-2", nets[1], centre, angle, (half, 0.0)),
+    )
+
+
+THT_FLOOR_Y = -0.92
+"""Where the track under `tht_part_over_track`'s route runs, mm: beyond its
+pads' copper clearance of it once the part lines up with its route, but
+within their holes' HOLE_KEEPS."""
+
+
+def tht_part_over_track() -> tuple[BodiesScenario, Track]:
+    """A through-hole part on the route of `part_in_route`, over a track of
+    net C along THT_FLOOR_Y, which it returns too: the route presses the
+    part's holes onto it."""
+    pads = tht_part("J1", ("A", "B"))
+    track = Track(
+        "c", "C", PAIR_WIDTH, LineString([(0.0, THT_FLOOR_Y), (10.0, THT_FLOOR_Y)])
+    )
+    board = BodyBoard.of(
+        body_board(pads, (track,)), [p.id for p in pads], hole_clearance=HOLE_KEEPS
+    )
+    p, q = (pad.position for pad in pads)
+    chains = (
+        board.chain("in", "A", (0.0, 0.0), p),
+        board.chain("out", "B", q, (10.0, 0.0)),
+    )
+    body = board.body("J1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+    scenario = BodiesScenario(
+        "tht-part-over-track",
+        chains,
+        (body,),
+        drawn=(pads,),
+        hole_clearance=HOLE_KEEPS,
+    )
+    return scenario, track
+
+
+MOUNT_DRILL = 0.6
+MOUNT_AT = (0.0, -0.9)
+"""Where a part's mounting hole lies in its frame, mm: below its pads."""
+MOUNT_SLOT = (0.0, -0.3)
+"""Half a slotted mounting hole's length, from its centre in the part's
+frame, mm: it runs toward what lies under it."""
+UNDER_MOUNT_Y = -1.7
+"""Where the track under a lined-up part's mounting hole runs, mm: within
+HOLE_KEEPS of the hole."""
+UNDER_SLOT_Y = -2.0
+"""Where the track under a lined-up part's slotted mounting hole runs, mm:
+beyond HOLE_KEEPS of its middle, within it of its lower end."""
+HOLE_UNDER = (5.0, -1.55)
+"""Where the hole under a lined-up part's mounting hole lies, mm: within
+hole-to-hole of it."""
+
+
+def part_with_mounting_hole(under: str, *, slot: bool = False) -> BodiesScenario:
+    """`part_in_route`'s part with an unplated mounting hole at MOUNT_AT,
+    slotted along MOUNT_SLOT with `slot`, its route pressing the hole onto
+    what lies `under` it once lined up: a "track" of net A, its pad 1's,
+    along UNDER_MOUNT_Y (UNDER_SLOT_Y for a slot), a "still hole" or a
+    "moving hole" of another body, which carries nothing, at HOLE_UNDER.
+    Each body's pads as drawn, its hole last."""
+    pads = part_0603("R1", ("A", "B"))
+    hole = tht_pad(
+        "R1-H",
+        "",
+        PART_AT,
+        PART_TURN,
+        MOUNT_AT,
+        kind=PadKind.NPTH,
+        drill=MOUNT_DRILL,
+        slot=MOUNT_SLOT if slot else (0.0, 0.0),
+    )
+    other = tht_pad(
+        "H2", "", HOLE_UNDER, 0.0, (0.0, 0.0), kind=PadKind.NPTH, drill=MOUNT_DRILL
+    )
+    y = UNDER_SLOT_Y if slot else UNDER_MOUNT_Y
+    track = Track("a", "A", PAIR_WIDTH, LineString([(0.0, y), (10.0, y)]))
+    own = (*pads, hole)
+    still = {"track": (), "still hole": (other,), "moving hole": (other,)}[under]
+    moving = [p.id for p in own] + ([other.id] if under == "moving hole" else [])
+    board = BodyBoard.of(
+        body_board((*own, *still), (track,) if under == "track" else ()),
+        moving,
+        hole_clearance=HOLE_KEEPS,
+    )
+    p, q = (pad.position for pad in pads)
+    chains = (
+        board.chain("in", "A", (0.0, 0.0), p),
+        board.chain("out", "B", q, (10.0, 0.0)),
+    )
+    bodies = [board.body("R1", own, (ChainEnd(0, True), ChainEnd(1, False)))]
+    drawn: list[tuple[Pad, ...]] = [own]
+    if under == "moving hole":
+        bodies.append(board.body("H2", (other,)))
+        drawn.append((other,))
+    return BodiesScenario(
+        f"mounting-hole-over-{under.replace(' ', '-')}",
+        chains,
+        tuple(bodies),
+        drawn=tuple(drawn),
+        hole_clearance=HOLE_KEEPS,
+    )
 
 
 SHAPE_SIZE = (0.4, 0.4)
