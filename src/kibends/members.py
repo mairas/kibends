@@ -27,6 +27,7 @@ from kibends.obstacles import core_field
 from kibends.pair_blocks import PairBlock
 from kibends.pairs import diff_pair_nets
 from kibends.seen import Seen
+from kibends.vias import StaticPad
 
 
 @dataclass(frozen=True, eq=False)
@@ -50,6 +51,10 @@ class Wall:
     stops: ObstacleField | None = None
     """What only stops it, there: its net's plated holes standing still
     (`obstacles.build_wall_stops`)."""
+    pair: StaticPad | None = None
+    """Where its pad takes part in the pairwise via term
+    (`via_pairs.ViaPairs`), on the one layer that counts holes, the pad as
+    the term takes it, as drawn: the wall carries it there."""
 
 
 @dataclass(frozen=True, eq=False)

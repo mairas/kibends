@@ -376,6 +376,7 @@ def wall_outline(
     hole_clearance: float,
     hole_to_hole: float | None,
     stops: ObstacleField | None = None,
+    pair: StaticPad | None = None,
 ) -> Outline:
     """The wall of `pad`'s hole on `layer` as an outline its body carries,
     of `net`, its pad's for a plated hole, else its own
@@ -383,7 +384,8 @@ def wall_outline(
     (`obstacles.build_wall_obstacles`): keeping `hole_clearance` from
     copper, and `hole_to_hole` from the other holes where given, on the one
     layer that counts them, stopped there by `stops`
-    (`obstacles.build_wall_stops`)."""
+    (`obstacles.build_wall_stops`) and carrying `pair`, the pad as the
+    pairwise via term takes it, where it takes part (`members.Wall.pair`)."""
     ends = pad.hole_ends
     return Outline(
         f"hole of pad {pad.name}",
@@ -392,7 +394,9 @@ def wall_outline(
         wall_geometry(ends, pad.drill),
         hole_clearance,
         field,
-        wall=Wall(pad.kind is not PadKind.NPTH, ends, pad.drill, hole_to_hole, stops),
+        wall=Wall(
+            pad.kind is not PadKind.NPTH, ends, pad.drill, hole_to_hole, stops, pair
+        ),
     )
 
 
@@ -1399,6 +1403,7 @@ class _Problem:
             for s in static_vias
             if any(s.via.shares_layer(via.given.via) for via in vias)
         ]
+        first_rigid = len(chains) + len(sections)
         pairs = ViaPairs(
             [via.given for via in vias],
             [via.apart for via in vias],
@@ -1407,6 +1412,11 @@ class _Problem:
             hole_clearance=hole_clearance,
             hole_to_hole=hole_to_hole,
             pads=static_pads,
+            carried=[
+                (i, m.centreline.points, m.wall.pair)
+                for i, m in enumerate(rigid, start=first_rigid)
+                if m.wall is not None and m.wall.pair is not None
+            ],
         )
         self.pairs = None if pairs.empty else pairs
         """The pairwise term (`via_pairs`); None without a pair, so that
@@ -1419,7 +1429,6 @@ class _Problem:
             [(e.chain, -1 if e.last else 0) for e in body.ends] for body in bodies
         ]
         """Per body, the chain ends it carries: the member and 0 or -1."""
-        first_rigid = len(chains) + len(sections)
         self.outlines: list[list[int]] = [[] for _ in bodies]
         """Per body, its rigid outlines by member."""
         for i, outline in enumerate(rigid, start=first_rigid):

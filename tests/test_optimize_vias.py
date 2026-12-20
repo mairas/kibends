@@ -33,6 +33,7 @@ from conftest import (
 )
 from distance_fields import BoolArray, Box, Disc, FloatArray, FreeSpace, Walls
 from scenarios import ViasScenario, selected
+from shapely import affinity
 from shapely.geometry import LineString, Point, box
 from shapely.geometry.base import BaseGeometry
 
@@ -3072,6 +3073,66 @@ class TestStaticPads:
 
         (via,) = result.vias
         assert math.dist(via.position, pad.position) > math.dist(start, pad.position)
+
+
+def carried_run(
+    given: ViaInput, pad: Pad, ground: bool | None
+) -> tuple[RunResult, Pad]:
+    """`given` with `pad`, of a body that carries nothing and stands
+    alone, which takes part in the pairwise term as a `ground` pad or not,
+    or with None not at all; and the pad where the run leaves it."""
+    board = scenarios.BodyBoard.of(scenarios.body_board((pad,)), [pad.id])
+    pairs = {} if ground is None else {pad.id: standing(pad, ground)}
+    body = board.body("J1", (pad,), pairs=pairs)
+    result = optimize_chains(
+        (far_chain(),),
+        RETURN_PARAMS,
+        replace(COARSE, max_iterations=100),
+        [given],
+        bodies=[body],
+        pair_gaps={},
+    )
+    (pose,) = result.bodies
+    c, s = math.cos(pose.angle), math.sin(pose.angle)
+    assert pad.shape is not None
+    shape = affinity.affine_transform(pad.shape, [c, -s, s, c, *pose.translation])
+    (x, y) = pose.apply(np.array([pad.position]))[0]
+    return result, replace(pad, position=(float(x), float(y)), shape=shape)
+
+
+class TestCarriedPads:
+    """A plated through-hole pad that moves with its footprint takes part
+    in the pairwise term where it lies, its copper kept clear of by the
+    members."""
+
+    def test_a_signal_pad_and_a_ground_via_draw_together(self) -> None:
+        pad = pth("p", "SIG", (0.0, 0.0))
+        start = (0.0, 3.0)
+        given = stitching("g", "GND", start)
+
+        result, moved = carried_run(given, pad, False)
+        alone, left = carried_run(given, pad, None)
+
+        (via,) = result.vias
+        (apart,) = alone.vias
+        drawn = math.dist(via.position, moved.position)
+        assert drawn < math.dist(apart.position, left.position) - PULLED_NEARER
+        assert moved.shape is not None
+        assert moved.shape.distance(Point(via.position)) >= (
+            given.via.diameter / 2 + scenarios.PAIR_CLEARANCE - INSIDE_TOLERANCE
+        )
+
+    def test_a_ground_pad_of_its_net_and_a_ground_via_spread_apart(self) -> None:
+        # The via starts just off the pad's copper, which, of its net, it
+        # may not cover, within the pad's repulsion.
+        pad = pth("p", "GND", (0.0, 2.0))
+        start = (0.0, 2.0 + PTH_COPPER / 2 + scenarios.VIA_DIAMETER / 2 + 0.1)
+
+        result, moved = carried_run(stitching("g", "GND", start), pad, True)
+
+        (via,) = result.vias
+        spread = math.dist(via.position, moved.position)
+        assert spread > math.dist(start, pad.position) + PULLED_NEARER
 
 
 BARRIER_PARAMS = replace(scenarios.PARAMS, repulsion=0.5)

@@ -48,7 +48,7 @@ from kibends.snapshot import (
     ViaZone,
     text_net,
 )
-from kibends.vias import ChainEnd, ViaInput
+from kibends.vias import ChainEnd, StaticPad, ViaInput
 
 ENVELOPE = 0.35
 """Clearance plus half track width, mm: the corner radius of inflated boxes."""
@@ -1204,9 +1204,10 @@ class BodyBoard:
             pad=pad,
         )
 
-    def wall(self, pad: Pad) -> Outline:
+    def wall(self, pad: Pad, pair: StaticPad | None = None) -> Outline:
         """The wall of drilled `pad`'s hole, in its field of the board,
-        stopped by its net's plated holes if plated."""
+        stopped by its net's plated holes if plated, carrying `pair` in the
+        pairwise via term."""
         plated = pad.kind is not PadKind.NPTH
         net = pad.net if plated else hole_net(pad.id)
         field = build_wall_obstacles(
@@ -1232,6 +1233,7 @@ class BodyBoard:
             hole_clearance=self.hole_clearance,
             hole_to_hole=HOLE_TO_HOLE,
             stops=stops,
+            pair=pair,
         )
 
     def body(
@@ -1245,11 +1247,13 @@ class BodyBoard:
         zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
         courtyard: Courtyard | None = None,
         fixed: Sequence[Courtyard] = (),
+        pairs: Mapping[str, StaticPad] = MappingProxyType({}),
     ) -> BodyInput:
         """A body of `pads`, their holes' walls and `graphics` carrying
         `ends`, each outline held by the `zones` of its net and each pad's
         stopped by its net's vias, and of `courtyard`, kept apart from the
-        `fixed` courtyards on its layer."""
+        `fixed` courtyards on its layer; each pad of `pairs`, by id, takes
+        part in the pairwise via term as its entry there says."""
         copper = [
             *((f"pad {p.name}", p.net, p.shape, True) for p in pads if p.shape),
             *((g.description, g.net, g.geometry, False) for g in graphics),
@@ -1258,7 +1262,7 @@ class BodyBoard:
             self.outline(name, net, geometry, zones=zones.get(net, ()), pad=pad)
             for name, net, geometry, pad in copper
         ]
-        outlines += [self.wall(p) for p in pads if p.drill > 0]
+        outlines += [self.wall(p, pairs.get(p.id)) for p in pads if p.drill > 0]
         if courtyard is not None:
             others = [c for c in fixed if c.layer == courtyard.layer]
             field = build_courtyard_obstacles(others)
