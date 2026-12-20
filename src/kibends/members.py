@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from shapely.geometry.base import BaseGeometry
 
 from kibends import _core
 from kibends.energy import BoolArray, EnergyParams, FloatArray
@@ -38,6 +39,10 @@ class RigidOutline(ChainInput):
     pair: tuple[str, float] | None = None
     """The other net of its diff pair and the gap it keeps from that net's
     copper; None where it keeps the netclass clearance."""
+    copper: BaseGeometry | None = None
+    """The polygons of its outline, which its rings bound with the others
+    of its body's copper of its net on its layer: what the start check
+    measures a point the outline holds against (`inside`)."""
 
 
 Member = ChainInput | PairBlock

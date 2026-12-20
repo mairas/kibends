@@ -27,7 +27,10 @@ carries those rings and the chain ends on its pads' connection points
 (`kibends_core::optimize::layout`). Its outlines keep their clearance
 from every other net's copper as the chains do: through each outline's
 static field (`obstacles.build_rigid_obstacles`) and through what the
-members and moving vias see of each other. Each body's result is its pose
+members and moving vias see of each other, and no burst ends with copper
+of another net, a moving via's centre or a hole wholly inside an outline
+that did not start there (`kibends_core::optimize::outlines`), since a
+ring of no width sees only copper near its edge. Each body's result is its pose
 as a rigid motion of the board frame, fitted from its drawn to its final
 outlines (`results.BodyResult`). Footprint copper takes no attraction,
 which pulls only between vias and plated through-hole pads.
@@ -51,6 +54,7 @@ import shapely
 from loguru import logger
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
+from shapely.geometry.polygon import orient
 
 from kibends import _core
 from kibends.bursts import (
@@ -232,9 +236,14 @@ class Outline:
 
     @property
     def rings(self) -> list[FloatArray]:
-        """Each ring of each of its polygons, closed, outer ring first."""
+        """Each ring of each of its polygons, closed, outer ring first, it
+        counterclockwise and its interior rings clockwise, so that the
+        rings wind around their copper once and around a hole not at all
+        (`kibends_core::optimize::outlines`)."""
         parts = shapely.get_parts(np.array([self.geometry], dtype=object))
-        polygons = [p for p in parts if isinstance(p, Polygon) and not p.is_empty]
+        polygons = [
+            orient(p) for p in parts if isinstance(p, Polygon) and not p.is_empty
+        ]
         return [
             np.asarray(ring.coords, dtype=float)
             for polygon in polygons
@@ -307,6 +316,7 @@ def _rigid_outlines(
                         outline.field,
                         body=b,
                         pair=pair,
+                        copper=outline.geometry,
                     )
                 )
     return rigid

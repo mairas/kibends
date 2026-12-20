@@ -520,8 +520,8 @@ class Inside:
     @property
     def other(self) -> typing.Optional[builtins.int]:
         r"""
-        The member or via of `InsideOf.MEMBER` and `InsideOf.VIA`, else
-        None.
+        The member or via of `InsideOf.MEMBER` and `InsideOf.VIA`, the
+        rigid member of `InsideOf.OUTLINE`, else None.
         """
 
 @typing.final
@@ -1337,6 +1337,16 @@ class InsideOf(enum.Enum):
     r"""
     What only stops a via: where its zones do not connect it, or its
     net's stops.
+    """
+    OUTLINE = ...
+    r"""
+    The copper of a moving outline, the rigid member `other`'s, which
+    holds the place whole.
+    """
+    COVERED = ...
+    r"""
+    Static copper, a hole or a board cutout the member's outline holds
+    a point of, the place.
     """
 
 def advance(problem: ProblemState, iteration: builtins.int, cap: builtins.int, gave_up: builtins.bool, expired: typing.Optional[collections.abc.Callable[[], builtins.bool]], burst: collections.abc.Callable[[Objective, numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], Revert], bursts.Burst], report: collections.abc.Callable[[FallbackNotice | AbnormalNotice | BurstNotice | StageNotice | OwingNotice | ProgressNotice], object]) -> tuple[builtins.str, builtins.int]:

@@ -591,6 +591,12 @@ pub enum InsideOf {
     /// What only stops a via: where its zones do not connect it, or its
     /// net's stops.
     Stops,
+    /// The copper of a moving outline, the rigid member `other`'s, which
+    /// holds the place whole.
+    Outline,
+    /// Static copper, a hole or a board cutout the member's outline holds
+    /// a point of, the place.
+    Covered,
 }
 
 /// A place where a problem's copper is inside a clearance
@@ -624,8 +630,8 @@ pub struct Inside {
     /// What it is inside the clearance of.
     #[pyo3(get)]
     against: InsideOf,
-    /// The member or via of `InsideOf.MEMBER` and `InsideOf.VIA`, else
-    /// None.
+    /// The member or via of `InsideOf.MEMBER` and `InsideOf.VIA`, the
+    /// rigid member of `InsideOf.OUTLINE`, else None.
     #[pyo3(get)]
     other: Option<usize>,
 }
@@ -641,6 +647,8 @@ impl Inside {
             state::Against::Member(i) => (InsideOf::Member, Some(i)),
             state::Against::Via(k) => (InsideOf::Via, Some(k)),
             state::Against::Stops => (InsideOf::Stops, None),
+            state::Against::Outline(i) => (InsideOf::Outline, Some(i)),
+            state::Against::Covered => (InsideOf::Covered, None),
         };
         Self {
             member,
