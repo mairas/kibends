@@ -62,17 +62,24 @@ footprints' take them; a candidate the footprints' judge fixes pins the
 chains at its pads again, so they are extracted and judged again until it
 fixes none (`_judged`). The bodies' start is judged by the optimizer's own
 start check on the problem built from them (`optimize.start_violations`):
-each footprint whose copper a place names, against anything but its own
-copper, stays fixed with that place for its reason, both where two start
-too close, and the run judges and builds again (`_crowded`), so that the
-start check that may refuse the run names no footprint's copper. Each
-footprint that moves is a body (`optimize.BodyInput`) of its pads and
-copper shapes, turning unless `SmoothOptions.turn_footprints` is off, and
+each footprint whose copper or courtyard a place names, against anything
+but its own, stays fixed with that place for its reason, both where two
+start too close, and the run judges and builds again (`_crowded`), so that
+the start check that may refuse the run names no footprint's copper. Each
+footprint that moves is a body (`optimize.BodyInput`) of its pads, copper
+shapes and courtyards (`snapshot.Courtyard`), turning unless
+`SmoothOptions.turn_footprints` is off, and
 carries the chain ends on its pads' anchors and connection points,
 pinned, a junction's all together, as a moving via carries those on its
 centre. A pad's outline keeps its own clearance where it has one, stays
 in the zones of its net that connect it, and keeps out of the rule areas
-that keep out pads. After optimizing, each is placed (`place`): its turn
+that keep out pads. Its courtyard on each side keeps COURTYARD_GAP from
+every other footprint's there, the moving ones' and those of every
+footprint that stays, fixed by a judge or never a candidate, which are its
+field (`obstacles.build_courtyard_obstacles`), and pushes them only within
+COURTYARD_RANGE beyond it; a footprint without a
+courtyard moves with its copper alone. After optimizing, each is placed
+(`place`): its turn
 snapped to 0.1° about its copper's centroid, the ends it carries on that
 pose, a pose that rounds to the drawn one leaving it and them as drawn;
 simplification sees its copper there, as it sees the moved vias where
@@ -165,6 +172,7 @@ from kibends.obstacles import (
     CompositeField,
     Obstacles,
     board_items,
+    build_courtyard_obstacles,
     build_obstacles,
     build_pad_keepouts,
     build_pair_obstacles,
@@ -179,6 +187,7 @@ from kibends.optimize import (
     Outline,
     Progress,
     StoppedInSetupError,
+    courtyard_outline,
     optimize_chains,
     rigid_outlines,
     start_violations,
@@ -207,6 +216,7 @@ from kibends.rules import Clearances, read_clearances
 from kibends.settings import Failed, Saved, Unreadable, settings_path
 from kibends.simplify import simplify_chains
 from kibends.snapshot import (
+    COURTYARD_LAYERS,
     FALLBACK_GROUND,
     Arc,
     BoardSnapshot,
@@ -1269,8 +1279,18 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
     clearance where it has one, stays in the zones of its net that connect
     it, is stopped by its net's vias standing still and keeps out of the
     rule areas keeping out pads (`obstacles.build_pad_keepouts`); outlines
-    of one layer, net and clearance share a field."""
+    of one layer, net and clearance share a field. Its courtyard on each
+    side is an outline too (`optimize.courtyard_outline`), whose field is
+    the courtyards there of every footprint that does not move."""
     clearances = read.clearances
+    courtyards = read.sources.whole.courtyards
+    moving_ids = {m.footprint.id for m in read.footprints}
+    yard_fields = {
+        layer: build_courtyard_obstacles(
+            c for c in courtyards if c.layer == layer and c.footprint not in moving_ids
+        )
+        for layer in {c.layer for c in courtyards}
+    }
     fields: dict[tuple[str, str, float | None], Obstacles] = {}
     stops: dict[tuple[str, str], Obstacles | None] = {}
     keepouts = {
@@ -1336,6 +1356,11 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
                 for g in snapshot.graphics
                 if g.owner == fp.id
             ]
+        outlines += [
+            courtyard_outline(c, yard_fields[c.layer])
+            for c in courtyards
+            if c.footprint == fp.id
+        ]
         bodies.append(
             BodyInput(
                 fp.reference, tuple(outlines), moving.ends, options.turn_footprints
@@ -1348,10 +1373,12 @@ def _crowded(
     read: _Read, built: _Built, options: SmoothOptions
 ) -> list[FixedFootprint]:
     """The moving footprints of `read` whose copper starts inside a
-    clearance, by the start check of the problem `built` makes
-    (`optimize.start_violations`), each fixed for the first place it names
-    in its copper, against anything but its own: both, where two start too
-    close."""
+    clearance, or whose courtyard starts overlapping another's, by the
+    start check of the problem `built` makes (`optimize.start_violations`),
+    each fixed for the first place it names in its copper or courtyard,
+    against anything but its own: both, where two start too close. The
+    reason quotes the place, which names the other footprint's copper or
+    courtyard."""
     if not built.bodies:
         return []
     layout = built.layout
@@ -1370,16 +1397,19 @@ def _crowded(
         static_pads=built.pads,
         arc_chords=arc_chords(read.arcs),
     )
+    courtyards = {c.description for c in read.sources.whole.courtyards}
     first: dict[int, str] = {}
     for violation in found:
-        for b in violation.bodies:
-            first.setdefault(b, violation.describe(read.frame))
-    return [
-        stays(
-            read.footprints[b].footprint,
-            f"its copper starts inside a clearance {place}",
+        what = (
+            "its courtyard starts overlapping another's"
+            if violation.subject in courtyards
+            else "its copper starts inside a clearance"
         )
-        for b, place in sorted(first.items())
+        for b in violation.bodies:
+            first.setdefault(b, f"{what} {violation.describe(read.frame)}")
+    return [
+        stays(read.footprints[b].footprint, reason)
+        for b, reason in sorted(first.items())
     ]
 
 
@@ -1436,14 +1466,17 @@ def _optimize(
 
 def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
     """`optimized` with each moving footprint of `read` placed
-    (`place.place`), the chain ends it carries on its placement."""
+    (`place.place`), the chain ends it carries on its placement, its turn
+    snapped about its copper, its courtyard left out."""
     built, run = optimized.built, optimized.run
     layout = built.layout
     pads = {p.id: p for snapshot in read.snapshots.values() for p in snapshot.pads}
     bodies = [
         Body(
             m.footprint,
-            shapely.union_all([o.geometry for o in given.outlines]),
+            shapely.union_all(
+                [o.geometry for o in given.outlines if o.layer not in COURTYARD_LAYERS]
+            ),
             frozenset(_nm(pads[i].position) for i in m.footprint.pad_ids if i in pads),
             laid_out.ends,
             pose,

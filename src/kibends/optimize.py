@@ -50,6 +50,15 @@ rigid motion of the board frame, fitted from its drawn to its final
 outlines (`results.BodyResult`). Footprint copper takes no attraction,
 which pulls only between vias and plated through-hole pads.
 
+A body's courtyard on each side is an outline of it too
+(`courtyard_outline`), on its courtyard layer, which holds no copper and
+which no via reaches, of a net of its footprint's own: so it sees the
+other bodies' courtyards there and, through its static field, those of
+the footprints standing still, kept COURTYARD_GAP apart by the same
+repulsion, checks and containment as copper outlines, and nothing else,
+its repulsion at the run's weight but over COURTYARD_RANGE beyond the
+gap in place of the run's range (`Outline.falloff_range`).
+
 Nothing in the energy keeps a chain's ends apart, so moving vias and
 bodies may shrink a chain whose ends they carry to nothing, as a fan-out
 whose via reaches its pad's anchor, or a chain between the pads of two
@@ -107,11 +116,14 @@ from kibends.members import (
 )
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
+    COURTYARD_GAP,
+    COURTYARD_RANGE,
     HOLE_CLEARANCE,
     HOLE_TO_HOLE,
     ChainCentreline,
     containment,
     core_field,
+    courtyard_net,
 )
 from kibends.pair_blocks import Hold, PairBlock, PairInput, pair_block
 from kibends.pairs import complementary_net
@@ -126,7 +138,7 @@ from kibends.results import (
     ViaResult,
 )
 from kibends.seen import Seen, ViaSight
-from kibends.snapshot import ViaZone
+from kibends.snapshot import Courtyard, ViaZone
 from kibends.via_moves import FreeDistances, MovingVias
 from kibends.via_pairs import ViaPairs
 from kibends.vias import ChainEnd, StaticPad, StaticVia, ViaInput
@@ -232,8 +244,9 @@ def stalled(
 class Outline:
     """Copper of a footprint on one layer that its body carries: a pad's,
     a copper shape's or a copper text's polygons, as KiCad gives them, in
-    the board frame. Each ring of each polygon, outer and interior, is a
-    rigid member of the run (`members.RigidOutline`)."""
+    the board frame, or its courtyard on its courtyard layer
+    (`courtyard_outline`). Each ring of each polygon, outer and interior,
+    is a rigid member of the run (`members.RigidOutline`)."""
 
     description: str
     net: str
@@ -268,6 +281,10 @@ class Outline:
     each pad judged apart, as a pad standing still alone stops a moving via
     of its net (`obstacles.own_net_stops`); a copper shape or text it may,
     though a pad of its net lies on its body and layer."""
+    falloff_range: float | None = None
+    """The range its repulsion falls off over, mm, against its field and
+    the other members alike, at the run's weight; None for the run's
+    (`EnergyParams.falloff_range`). A courtyard's is COURTYARD_RANGE."""
 
     @property
     def stops(self) -> ObstacleField | None:
@@ -290,6 +307,24 @@ class Outline:
             for polygon in polygons
             for ring in (polygon.exterior, *polygon.interiors)
         ]
+
+
+def courtyard_outline(courtyard: Courtyard, field: ObstacleField) -> Outline:
+    """`courtyard` as an outline its body carries on its layer, of its
+    footprint's own net (`obstacles.courtyard_net`), so that it sees every
+    other footprint's courtyard there and no copper, kept COURTYARD_GAP
+    from them and pushing them only within COURTYARD_RANGE beyond it, in
+    `field`, the courtyards standing still there
+    (`obstacles.build_courtyard_obstacles`)."""
+    return Outline(
+        courtyard.description,
+        courtyard_net(courtyard.footprint),
+        courtyard.layer,
+        courtyard.outline,
+        COURTYARD_GAP,
+        field,
+        falloff_range=COURTYARD_RANGE,
+    )
 
 
 @dataclass(frozen=True)
@@ -371,6 +406,7 @@ def rigid_outlines(
                     stops=stops,
                     own_net=own_net,
                     pad=pad,
+                    falloff_range=outline.falloff_range,
                 )
             )
     return rigid

@@ -374,6 +374,9 @@ in another order."""
 POSITION_ROUND_OFF = 1e-9
 """Float rounding between a position or a distance (mm), or a unit
 direction, and the same one computed another way."""
+PRESSED = 0.05
+"""How far beyond their clearance a part's copper or courtyard and what is
+pressed against it end, at most, mm."""
 NM_ROUNDING = math.sqrt(2) / NM_PER_MM
 """mm a distance between committed copper may differ from the drawn one:
 KiCad rounds each end to whole nanometres, which moves it by at most
@@ -911,6 +914,19 @@ def kipy_rectangle(
     r.bottom_right = vec(*bottom_right)
     r.proto.shape.rectangle.corner_radius.value_nm = nm(corner_radius)
     return _drawn(r, layer, width, "", shape_id, filled)
+
+
+def kipy_board_polygon(
+    *outlines: Sequence[tuple[float, float]],
+    layer: BL.ValueType = BL.BL_F_Cu,
+    width: float = 0.05,
+    shape_id: str = "polygon",
+) -> kbt.BoardPolygon:
+    """A drawn polygon of one part per outline, mm."""
+    p = kbt.BoardPolygon()
+    for outline in outlines:
+        p.polygons.append(kipy_polygon(outline))
+    return _drawn(p, layer, width, "", shape_id)
 
 
 def kipy_bezier(shape_id: str = "bezier") -> kbt.BoardBezier:

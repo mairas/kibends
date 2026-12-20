@@ -12,6 +12,7 @@ import scenarios
 from conftest import (
     NM_ROUNDING,
     POSITION_ROUND_OFF,
+    PRESSED,
     REPORTED,
     STRAIGHT_TOLERANCE,
     off_straight,
@@ -25,7 +26,12 @@ from kibends.bursts import OptimizerSettings
 from kibends.chain import NM_PER_MM
 from kibends.energy import EnergyParams
 from kibends.inside import Violation
-from kibends.obstacles import EDGE_CLEARANCE, HOLE_CLEARANCE
+from kibends.obstacles import (
+    COURTYARD_GAP,
+    COURTYARD_RANGE,
+    EDGE_CLEARANCE,
+    HOLE_CLEARANCE,
+)
 from kibends.optimize import (
     MIN_TRACK_LENGTH,
     BodyInput,
@@ -35,7 +41,16 @@ from kibends.optimize import (
 )
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, RunResult, Termination
-from kibends.snapshot import Pad, PadKind, Track, Via, ViaZone, zone_unions
+from kibends.snapshot import (
+    COURTYARD_LAYERS,
+    Courtyard,
+    Pad,
+    PadKind,
+    Track,
+    Via,
+    ViaZone,
+    zone_unions,
+)
 from kibends.vias import ViaInput
 
 COARSE = OptimizerSettings(spacing=0.3, settled_change=0.003, burst_maxiter=30)
@@ -45,9 +60,6 @@ DEFAULTS = smooth_options(SmoothValues())
 ANGLE_TOLERANCE = math.radians(0.05)
 """How far from where its chains turn it a part that nothing else holds
 ends, radians: half the 0.1° step KiCad's footprint angle is snapped to."""
-PRESSED = 0.05
-"""How far beyond their clearance copper of a part and copper pressed
-against it end, at most, mm."""
 TRACK_KEEPS = scenarios.PAIR_CLEARANCE + scenarios.PAIR_WIDTH / 2
 """How far a pad keeps from the centreline of a track of another net, mm."""
 GAP_KEEPS = scenarios.DP_GAPS["D_P"] + scenarios.PAIR_WIDTH / 2
@@ -1230,3 +1242,210 @@ def overlap(pad: BaseGeometry, centre: tuple[float, float] | np.ndarray) -> floa
     at = Point(centre)
     distance = pad.boundary.distance(at)
     return (-distance if pad.contains(at) else distance) - VIA_RADIUS
+
+
+def courtyards_at_end(
+    result: RunResult, scenario: BodiesScenario
+) -> list[BaseGeometry]:
+    """Each body's courtyard where the run leaves it, in body order."""
+    return [
+        moved(pose, outline.geometry)
+        for pose, body in zip(result.bodies, scenario.bodies, strict=True)
+        for outline in body.outlines
+        if outline.layer in COURTYARD_LAYERS
+    ]
+
+
+def tiny_part(
+    board: BodyBoard,
+    ref: str,
+    net: str,
+    at: tuple[float, float],
+    yard: BaseGeometry,
+    *,
+    ends: tuple[ChainEnd, ...] = (),
+    fixed: tuple[Courtyard, ...] = (),
+) -> BodyInput:
+    """A part of one SMALL_PAD pad of `net` at `at` and courtyard `yard`."""
+    pad = scenarios.big_pad(f"{ref}-1", net, at, scenarios.SMALL_PAD)
+    yards = Courtyard(ref, ref, "F.CrtYd", yard)
+    return board.body(ref, (pad,), ends, courtyard=yards, fixed=fixed)
+
+
+BIG_YARD = box(-1.0, -2.0, 4.0, 2.0)
+"""A large part's courtyard, its one pad at its left end."""
+SMALL_YARD = box(6.7, -0.3, 7.3, 0.3)
+"""A small part's courtyard about its pad at (7, 0)."""
+STOP = (-1.2, 0.0)
+"""Where a pad of another net stands 0.4 mm left of the large part's pad."""
+
+
+def small_part_into_big(*, fixed: bool) -> BodiesScenario:
+    """A small part at (7, 0) whose chain of net B, from (2, 0) inside a
+    large part's courtyard, pulls it in; the large part, of one pad of net
+    A at (-0.5, 0), moves too unless `fixed`, only translating, a pad of
+    net C at STOP stopping it from sliding away."""
+    big = scenarios.big_pad("R1-1", "A", (-0.5, 0.0), scenarios.SMALL_PAD)
+    small = scenarios.big_pad("R2-1", "B", (7.0, 0.0), scenarios.SMALL_PAD)
+    stop = scenarios.big_pad("U1-1", "C", STOP, scenarios.SMALL_PAD)
+    board = BodyBoard.of(
+        scenarios.body_board((big, small, stop)),
+        [small.id, *(() if fixed else (big.id,))],
+    )
+    chain = board.chain("in", "B", (2.0, 0.0), (7.0, 0.0))
+    big_yard = Courtyard("R1", "R1", "F.CrtYd", BIG_YARD)
+    still = (big_yard,) if fixed else ()
+    small_body = tiny_part(
+        board, "R2", "B", (7.0, 0.0), SMALL_YARD, ends=(ChainEnd(0, True),), fixed=still
+    )
+    big_body = board.body("R1", (big,), courtyard=big_yard, turns=False)
+    bodies = (small_body,) if fixed else (small_body, big_body)
+    return BodiesScenario("small-part-into-big", (chain,), bodies, fixed=still)
+
+
+def plus_sign(*, fixed: bool) -> BodiesScenario:
+    """Two parts whose courtyards cross as a plus sign, no corner of either
+    inside the other, R2 standing still if `fixed`."""
+    across = box(-2.0, -0.2, 2.0, 0.2)
+    down = box(-0.2, -2.0, 0.2, 2.0)
+    first = scenarios.big_pad("R1-1", "A", (-1.5, 0.0), scenarios.SMALL_PAD)
+    second = scenarios.big_pad("R2-1", "B", (0.0, 1.5), scenarios.SMALL_PAD)
+    board = BodyBoard.of(
+        scenarios.body_board((first, second)),
+        [first.id, *(() if fixed else (second.id,))],
+    )
+    still = (Courtyard("R2", "R2", "F.CrtYd", down),) if fixed else ()
+    bodies = [tiny_part(board, "R1", "A", (-1.5, 0.0), across, fixed=still)]
+    if not fixed:
+        bodies.append(tiny_part(board, "R2", "B", (0.0, 1.5), down))
+    return BodiesScenario("plus-sign", (), tuple(bodies), fixed=still)
+
+
+def side_by_side(gap: float) -> BodiesScenario:
+    """Two parts of one SMALL_PAD pad of net A each, which nothing pulls,
+    the second's SMALL_YARD courtyard `gap` right of the first's, at the
+    default repulsion: only their courtyards see each other."""
+    width = SMALL_YARD.bounds[2] - SMALL_YARD.bounds[0]
+    at = (7.0, 0.0)
+    beside = (at[0] + width + gap, at[1])
+    first = scenarios.big_pad("R1-1", "A", at, scenarios.SMALL_PAD)
+    second = scenarios.big_pad("R2-1", "A", beside, scenarios.SMALL_PAD)
+    board = BodyBoard.of(scenarios.body_board((first, second)), [first.id, second.id])
+    bodies = (
+        tiny_part(board, "R1", "A", at, SMALL_YARD),
+        tiny_part(
+            board, "R2", "A", beside, affinity.translate(SMALL_YARD, width + gap)
+        ),
+    )
+    params = replace(scenarios.PARAMS, repulsion=1.0)
+    return BodiesScenario("side-by-side", (), bodies, params=params)
+
+
+class TestCourtyards:
+    def test_courtyards_beyond_their_range_push_no_part(self) -> None:
+        result = run(side_by_side(COURTYARD_GAP + 1.2 * COURTYARD_RANGE))
+
+        assert result.bodies == (BodyResult(0.0, (0.0, 0.0)),) * 2
+
+    def test_courtyards_within_their_range_push_both_parts_apart(self) -> None:
+        gap = COURTYARD_GAP + COURTYARD_RANGE / 2
+        scenario = side_by_side(gap)
+
+        result = run(scenario)
+
+        first, second = courtyards_at_end(result, scenario)
+        assert all(pose != BodyResult(0.0, (0.0, 0.0)) for pose in result.bodies)
+        assert first.distance(second) > gap
+
+    def test_two_parts_pulled_together_end_the_gap_apart(self) -> None:
+        scenario = scenarios.courtyard_parts()
+
+        result = run(scenario)
+
+        first, second = courtyards_at_end(result, scenario)
+        distance = first.distance(second)
+        assert distance >= COURTYARD_GAP - NM_ROUNDING
+        assert distance < COURTYARD_GAP + PRESSED
+
+    def test_a_part_turns_and_stops_at_a_fixed_part_s_courtyard(self) -> None:
+        scenario = scenarios.courtyard_parts(fixed=True)
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        (yard,) = courtyards_at_end(result, scenario)
+        (still,) = scenario.fixed
+        distance = yard.distance(still.outline)
+        assert abs(pose.angle) > math.radians(scenarios.PART_TURN / 2)
+        assert distance >= COURTYARD_GAP - NM_ROUNDING
+        assert distance < COURTYARD_GAP + PRESSED
+
+    def test_a_front_and_a_back_courtyard_overlap_freely(self) -> None:
+        scenario = scenarios.courtyard_parts(back=True)
+
+        result = run(scenario)
+
+        front, back = courtyards_at_end(result, scenario)
+        assert front.intersection(back).area > 0.1
+
+    @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "moving"])
+    def test_a_small_part_is_not_left_inside_a_large_part_s_courtyard(
+        self, fixed: bool
+    ) -> None:
+        scenario = small_part_into_big(fixed=fixed)
+
+        result = run(scenario)
+
+        small, *rest = courtyards_at_end(result, scenario)
+        (big,) = rest or [scenario.fixed[0].outline]
+        assert small.distance(big) >= COURTYARD_GAP - NM_ROUNDING
+        assert not big.contains(small)
+
+    def test_two_moving_courtyards_crossing_as_a_plus_start_too_close(
+        self,
+    ) -> None:
+        found = start_of(plus_sign(fixed=False))
+
+        assert found
+        assert {v.bodies for v in found} == {frozenset({0, 1})}
+        assert {(v.subject, v.obstacle) for v in found} <= {
+            ("courtyard of R1", "courtyard of R2"),
+            ("courtyard of R2", "courtyard of R1"),
+        }
+
+    def test_a_courtyard_crossing_a_fixed_one_as_a_plus_starts_too_close(
+        self,
+    ) -> None:
+        found = start_of(plus_sign(fixed=True))
+
+        assert found
+        assert {(v.subject, v.obstacle, v.bodies) for v in found} == {
+            ("courtyard of R1", "courtyard of R2", frozenset({0}))
+        }
+
+    @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "moving"])
+    def test_a_courtyard_holding_another_whole_starts_too_close(
+        self, fixed: bool
+    ) -> None:
+        big = scenarios.big_pad("R1-1", "A", (-0.5, 0.0), scenarios.SMALL_PAD)
+        small = scenarios.big_pad("R2-1", "B", (2.0, 0.0), scenarios.SMALL_PAD)
+        board = BodyBoard.of(
+            scenarios.body_board((big, small)),
+            [big.id, *(() if fixed else (small.id,))],
+        )
+        inner = Courtyard("R2", "R2", "F.CrtYd", box(1.7, -0.3, 2.3, 0.3))
+        outer = Courtyard("R1", "R1", "F.CrtYd", BIG_YARD)
+        bodies = [board.body("R1", (big,), courtyard=outer, fixed=(inner,) * fixed)]
+        if not fixed:
+            bodies.append(board.body("R2", (small,), courtyard=inner))
+
+        found = start_of(BodiesScenario("held", (), tuple(bodies)))
+
+        # Moving, the small courtyard's ring is held by the large one's;
+        # fixed, the large ring holds the small courtyard of its field.
+        expected = (
+            ("courtyard of R1", "courtyard of R2", frozenset({0}))
+            if fixed
+            else ("courtyard of R2", "courtyard of R1", frozenset({0, 1}))
+        )
+        assert {(v.subject, v.obstacle, v.bodies) for v in found} == {expected}

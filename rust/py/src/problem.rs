@@ -184,9 +184,11 @@ impl Member {
     /// carries whole, a ring of the pad numbered `pad`, if given, keeping
     /// `pair`'s gap, if given, from copper of its other net, stopped by
     /// `stops`, if given, and its pad not covering the vias of its net
-    /// `own_net` holds, if given (`kibends_core::members::Rigid`).
+    /// `own_net` holds, if given (`kibends_core::members::Rigid`). Its
+    /// repulsion falls off over `falloff_range`, if given, else over the
+    /// run's range (`kibends_core::members::Member::falloff_range`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None, own_net = None, pad = None))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None, own_net = None, pad = None, falloff_range = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -205,6 +207,7 @@ impl Member {
         stops: Option<FieldArg>,
         own_net: Option<FieldArg>,
         pad: Option<usize>,
+        falloff_range: Option<f64>,
     ) -> PyResult<Self> {
         let parts = if section.is_some() { 2 } else { 1 };
         if body.is_none() && pair.is_some() {
@@ -253,6 +256,7 @@ impl Member {
                     stops: stops.map(|s| s.0),
                     own_net: own_net.map(|s| s.0),
                 }),
+                falloff_range,
             },
         })
     }

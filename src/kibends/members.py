@@ -3,9 +3,10 @@ each other and their summed energy are Rust's (`kibends._core.Members`;
 their design is in `kibends_core::members` and `kibends_core::seen`).
 
 A `Member` is a chain, a coupled section as its centreline, or a rigid
-outline of a moving footprint's copper (`RigidOutline`). The others
-see a chain as itself and a section as its two tracks (`shown`), laid one
-after another, then each via's centre twice. `core_members`
+outline of a moving footprint's copper or courtyard (`RigidOutline`),
+a courtyard's on its courtyard layer (`optimize.courtyard_outline`). The
+others see a chain as itself and a section as its two tracks (`shown`),
+laid one after another, then each via's centre twice. `core_members`
 reads the members once into the Rust `Members`, which gives what each
 member sees of the others (`seen_parts`) and their summed energy
 (`members_energy`).
@@ -54,6 +55,9 @@ class RigidOutline(ChainInput):
     """The pad whose copper it rings, by a number its pad's other rings
     share and no other pad's, which a via of its net may not overlap
     (`optimize.Outline.pad`); None for a copper shape's or text's."""
+    falloff_range: float | None = None
+    """The range its repulsion falls off over, mm, None for the run's
+    (`optimize.Outline.falloff_range`)."""
 
 
 Member = ChainInput | PairBlock
@@ -99,7 +103,8 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
     section's offset, its bend-radius limit and spacing, which set its fold
     length, and, `hinged`, its bend-radius hinge; the width it weighs as
     (`ChainCentreline.weighs_as`); a rigid outline's body and pair gap,
-    what only stops it and its net's vias it may not cover."""
+    what only stops it, its net's vias it may not cover and its repulsion's
+    range."""
     own, ignored = viewer_of(member)
     body = body_of(member)
     section: _core.PairOffset | None = None
@@ -128,6 +133,7 @@ def core_member(member: Member, *, hinged: bool = True) -> _core.Member:
         _core_of(member.stops if isinstance(member, RigidOutline) else None),
         _core_of(member.own_net if isinstance(member, RigidOutline) else None),
         member.pad if isinstance(member, RigidOutline) else None,
+        member.falloff_range if isinstance(member, RigidOutline) else None,
     )
 
 

@@ -491,6 +491,7 @@ mod tests {
             clearance: CLEARANCE,
         };
         Member {
+            falloff_range: None,
             layer: layer.into(),
             viewer: trace.clone(),
             ignored: vec![net.into()],

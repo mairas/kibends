@@ -52,9 +52,13 @@ impl SmoothAnswer {
 }
 
 /// The direction away from a segment along `along` at `offset` from it;
-/// its normal, a quarter turn of its tangent, on the segment. Scaled by the
-/// reciprocal of the length, as numpy divides a complex number by a real
-/// one, which differs from dividing in the last bit.
+/// on the segment, its normal on its right, a quarter turn of its tangent
+/// from +x toward -y. A rigid member's ring winds with its copper on its
+/// left (`optimize.Outline.rings`), so on its edge this points out of its
+/// copper, the way the clearance pushes what touches it; a track has no
+/// side. Scaled by the reciprocal of the length, as numpy divides a
+/// complex number by a real one, which differs from dividing in the last
+/// bit.
 pub fn unit_gradient(offset: V2, length: f64, along: V2) -> V2 {
     if length >= DEGENERATE_DISTANCE {
         let scale = 1.0 / length;
@@ -63,7 +67,7 @@ pub fn unit_gradient(offset: V2, length: f64, along: V2) -> V2 {
     let norm = along.hypot();
     if norm > 0.0 {
         let scale = 1.0 / norm;
-        V2::new(-along.y * scale, along.x * scale)
+        V2::new(along.y * scale, -along.x * scale)
     } else {
         FALLBACK_DIRECTION
     }
@@ -593,10 +597,10 @@ mod tests {
     }
 
     #[test]
-    fn a_point_on_a_segment_takes_its_normal() {
+    fn a_point_on_a_segment_takes_its_normal_on_its_right() {
         assert_eq!(
             unit_gradient(V2::default(), 0.0, V2::new(2.0, 0.0)),
-            V2::new(-0.0, 1.0)
+            V2::new(0.0, -1.0)
         );
         assert_eq!(
             unit_gradient(V2::default(), 0.0, V2::default()),

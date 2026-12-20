@@ -64,6 +64,11 @@ KiCad's DRC counts it, but each copper text item reads with a net of its
 own that no other copper shares, not even another text (`text_net`), and
 a zone with no net connects nothing (`_zone_net`).
 
+Given footprints, the read also records every footprint's courtyard on
+each side (`Courtyard`), its shapes on F.CrtYd or B.CrtYd joined into
+closed outlines as the Edge.Cuts outline is; one that does not close is
+left out, logged at debug (`_courtyards`).
+
 The same read records the copper layers each net's zones cover
 (`zone_layers`, rule areas left out) and the nets with zones, vias or pads
 (`copper_nets`). From these `BoardSnapshot.ground_nets` resolves the
@@ -142,6 +147,7 @@ from kibends.chain import (
 from kibends.coords import UserFrame
 
 EDGE_CUTS = "Edge.Cuts"
+COURTYARD_LAYERS = ("F.CrtYd", "B.CrtYd")
 DEFAULT_NETCLASS = "Default"
 # KiCad's built-in Default netclass clearance, for a project that reports none.
 FALLBACK_CLEARANCE = 0.2
@@ -527,6 +533,24 @@ class Footprint:
         return tuple(i for i, layer in self.shape_layers.items() if _is_copper(layer))
 
 
+@dataclass(frozen=True, eq=False)
+class Courtyard:
+    """A footprint's courtyard on one side, as drawn on F.CrtYd or B.CrtYd,
+    in the board frame."""
+
+    footprint: str
+    """The id of the footprint it is drawn in."""
+    reference: str
+    layer: str
+    outline: BaseGeometry
+    """A polygon or several, its closed loops nested even-odd as the board
+    outline's are (`outline_from_edge_paths`)."""
+
+    @property
+    def description(self) -> str:
+        return f"courtyard of {self.reference}"
+
+
 def _is_copper(layer: str) -> bool:
     return is_copper_layer(layer_from_canonical_name(layer))
 
@@ -680,6 +704,9 @@ class BoardSnapshot:
     """By id of each pad of those footprints: the copper zones of its net
     that may connect to it (`_pad_zones`); empty when none does."""
     edge_arcs: EdgeArcs = NO_EDGE_ARCS
+    courtyards: tuple[Courtyard, ...] = ()
+    """Every footprint's courtyards on the board, selected or not, when the
+    read was given footprints (`_courtyards`); empty otherwise."""
 
     @classmethod
     def read(
@@ -706,8 +733,9 @@ class BoardSnapshot:
         when the caller has read them already. `moved_tracks` are the ids of the
         tracks a run would move to another copper layer, for
         `moved_zones`. For `selected_footprints` (`Selection.footprints`)
-        it also reads every copper layer they have copper on, and records
-        each (`footprints`)."""
+        it also reads every copper layer they have copper on, records each
+        (`footprints`), and reads every footprint's courtyards
+        (`courtyards`)."""
         enabled = (
             set(board.get_enabled_layers())
             if every_copper_layer or selected_footprints
@@ -828,6 +856,7 @@ class BoardSnapshot:
             moved_zones=_moved_zones(zone_regions, all_tracks, moved_tracks),
             footprints={f.id: f for f in candidates},
             pad_zones=_pad_zones(zone_regions, pads_by_layer, candidates),
+            courtyards=_courtyards(footprints) if candidates else (),
         )
 
     @cached_property
@@ -1001,6 +1030,31 @@ def _read_footprints(
         _footprint_record(m, m.id.value in grouped, m.id.value in own, enabled)
         for m in messages
     ]
+
+
+def _courtyards(footprints: Iterable[kbt.FootprintInstance]) -> tuple[Courtyard, ...]:
+    """The courtyard of each of `footprints` on each side it draws one,
+    its shapes there joined end to end as the board outline's are
+    (`read_edge_paths`). A courtyard that does not close is left out and
+    logged: KiCad's DRC reports it as malformed."""
+    found: list[Courtyard] = []
+    for f in footprints:
+        reference = f.reference_field.text.value
+        paths: dict[str, list[list[Point2]]] = {}
+        for shape in f.definition.shapes:
+            layer = canonical_name(shape.layer)
+            if layer in COURTYARD_LAYERS:
+                paths.setdefault(layer, []).extend(_edge_paths(shape))
+        for layer, drawn in paths.items():
+            if not edge_paths_closed(drawn):
+                logger.debug(
+                    f"Ignoring the courtyard of {reference} on {layer}: "
+                    "its outline does not close"
+                )
+                continue
+            outline = outline_from_edge_paths(drawn)
+            found.append(Courtyard(f.id.value, reference, layer, outline))
+    return tuple(found)
 
 
 def _footprint_record(
@@ -2239,6 +2293,7 @@ def _edge_paths(shape: kbt.BoardShape) -> list[list[Point2]]:
             ]
         case _:
             logger.warning(
-                f"Ignoring unsupported Edge.Cuts shape {type(shape).__name__}"
+                f"Ignoring unsupported {canonical_name(shape.layer)} shape "
+                f"{type(shape).__name__}"
             )
             return []

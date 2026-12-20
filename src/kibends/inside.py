@@ -63,6 +63,15 @@ of its net on its layer (`RigidOutline.copper`): a point inside it, by
 more than START_TOLERANCE, is as deep inside the clearance as the two
 keep plus its depth in the copper.
 
+A moving footprint's courtyard is such a ring too, on its courtyard layer,
+keeping `obstacles.COURTYARD_GAP` from the other courtyards there, and the
+courtyard of a footprint standing still an obstacle of their fields. A
+place between two courtyards is judged as KiCad's DRC judges them, by
+overlap (`_overlapping`): two that cross, or one held whole by another,
+are a place, each named for its footprint (`snapshot.Courtyard.description`);
+two that only touch, or lie within the gap, start, and the bursts take
+them no nearer, as copper within START_TOLERANCE starts.
+
 `optimize.optimize_chains` raises `InsideClearanceError` naming each place
 (`Violation`); `run.run_smooth` gives it the run's frame, in which its
 message prints positions, and the free vias the run added, which its
@@ -99,7 +108,7 @@ from kibends.obstacles import (
     via_via_inflation,
 )
 from kibends.pair_blocks import PairBlock
-from kibends.snapshot import Arc, circle_centre
+from kibends.snapshot import COURTYARD_LAYERS, Arc, circle_centre
 from kibends.vias import ViaInput
 
 INSIDE_MESSAGE = (
@@ -447,7 +456,8 @@ def violations(
     from the chord it lies along (`Chord.allowance`), and one inside by no
     more than START_TOLERANCE is left out. A point a moving outline holds
     whole is judged by the outline's copper (`_in_outline`, `_covered`).
-    Each place names the bodies whose copper it involves
+    A place between two courtyards is one only where they overlap
+    (`_overlapping`). Each place names the bodies whose copper it involves
     (`Violation.bodies`)."""
     clearance_of = {v.via.net: v.clearance for v in vias}
     named = (
@@ -459,12 +469,40 @@ def violations(
     # them.
     unique: dict[tuple[str, str, Point2], Violation] = {}
     for v, inside in named:
-        if v is not None:
+        if v is not None and _overlapping(v, inside, members):
             unique.setdefault(
                 (v.subject, v.obstacle, v.at),
                 replace(v, bodies=_bodies(inside, members)),
             )
     return list(unique.values())
+
+
+def _overlapping(
+    violation: Violation, inside: _core.Inside, members: Sequence[Member]
+) -> bool:
+    """Whether `violation`, the place `inside` names, counts: one between
+    a moving courtyard and another, moving or the item of its field the
+    place names, only where their interiors meet, as where they cross or
+    one holds the other; any other place always."""
+    member = None if inside.member is None else members[inside.member]
+    if not isinstance(member, RigidOutline) or member.layer not in COURTYARD_LAYERS:
+        return True
+    assert member.copper is not None
+    if inside.against in (_core.InsideOf.MEMBER, _core.InsideOf.OUTLINE):
+        assert inside.other is not None
+        other = members[inside.other]
+        assert isinstance(other, RigidOutline) and other.copper is not None
+        against = other.copper
+    else:
+        against = shapely.union_all(
+            [
+                item.geometry
+                for static in _statics(member.field)
+                for item in static.items
+                if item.description == violation.obstacle
+            ]
+        )
+    return bool(shapely.relate_pattern(member.copper, against, "T********"))
 
 
 def _bodies(inside: _core.Inside, members: Sequence[Member]) -> frozenset[int]:
