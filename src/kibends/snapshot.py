@@ -59,7 +59,7 @@ clearance is that gap instead (`pair_gaps`), as KiCad's DRC applies it.
 
 A pad's drill is a capsule, as KiCad builds a hole: the segment between
 the centres of its round ends, inflated by half its width (`Pad.drill`,
-`Pad.slot`). A round drill is one of no length; a slot is turned with
+`Pad.slot`). A round drill is one of no length; a slot is rotated with
 its pad (`_drill`).
 
 Copper of no net reads with the empty net name and counts as one net, as
@@ -1512,8 +1512,8 @@ def _read_pads(
 def _drill(padstack: kbt.PadStack) -> tuple[float, Point2]:
     """A pad's drill as a capsule (`Pad.drill`, `Pad.slot`), as KiCad's
     `PAD::BuildEffectiveShapes` builds its hole: a round drill's diameter is
-    its x size, and a slot's segment runs along its long axis, turned with
-    the pad as `RotatePoint` turns it, anticlockwise on screen with y down."""
+    its x size, and a slot's segment runs along its long axis, rotated with
+    the pad as `RotatePoint` rotates it, anticlockwise on screen with y down."""
     size = padstack.drill.diameter
     x = size.x
     y = x if padstack.drill.shape == DrillShape.DS_CIRCLE else size.y

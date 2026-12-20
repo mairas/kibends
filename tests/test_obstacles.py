@@ -214,8 +214,8 @@ class TestObstacleSet:
         (hole,) = obstacles.items
         assert hole.geometry.equals(Point(5, 5))
 
-    def test_a_slot_is_a_capsule_turned_with_its_pad(self) -> None:
-        # 0.6 x 1.7 mm, long along the pad's y, turned 90 degrees: along x.
+    def test_a_slot_is_a_capsule_rotated_with_its_pad(self) -> None:
+        # 0.6 x 1.7 mm, long along the pad's y, rotated 90 degrees: along x.
         fake = FakeBoard(
             pads=[
                 kipy_pad(

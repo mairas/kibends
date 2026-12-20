@@ -9258,7 +9258,7 @@ def part_board(
 DRILL = 0.3
 """mm, the drill of a drilled `part_board`'s pads."""
 SLANTED = (10.0, -3.0)
-"""An end of `part_board`'s route that turns the part."""
+"""An end of `part_board`'s route that rotates the part."""
 BEND = (2.0, 2.5)
 """Where a bent `part_board` route bends."""
 
@@ -9379,16 +9379,16 @@ class TestMoveFootprints:
         assert "INFO Dry run: nothing committed" in "".join(log)
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_held_from_turning_the_part_keeps_its_angle(
+    def test_held_from_rotating_the_part_keeps_its_angle(
         self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
     ) -> None:
         connect.to(part_board(angle=90.0))
 
-        run("--dry-run", "--move-footprints", "--no-turn-footprints")
+        run("--dry-run", "--move-footprints", "--no-rotate-footprints")
 
         (report,) = reports
         (moved,) = report.footprints
-        assert (moved.turn, moved.angle) == (0.0, 90.0)
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
         (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
         assert line.group(5) == "90"
 
@@ -9444,7 +9444,7 @@ class TestMoveFootprints:
         assert any(FOOTPRINT_LINE.match(line) for line in log)
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_a_run_commits_the_moved_and_turned_part_with_its_tracks(
+    def test_a_run_commits_the_moved_and_rotated_part_with_its_tracks(
         self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:
         board = connect.to(part_board(end=SLANTED))
@@ -9460,7 +9460,7 @@ class TestMoveFootprints:
             "select",
         ]
         (moved,) = reports[0].footprints
-        assert moved.turn != 0
+        assert moved.rotation != 0
         (sent,) = board.updated
         assert sent.id.value == "R1"
         assert sent.orientation.value_degrees == moved.angle
@@ -9469,7 +9469,7 @@ class TestMoveFootprints:
         ends = track_ends(board)
         for pad in pads.values():
             assert (pad.position.x, pad.position.y) in ends
-            assert pad.padstack.angle.degrees == moved.turn
+            assert pad.padstack.angle.degrees == moved.rotation
 
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_a_run_commits_a_moved_through_hole_part_with_its_holes(
@@ -9494,12 +9494,12 @@ class TestMoveFootprints:
         assert {t.net.name for t in b_tracks} == {"B"}
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_held_from_turning_the_part_commits_it_translated(
+    def test_held_from_rotating_the_part_commits_it_translated(
         self, connect: Connector
     ) -> None:
         board = connect.to(part_board(angle=90.0, end=SLANTED))
 
-        run("--move-footprints", "--no-turn-footprints")
+        run("--move-footprints", "--no-rotate-footprints")
 
         (sent,) = board.updated
         assert sent.orientation.value_degrees == 90.0
@@ -9565,7 +9565,7 @@ class TestMoveFootprints:
         _, again = reports
         (moved,) = again.footprints
         assert moved.end == pytest.approx(moved.start, abs=REPORTED)
-        assert abs(moved.turn) <= 0.1
+        assert abs(moved.rotation) <= 0.1
         assert [c.after.length for c in again.chains] == pytest.approx(
             [c.before.length for c in again.chains], abs=REPORTED
         )
@@ -9779,7 +9779,7 @@ class TestMoveFootprints:
             run("--help")
 
         text = " ".join(capsys.readouterr().out.split())
-        for flag in ("--move-footprints", "--no-turn-footprints"):
+        for flag in ("--move-footprints", "--no-rotate-footprints"):
             (after,) = re.findall(rf"{flag}\s+(.*?)(?= --|$)", text)
             assert after.startswith("Experimental:")
         assert "keeping its courtyard apart" in text

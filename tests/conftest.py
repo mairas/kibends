@@ -735,7 +735,7 @@ def kipy_pad(
     zone_connection: ZoneConnectionStyle.ValueType = ZoneConnectionStyle.ZCS_INHERITED,
 ) -> kbt.Pad:
     """A pad of a round `drill`, or with `slot`, an oblong drill of those x
-    and y sizes, turned `angle` degrees with the pad, connecting to zones
+    and y sizes, rotated `angle` degrees with the pad, connecting to zones
     as `zone_connection` says, as its footprint does by default."""
     p = kbt.Pad(proto_ref=PadProto())
     _normal_padstack(p.proto.pad_stack)

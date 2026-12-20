@@ -145,7 +145,7 @@ class SmoothValues:
     add_free_vias: bool = False
     ground_nets: tuple[str, ...] = ()
     move_footprints: bool = False
-    turn_footprints: bool = True
+    rotate_footprints: bool = True
 
 
 def smooth_options(values: SmoothValues) -> SmoothOptions:
@@ -174,7 +174,7 @@ def smooth_options(values: SmoothValues) -> SmoothOptions:
         ground_nets=values.ground_nets,
         scope=values.scope,
         move_footprints=values.move_footprints,
-        turn_footprints=values.turn_footprints,
+        rotate_footprints=values.rotate_footprints,
         settings=replace(
             DEFAULT_SETTINGS,
             spacing=values.spacing[-1],

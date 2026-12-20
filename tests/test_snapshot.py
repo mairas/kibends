@@ -660,14 +660,14 @@ class TestCopperOnLayer:
         ("size", "degrees", "end"),
         [
             ((0.6, 1.7), 0.0, (2.0, 3.55)),
-            # KiCad turns a pad anticlockwise on screen, with y down.
+            # KiCad rotates a pad anticlockwise on screen, with y down.
             ((0.6, 1.7), 90.0, (2.55, 3.0)),
             ((0.6, 1.7), 45.0, (2.0 + 0.55 / math.sqrt(2), 3.0 + 0.55 / math.sqrt(2))),
             ((1.7, 0.6), 0.0, (2.55, 3.0)),
             ((1.7, 0.6), 90.0, (2.0, 3.55)),
         ],
     )
-    def test_a_slot_reads_as_a_capsule_turned_with_its_pad(
+    def test_a_slot_reads_as_a_capsule_rotated_with_its_pad(
         self, size: tuple[float, float], degrees: float, end: Point2
     ) -> None:
         # A 0.6 mm wide slot 1.7 mm long: its round ends' centres are

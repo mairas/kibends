@@ -63,7 +63,7 @@ def clockwise(degrees: float, translation: Point2 = (0.0, 0.0)) -> BodyResult:
 
 
 def about(degrees: float, centre: Point2, to: Point2) -> BodyResult:
-    """The pose turning `degrees` clockwise that takes `centre` to `to`."""
+    """The pose rotating `degrees` clockwise that takes `centre` to `to`."""
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
     x, y = centre
     return BodyResult(
@@ -96,17 +96,17 @@ def body(
     )
 
 
-def kipy_turned(placement: Placement, drawn: NmPoint) -> NmPoint:
+def kipy_rotated(placement: Placement, drawn: NmPoint) -> NmPoint:
     """Where kipy's position and orientation setters put a child at `drawn`
-    of the footprint `placement` moves, turned by its turn."""
+    of the footprint `placement` moves, rotated by its rotation."""
     fp = placement.footprint
     moved = Vector2.from_xy(
         drawn[0] + placement.position[0] - fp.position[0],
         drawn[1] + placement.position[1] - fp.position[1],
     )
     centre = Vector2.from_xy(*placement.position)
-    turned = moved.rotate(Angle.from_degrees(placement.turn), centre)
-    return turned.x, turned.y
+    rotated = moved.rotate(Angle.from_degrees(placement.rotation), centre)
+    return rotated.x, rotated.y
 
 
 LEFT = (4.2, 1.0)
@@ -114,7 +114,7 @@ RIGHT = (5.8, 1.0)
 
 
 class TestPose:
-    def test_a_turn_of_12_34_degrees_clockwise_gives_minus_12_3(self) -> None:
+    def test_a_rotation_of_12_34_degrees_clockwise_gives_minus_12_3(self) -> None:
         fp = footprint((5.0, 1.0))
         centroid = (5.0, 1.0)
         pose = about(12.34, centroid, (5.3, 0.4))
@@ -129,13 +129,13 @@ class TestPose:
             [body(fp, [LEFT, RIGHT], pose, ends)], polylines, drawn
         )
 
-        assert placed.turn == -12.3
+        assert placed.rotation == -12.3
         assert placed.angle == -12.3
         assert math.dist(placed.image(centroid), (5.3, 0.4)) <= NM_ROUNDING
         for end, anchor in ((a[-1], LEFT), (b[0], RIGHT)):
             committed = mm(placed.point(nm(anchor)))
             assert (float(end[0]), float(end[1])) == committed
-            assert placed.point(nm(anchor)) == kipy_turned(placed, nm(anchor))
+            assert placed.point(nm(anchor)) == kipy_rotated(placed, nm(anchor))
 
     def test_copper_far_from_the_origin_moves_by_the_snap_at_its_own_radius(
         self,
@@ -160,7 +160,7 @@ class TestPose:
 
         (placed,), _ = place([body(fp, [LEFT, RIGHT], pose)], [], [])
 
-        assert placed.turn != 0
+        assert placed.rotation != 0
         for q in (LEFT, RIGHT, (LEFT[0] - HALF, LEFT[1] - HALF)):
             moved = placed.geometry(Point(q))
             assert isinstance(moved, Point)
@@ -181,7 +181,7 @@ class TestPose:
         assert math.dist(end, placed.image(point)) <= NM_ROUNDING / 2
         assert end == mm(nm(end))
 
-    def test_a_turn_and_shift_below_the_grid_leave_the_footprint_unmoved(
+    def test_a_rotation_and_shift_below_the_grid_leave_the_footprint_unmoved(
         self,
     ) -> None:
         fp = footprint((5.0, 1.0))
@@ -200,7 +200,7 @@ class TestPose:
 
         assert not placed.moved
         assert placed.position == fp.position
-        assert placed.turn == 0
+        assert placed.rotation == 0
         assert placed.angle == fp.angle
         np.testing.assert_array_equal(a, drawn[0])
         np.testing.assert_array_equal(b, drawn[1])
@@ -212,7 +212,7 @@ class TestPose:
             [body(fp, [LEFT, RIGHT], about(-12.34, (5.0, 1.0), (5.0, 1.0)))], [], []
         )
 
-        assert placed.turn == 12.3
+        assert placed.rotation == 12.3
         assert placed.angle == Angle.from_degrees(175.0 + 12.3).normalize180().degrees
         assert -180 < placed.angle < 0
 
@@ -220,16 +220,16 @@ class TestPose:
         drawn = 360 / 7
         fp = footprint((5.0, 1.0), angle=drawn)
 
-        (turned,), _ = place(
+        (rotated,), _ = place(
             [body(fp, [LEFT, RIGHT], about(12.34, (5.0, 1.0), (5.0, 1.0)))], [], []
         )
         (held,), _ = place(
             [body(fp, [LEFT, RIGHT], BodyResult(0.0, (0.3, 0.0)))], [], []
         )
 
-        assert turned.angle == drawn - 12.3
+        assert rotated.angle == drawn - 12.3
         assert held.angle == drawn
-        assert held.turn == 0
+        assert held.rotation == 0
         assert held.position == nm((5.3, 1.0))
         assert held.moved
 
@@ -238,7 +238,7 @@ class TestShortestChain:
     def test_a_chain_between_two_bodies_the_snap_would_shorten_keeps_its_length(
         self,
     ) -> None:
-        # The first body translates; the second turns by 0.03° about its
+        # The first body translates; the second rotates by 0.03° about its
         # copper's centroid, 1 mm from the chain's end, which the snap to 0°
         # carries 0.5 µm onto the first body's end.
         first = footprint((1.0, 0.0), reference="R1")
@@ -264,7 +264,7 @@ class TestShortestChain:
         assert math.dist(start, end) >= MIN_TRACK_LENGTH
         assert start == mm(placements[0].point(nm(a)))
         assert end == mm(placements[1].point(nm(b)))
-        assert placements[1].turn == 0
+        assert placements[1].rotation == 0
 
     def test_a_chain_both_of_whose_ends_one_body_carries_is_left_as_carried(
         self,

@@ -59,7 +59,7 @@ DEFAULTS = smooth_options(SmoothValues())
 """The run's default energy parameters and settings."""
 
 ANGLE_TOLERANCE = math.radians(0.05)
-"""How far from where its chains turn it a part that nothing else holds
+"""How far from where its chains rotation it a part that nothing else holds
 ends, radians: half the 0.1° step KiCad's footprint angle is snapped to."""
 TRACK_KEEPS = scenarios.PAIR_CLEARANCE + scenarios.PAIR_WIDTH / 2
 """How far a pad keeps from the centreline of a track of another net, mm."""
@@ -113,11 +113,11 @@ def route_length(result: RunResult) -> float:
     return sum(length(c.polyline) for c in result.chains[:2])
 
 
-def orientation(pose: BodyResult, start: float = scenarios.PART_TURN) -> float:
-    """The angle a part drawn turned `start` degrees ends at, radians, in
+def orientation(pose: BodyResult, start: float = scenarios.PART_ROTATION) -> float:
+    """The angle a part drawn rotated `start` degrees ends at, radians, in
     (-π, π]."""
-    turned = math.radians(start) + pose.angle
-    return math.atan2(math.sin(turned), math.cos(turned))
+    rotated = math.radians(start) + pose.angle
+    return math.atan2(math.sin(rotated), math.cos(rotated))
 
 
 def settled_energy(progress: list[Progress]) -> float:
@@ -199,31 +199,31 @@ def test_a_part_shortens_its_route_at_the_default_settings_among_other_copper(
     (pose,) = moving.bodies
     angle = math.degrees(orientation(pose))
     record_property("angle", angle)
-    print(f"the part ends turned {angle:.4f} degrees")
+    print(f"the part ends rotated {angle:.4f} degrees")
     assert moving.termination is Termination.CONVERGED
     assert route_length(moving) <= route_length(fixed)
 
 
-def test_a_part_between_two_discs_settles_no_higher_than_held_from_turning() -> None:
-    # From DISC_TURN the held part stays between the discs as the turning
+def test_a_part_between_two_discs_settles_no_higher_than_held_from_rotating() -> None:
+    # From DISC_ROTATION the held part stays between the discs as the rotating
     # one does; from 20 degrees on, the held one slides out from under them
-    # to a lower minimum that the turning one, lined up first, never visits.
+    # to a lower minimum that the rotating one, lined up first, never visits.
     energies: list[float] = []
-    for turns in (True, False):
+    for rotates in (True, False):
         progress: list[Progress] = []
         scenario = scenarios.part_between_discs(
-            turns=turns, params=DEFAULTS.params, turn=scenarios.DISC_TURN
+            rotates=rotates, params=DEFAULTS.params, rotation=scenarios.DISC_ROTATION
         )
         result = run(scenario, DEFAULTS.settings, on_progress=progress)
         assert result.termination is Termination.CONVERGED
         energies.append(settled_energy(progress))
 
-    turning, held = energies
-    assert turning <= held
+    rotating, held = energies
+    assert rotating <= held
 
 
-def test_a_held_turn_is_exactly_none_and_the_part_only_translates() -> None:
-    scenario = scenarios.part_in_route(turns=False)
+def test_a_held_rotation_is_exactly_none_and_the_part_only_translates() -> None:
+    scenario = scenarios.part_in_route(rotates=False)
 
     result = run(scenario)
 
@@ -320,10 +320,10 @@ def test_two_parts_copper_texts_keep_their_clearance_from_each_other() -> None:
     assert distance < scenarios.PAIR_CLEARANCE + PRESSED
 
 
-def test_an_l_shaped_pad_s_chain_end_turns_with_it_off_its_anchor() -> None:
+def test_an_l_shaped_pad_s_chain_end_rotates_with_it_off_its_anchor() -> None:
     scenario = scenarios.l_pad_part()
-    connection = scenarios.turned(
-        scenarios.PART_AT, scenarios.PART_TURN, scenarios.L_CONNECTION
+    connection = scenarios.rotated(
+        scenarios.PART_AT, scenarios.PART_ROTATION, scenarios.L_CONNECTION
     )
     l_pad, _ = scenario.drawn[0]
     # The anchor, and the centroid, lie outside the L's copper.
@@ -334,7 +334,7 @@ def test_an_l_shaped_pad_s_chain_end_turns_with_it_off_its_anchor() -> None:
 
     (pose,) = result.bodies
     into = result.chains[0].polyline
-    assert abs(pose.angle) > math.radians(scenarios.PART_TURN / 2)
+    assert abs(pose.angle) > math.radians(scenarios.PART_ROTATION / 2)
     assert np.linalg.norm(into[-1] - image(pose, connection)) < NM_ROUNDING
     assert not moved(pose, copper(l_pad)).contains(Point(image(pose, l_pad.position)))
 
@@ -577,7 +577,7 @@ def start_of(scenario: BodiesScenario) -> list[Violation]:
 
 
 def holes_over_track(gap: float) -> BodiesScenario:
-    """A through-hole part, unturned at (5, 0), carrying its route, over a
+    """A through-hole part, unrotated at (5, 0), carrying its route, over a
     track of net C whose copper lies `gap` mm from its holes, and beyond
     its pads' copper clearance where `gap` is HOLE_KEEPS."""
     pads = scenarios.tht_part("J1", ("A", "B"), (5.0, 0.0), 0.0)
@@ -604,7 +604,7 @@ def holes_over_track(gap: float) -> BodiesScenario:
 
 
 def crowded_parts(apart: float) -> BodiesScenario:
-    """`part_in_route`'s part, unturned, carrying its route, and a part of
+    """`part_in_route`'s part, unrotated, carrying its route, and a part of
     nets C and D with no chain beside it, their pads' copper `apart` mm
     apart."""
     first = scenarios.part_0603("R1", ("A", "B"), angle=0.0)
@@ -1159,7 +1159,7 @@ in pad off: its ring may touch the pad, not overlap it."""
 
 PARTLY_OFF = 1.2
 """mm from a BIG_PAD pad's centre to a via whose ring overlaps its edge
-however the pad turns: its centre at most 1.5 mm from the edge, half the
+however the pad rotates: its centre at most 1.5 mm from the edge, half the
 pad's diagonal, and at least 1 mm, half its side."""
 MOVES = 0.5
 """mm a body pulled past a via of its net that it may not cover moves at
@@ -1588,7 +1588,7 @@ def small_part_into_big(*, fixed: bool) -> BodiesScenario:
     small_body = tiny_part(
         board, "R2", "B", (7.0, 0.0), SMALL_YARD, ends=(ChainEnd(0, True),), fixed=still
     )
-    big_body = board.body("R1", (big,), courtyard=big_yard, turns=False)
+    big_body = board.body("R1", (big,), courtyard=big_yard, rotates=False)
     bodies = (small_body,) if fixed else (small_body, big_body)
     return BodiesScenario("small-part-into-big", (chain,), bodies, fixed=still)
 
@@ -1657,7 +1657,7 @@ class TestCourtyards:
         assert distance >= COURTYARD_GAP - NM_ROUNDING
         assert distance < COURTYARD_GAP + PRESSED
 
-    def test_a_part_turns_and_stops_at_a_fixed_part_s_courtyard(self) -> None:
+    def test_a_part_rotates_and_stops_at_a_fixed_part_s_courtyard(self) -> None:
         scenario = scenarios.courtyard_parts(fixed=True)
 
         result = run(scenario)
@@ -1666,7 +1666,7 @@ class TestCourtyards:
         (yard,) = courtyards_at_end(result, scenario)
         (still,) = scenario.fixed
         distance = yard.distance(still.outline)
-        assert abs(pose.angle) > math.radians(scenarios.PART_TURN / 2)
+        assert abs(pose.angle) > math.radians(scenarios.PART_ROTATION / 2)
         assert distance >= COURTYARD_GAP - NM_ROUNDING
         assert distance < COURTYARD_GAP + PRESSED
 

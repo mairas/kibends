@@ -7,7 +7,7 @@ counting the footprints it was to move that stay, selected or, with
 bursts, all from `run_smooth`'s `on_optimized` callback. The judges log
 each via and footprint that stays, and why, at debug. The per-chain,
 per-pair and per-via figures stay in the reports and are not printed.
-`--move-footprints` and `--no-turn-footprints` are experimental. The
+`--move-footprints` and `--no-rotate-footprints` are experimental. The
 first Ctrl-C while reading, building the obstacles or optimizing is the
 run's `stop`, so the run commits the best result so far; a second, or one
 from simplifying on, raises `KeyboardInterrupt`, which ends the run with
@@ -595,17 +595,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     smooth_parser.add_argument(
         "--move-footprints",
         action="store_true",
-        help="Experimental: also move and turn each selected footprint, or "
+        help="Experimental: also move and rotate each selected footprint, or "
         "with --all every footprint, as a rigid body, carrying the tracks on "
-        "its pads, its turn a multiple of 0.1°, keeping its courtyard apart "
+        "its pads, its rotation a multiple of 0.1°, keeping its courtyard apart "
         "from every other footprint's on its side; one whose courtyard starts "
         "overlapping another's stays",
     )
     smooth_parser.add_argument(
-        "--no-turn-footprints",
+        "--no-rotate-footprints",
         action="store_true",
         help="Experimental: with --move-footprints, move the footprints "
-        "without turning them",
+        "without rotating them",
     )
     _add_verbose(smooth_parser)
     unhop_parser = subparsers.add_parser(
@@ -776,7 +776,7 @@ def _merged(args: argparse.Namespace, file: FileSettings) -> _Merged:
         dry_run=args.dry_run,
         plot=args.plot,
         move_footprints=args.move_footprints,
-        turn_footprints=not args.no_turn_footprints,
+        rotate_footprints=not args.no_rotate_footprints,
     )
     return _Merged(values, tuple(sources))
 
