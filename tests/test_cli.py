@@ -51,6 +51,7 @@ from conftest import (
     kipy_arc,
     kipy_circle,
     kipy_copper_zone,
+    kipy_footprint,
     kipy_group,
     kipy_pad,
     kipy_rect,
@@ -2190,6 +2191,15 @@ class TestErrors:
         connect.to(CommitBoard())
 
         assert "no tracks or vias" in exit_message(log)
+
+    def test_a_selection_of_a_footprint_alone_is_refused(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        part = kipy_footprint("fp", items=[kipy_pad("pad", "GND", *PAD)])
+        board = connect.to(CommitBoard(selection=[part], footprints=[part]))
+
+        assert "selection has no tracks or vias" in exit_message(log)
+        assert "begin_commit" not in board.calls
 
     def test_selection_of_only_locked_tracks(
         self, connect: Connector, log: list[str]
