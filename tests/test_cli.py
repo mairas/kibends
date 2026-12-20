@@ -9202,17 +9202,31 @@ def part_board(
     angle: float = 0.0,
     end: Point2 = (10.0, 0.0),
     bent: bool = False,
+    drilled: bool = False,
     push_error: BaseException | None = None,
 ) -> CommitBoard:
     """A part, its pads of nets A and B 1 mm below a straight route from
     (0, 0) to `end` that runs through them, or `bent` through BEND on its
-    way to the part, selected with its tracks."""
+    way to the part, selected with its tracks. A `drilled` part's pads are
+    plated through-hole pads of DRILL, and the track of B runs on B.Cu."""
     fp = kipy_footprint(
         "R1",
         "R1",
         items=[
-            kipy_pad("R1-1", "A", 4.2, 1.0, number="1", angle=angle),
-            kipy_pad("R1-2", "B", 5.8, 1.0, number="2", angle=angle),
+            *(
+                kipy_pad(
+                    f"R1-{n}",
+                    net,
+                    x,
+                    1.0,
+                    number=str(n),
+                    angle=angle,
+                    layers=(BL.BL_F_Cu, BL.BL_B_Cu) if drilled else (BL.BL_F_Cu,),
+                    pad_type=PadType.PT_PTH if drilled else PadType.PT_SMD,
+                    drill=DRILL if drilled else 0.0,
+                )
+                for n, (net, x) in enumerate((("A", 4.2), ("B", 5.8)), start=1)
+            ),
         ],
         position=(5.0, 1.0),
         angle=angle,
@@ -9224,7 +9238,14 @@ def part_board(
             kipy_track(f"a{i}", "A", start, to, width=WIDTH)
             for i, (start, to) in enumerate(itertools.pairwise(a))
         ),
-        kipy_track("b", "B", (5.8, 1.0), end, width=WIDTH),
+        kipy_track(
+            "b",
+            "B",
+            (5.8, 1.0),
+            end,
+            width=WIDTH,
+            layer=BL.BL_B_Cu if drilled else BL.BL_F_Cu,
+        ),
     ]
     return CommitBoard(
         selection=[*tracks, fp],
@@ -9234,6 +9255,8 @@ def part_board(
     )
 
 
+DRILL = 0.3
+"""mm, the drill of a drilled `part_board`'s pads."""
 SLANTED = (10.0, -3.0)
 """An end of `part_board`'s route that turns the part."""
 BEND = (2.0, 2.5)
@@ -9447,6 +9470,28 @@ class TestMoveFootprints:
         for pad in pads.values():
             assert (pad.position.x, pad.position.y) in ends
             assert pad.padstack.angle.degrees == moved.turn
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_run_commits_a_moved_through_hole_part_with_its_holes(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = connect.to(part_board(end=SLANTED, drilled=True))
+
+        run("--move-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.moved
+        (sent,) = board.updated
+        pads = pads_of(sent)
+        assert {p.padstack.drill.diameter.x for p in pads.values()} == {nm(DRILL)}
+        ends = track_ends(board)
+        for pad in pads.values():
+            assert (pad.position.x, pad.position.y) in ends
+        b_tracks = [
+            t for t in cast(list[kbt.Track], board.created) if t.layer == BL.BL_B_Cu
+        ]
+        assert b_tracks
+        assert {t.net.name for t in b_tracks} == {"B"}
 
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_held_from_turning_the_part_commits_it_translated(

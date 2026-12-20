@@ -529,6 +529,9 @@ class Footprint:
     copper layer."""
     copper_layers: frozenset[str]
     """The board's copper layers its pads and shapes have copper on."""
+    drilled: bool
+    """Whether a pad of it is drilled: its hole runs through every copper
+    layer."""
     message: FootprintProto
     """As KiCad sent it; never changed."""
 
@@ -739,16 +742,18 @@ class BoardSnapshot:
         when the caller has read them already. `moved_tracks` are the ids of the
         tracks a run would move to another copper layer, for
         `moved_zones`. For `selected_footprints` (`Selection.footprints`)
-        it also reads every copper layer they have copper on, records each
-        (`footprints`), and reads every footprint's courtyards
-        (`courtyards`)."""
+        it also reads every copper layer they have copper on, every copper
+        layer of the board where one has a drilled pad, whose hole runs
+        through them all, records each (`footprints`), and reads every
+        footprint's courtyards (`courtyards`)."""
         enabled = (
             set(board.get_enabled_layers())
             if every_copper_layer or selected_footprints
             else None
         )
         candidates = _read_footprints(board, selected_footprints, enabled or set())
-        every = enabled if every_copper_layer else None
+        drilled = any(f.drilled for f in candidates)
+        every = enabled if every_copper_layer or drilled else None
         wanted = sorted(
             {
                 *layers,
@@ -1118,6 +1123,7 @@ def _footprint_record(
         copper_layers=frozenset(
             canonical_name(L) for L in copper if is_copper_layer(L) and L in enabled
         ),
+        drilled=any(_drill(p.padstack)[0] > 0 for p in pads),
         message=message,
     )
 

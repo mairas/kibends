@@ -25,7 +25,9 @@ included, is a signal via here. Every via takes part, selected or not, but
 only selected vias that may move do move, and two vias affect each other
 only where they share a layer.
 
-Plated through-hole pads take part as well, and never move. A pad on a
+Plated through-hole pads take part as well. A pad moves only with a
+footprint that moves (`--move-footprints`), and acts on vias from wherever
+it is. A pad on a
 ground net is a return for signal vias. A pad on any other net draws
 ground vias only where it changes layers: when tracks or zones of its net
 connect to it on at least two copper layers. A pin with a track on one

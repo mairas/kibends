@@ -23,9 +23,11 @@ net is a ground net or has a copper zone (`vias.ViaInput.spreads`), and
 hands the pairwise term the plated through-hole pads with a
 net that take part: every pad of a ground net, and each other one its
 net's tracks or zones connect on at least MIN_CONNECTED_LAYERS layers
-(`_static_pads`). With attraction off nothing is classed, no pad is handed
-over, and the optimizer's energy is the one without ground vias. It then
-builds the fields, optimizes, simplifies and commits. A coupled section the
+(`_pair_pad`), those of the footprints that stay as static pads
+(`_static_pads`), those of a moving footprint on its holes' walls. With
+attraction off nothing is classed, no pad is handed over, and the
+optimizer's energy is the one without ground vias. It then builds the
+fields, optimizes, simplifies and commits. A coupled section the
 run would leave bent too tightly is held as drawn, and the optimizer goes on
 in the same run (`optimize.optimize_chains`). A chain whose result equals
 its selected tracks, and that shares no split track with a changed chain, is
@@ -62,28 +64,31 @@ nothing, and the vias' judge and the footprints' take them; a candidate the
 footprints' judge fixes pins the chains at its pads again, so they are
 extracted and judged again until it fixes none (`_judged`). The bodies'
 start is judged by the optimizer's own start check on the problem built
-from them (`optimize.start_violations`): each footprint whose copper or
-courtyard a place names, against anything but its own, stays fixed with
+from them (`optimize.start_violations`): each footprint whose copper, hole
+or courtyard a place names, against anything but its own, stays fixed with
 that place for its reason, both where two start too close, and the run
 judges and builds again (`_crowded`), so that the start check that may
 refuse the run names no footprint's copper. Each footprint that moves is a
-body (`optimize.BodyInput`) of its pads, copper shapes and courtyards
-(`snapshot.Courtyard`), turning unless `SmoothOptions.turn_footprints` is
+body (`optimize.BodyInput`) of its pads, copper shapes, holes and
+courtyards (`snapshot.Courtyard`), turning unless `SmoothOptions.turn_footprints` is
 off, and carries the chain ends on its pads' anchors and connection points,
 pinned, a junction's all together, as a moving via carries those on its
 centre. A pad's outline keeps its own clearance where it has one, stays in
 the zones of its net that connect it, and keeps out of the rule areas that
-keep out pads. Its courtyard on each side keeps COURTYARD_GAP from every
-other footprint's there, the moving ones' and those of every footprint that
-stays, fixed by a judge or never a candidate, which are its field
-(`obstacles.build_courtyard_obstacles`), and pushes them only within
-COURTYARD_RANGE beyond it; a footprint without a courtyard moves with its
-copper alone. After optimizing, each is placed (`place`): its turn snapped
-to 0.1° about its copper's centroid, the ends it carries on that pose, a
-pose that rounds to the drawn one leaving it and them as drawn;
-simplification sees its copper there, as it sees the moved vias where they
-end up, and the reports give its pose (`FootprintReport`), and the reason
-of each candidate that stays (`FixedFootprintReport`).
+keep out pads. Each hole is a wall on every copper layer, a footprint with
+a drilled pad being read on each (`snapshot.Footprint.drilled`), that keeps
+the hole clearance from other copper and hole-to-hole from other holes, and
+an unplated hole has a net of its own. Its courtyard on each side keeps
+COURTYARD_GAP from every other footprint's there, the moving ones' and
+those of every footprint that stays, fixed by a judge or never a candidate,
+which are its field (`obstacles.build_courtyard_obstacles`), and pushes
+them only within COURTYARD_RANGE beyond it; a footprint without a courtyard
+moves with its copper alone. After optimizing, each is placed (`place`):
+its turn snapped to 0.1° about its copper's centroid, the ends it carries
+on that pose, a pose that rounds to the drawn one leaving it and them as
+drawn; simplification sees its copper there, as it sees the moved vias
+where they end up, and the reports give its pose (`FootprintReport`), and
+the reason of each candidate that stays (`FixedFootprintReport`).
 The run checks no clearance of its own after placing: what the snap does is
 KiCad's DRC's to report. The commit moves each footprint that moved to its
 placement in the run's one commit (`commit.commit_chains`). Without the
@@ -177,6 +182,9 @@ from kibends.obstacles import (
     build_pair_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
+    build_wall_obstacles,
+    build_wall_stops,
+    hole_net,
     own_net_stops,
     own_net_vias,
     split_via_obstacles,
@@ -190,6 +198,7 @@ from kibends.optimize import (
     optimize_chains,
     rigid_outlines,
     start_violations,
+    wall_outline,
 )
 from kibends.pair_blocks import Hold, PairInput
 from kibends.pair_layout import (
@@ -222,11 +231,13 @@ from kibends.snapshot import (
     Footprint,
     GroundSource,
     LayerSnapshot,
+    Pad,
     PadKind,
     Selection,
     Via,
     ViaZone,
     grouped_ids,
+    pad_copper,
     read_board,
     read_selection,
     read_user_frame,
@@ -1265,7 +1276,12 @@ def _build(read: _Read, options: SmoothOptions) -> _Built:
         read.spreading,
         static,
     )
-    pads = _static_pads(read.snapshots, read.pad_connections, read.ground_nets)
+    pads = _static_pads(
+        read.snapshots,
+        read.pad_connections,
+        read.ground_nets,
+        {m.footprint.id for m in read.footprints},
+    )
     bodies = _bodies(read, board, options)
     return _Built(whole, parts, pairs, layout, via_inputs, static, pads, bodies)
 
@@ -1288,9 +1304,13 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
     clearance where it has one, stays in the zones of its net that connect
     it, is stopped by its net's vias standing still and keeps out of the
     rule areas keeping out pads (`obstacles.build_pad_keepouts`); outlines
-    of one layer, net and clearance share a field. Its courtyard on each
-    side is an outline too (`optimize.courtyard_outline`), whose field is
-    the courtyards there of every footprint that does not move."""
+    of one layer, net and clearance share a field. Each of its pads'
+    holes is an outline on each layer read too, its wall
+    (`optimize.wall_outline`), of its pad's net if plated, else of its own
+    (`obstacles.hole_net`), counting the other holes on the first layer
+    read alone. Its courtyard on each side is an outline too
+    (`optimize.courtyard_outline`), whose field is the courtyards there of
+    every footprint that does not move."""
     clearances = read.clearances
     courtyards = read.sources.whole.courtyards
     moving_ids = {m.footprint.id for m in read.footprints}
@@ -1326,6 +1346,54 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
             stops[key] = build_rigid_stops(snapshot, net, board=board)
         return stops[key]
 
+    counting = next(iter(read.snapshots), None)
+    wall_fields: dict[tuple[str, str, bool], Obstacles] = {}
+    wall_stops: dict[str, Obstacles | None] = {}
+
+    def walls(pad: Pad) -> list[Outline]:
+        """The walls of `pad`'s hole on each layer read."""
+        plated = pad.kind is not PadKind.NPTH
+        net = pad.net if plated else hole_net(pad.id)
+        found: list[Outline] = []
+        for layer, snapshot in read.snapshots.items():
+            first = layer == counting
+            key = (layer, net, plated)
+            if key not in wall_fields:
+                wall_fields[key] = build_wall_obstacles(
+                    snapshot,
+                    net,
+                    plated=plated,
+                    holes=first,
+                    hole_clearance=clearances.hole,
+                    hole_to_hole=clearances.hole_to_hole,
+                    board=board,
+                )
+            if first and plated and net not in wall_stops:
+                wall_stops[net] = build_wall_stops(
+                    snapshot,
+                    net,
+                    hole_clearance=clearances.hole,
+                    hole_to_hole=clearances.hole_to_hole,
+                    board=board,
+                )
+            found.append(
+                wall_outline(
+                    pad,
+                    net,
+                    layer,
+                    wall_fields[key],
+                    hole_clearance=clearances.hole,
+                    hole_to_hole=clearances.hole_to_hole if first else None,
+                    stops=wall_stops.get(net) if first and plated else None,
+                    pair=_pair_pad(
+                        pad, snapshot, read.pad_connections, read.ground_nets
+                    )
+                    if first
+                    else None,
+                )
+            )
+        return found
+
     bodies: list[BodyInput] = []
     for moving in read.footprints:
         fp = moving.footprint
@@ -1344,7 +1412,7 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
                         f"pad {pad.name}",
                         pad.net,
                         layer,
-                        pad.shape,
+                        pad_copper(pad).shape,
                         snapshot.clearance(pad.net) if own is None else own,
                         pad_field,
                         own_clearance=own is not None,
@@ -1365,6 +1433,13 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
                 for g in snapshot.graphics
                 if g.owner == fp.id
             ]
+        drilled = {
+            p.id: p
+            for snapshot in read.snapshots.values()
+            for p in snapshot.pads
+            if p.owner == fp.id and p.drill > 0
+        }
+        outlines += [wall for pad in drilled.values() for wall in walls(pad)]
         outlines += [
             courtyard_outline(c, yard_fields[c.layer])
             for c in courtyards
@@ -1381,13 +1456,13 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
 def _crowded(
     read: _Read, built: _Built, options: SmoothOptions
 ) -> list[FixedFootprint]:
-    """The moving footprints of `read` whose copper starts inside a
-    clearance, or whose courtyard starts overlapping another's, by the
+    """The moving footprints of `read` whose copper or hole starts inside
+    a clearance, or whose courtyard starts overlapping another's, by the
     start check of the problem `built` makes (`optimize.start_violations`),
-    each fixed for the first place it names in its copper or courtyard,
-    against anything but its own: both, where two start too close. The
-    reason quotes the place, which names the other footprint's copper or
-    courtyard."""
+    each fixed for the first place it names in its copper, hole or
+    courtyard, against anything but its own: both, where two start too
+    close. The reason quotes the place, which names the other footprint's
+    copper, hole or courtyard."""
     if not built.bodies:
         return []
     layout = built.layout
@@ -1407,14 +1482,19 @@ def _crowded(
         arc_chords=arc_chords(read.arcs),
     )
     courtyards = {c.description for c in read.sources.whole.courtyards}
+    holes = [
+        {o.description for o in body.outlines if o.wall is not None}
+        for body in built.bodies
+    ]
     first: dict[int, str] = {}
     for violation in found:
-        what = (
-            "its courtyard starts overlapping another's"
-            if violation.subject in courtyards
-            else "its copper starts inside a clearance"
-        )
         for b in violation.bodies:
+            if violation.subject in courtyards:
+                what = "its courtyard starts overlapping another's"
+            elif holes[b] & {violation.subject, violation.obstacle}:
+                what = "its hole starts inside a clearance"
+            else:
+                what = "its copper starts inside a clearance"
             first.setdefault(b, f"{what} {violation.describe(read.frame)}")
     return [
         stays(read.footprints[b].footprint, reason)
@@ -1476,7 +1556,8 @@ def _optimize(
 def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
     """`optimized` with each moving footprint of `read` placed
     (`place.place`), the chain ends it carries on its placement, its turn
-    snapped about its copper, its courtyard left out."""
+    snapped about its copper, its courtyard and its holes' walls left
+    out."""
     built, run = optimized.built, optimized.run
     layout = built.layout
     pads = {p.id: p for snapshot in read.snapshots.values() for p in snapshot.pads}
@@ -1484,7 +1565,11 @@ def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
         Body(
             m.footprint,
             shapely.union_all(
-                [o.geometry for o in given.outlines if o.layer not in COURTYARD_LAYERS]
+                [
+                    o.geometry
+                    for o in given.outlines
+                    if o.layer not in COURTYARD_LAYERS and o.wall is None
+                ]
             ),
             frozenset(_nm(pads[i].position) for i in m.footprint.pad_ids if i in pads),
             laid_out.ends,
@@ -1894,25 +1979,43 @@ def _static_pads(
     snapshots: Mapping[str, LayerSnapshot],
     connections: Mapping[str, frozenset[str]],
     ground: Collection[str],
+    moving: Collection[str],
 ) -> tuple[StaticPad, ...]:
-    """The plated through-hole pads with a net the snapshots hold, once
-    each, that take part in the pairwise term: every pad of the `ground`
-    nets, and each other one that `connections` connect on at least
-    MIN_CONNECTED_LAYERS layers; none without `ground` nets."""
-    if not ground:
-        return ()
+    """The plated through-hole pads standing still, but those of the
+    `moving` footprints' ids, that the snapshots hold, once each, that
+    take part in the pairwise term (`_pair_pad`)."""
     pads = {
-        p.id: StaticPad(
-            p.position, p.drill, p.net, p.net in ground, s.clearance(p.net), p.slot
-        )
+        p.id: found
         for s in snapshots.values()
         for p in s.pads
-        if p.kind is PadKind.PTH and p.net
+        if p.owner not in moving
+        and (found := _pair_pad(p, s, connections, ground)) is not None
     }
-    return tuple(
-        p
-        for i, p in pads.items()
-        if p.ground or len(connections.get(i, ())) >= MIN_CONNECTED_LAYERS
+    return tuple(pads.values())
+
+
+def _pair_pad(
+    pad: Pad,
+    snapshot: LayerSnapshot,
+    connections: Mapping[str, frozenset[str]],
+    ground: Collection[str],
+) -> StaticPad | None:
+    """`pad` as the pairwise term takes it, as drawn, where it takes part:
+    a plated through-hole pad with a net, of the `ground` nets, or that
+    `connections` connect on at least MIN_CONNECTED_LAYERS layers; none
+    without `ground` nets."""
+    if not ground or pad.kind is not PadKind.PTH or not pad.net:
+        return None
+    on_ground = pad.net in ground
+    if not on_ground and len(connections.get(pad.id, ())) < MIN_CONNECTED_LAYERS:
+        return None
+    return StaticPad(
+        pad.position,
+        pad.drill,
+        pad.net,
+        on_ground,
+        snapshot.clearance(pad.net),
+        pad.slot,
     )
 
 

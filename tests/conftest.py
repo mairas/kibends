@@ -1137,6 +1137,8 @@ class FakeBoard:
     )
     """By pad id, its copper on the layers its padstack lists, instead of a
     square of PAD_HALF_SIZE around its position."""
+    shapeless: set[str] = field(default_factory=set[str])
+    """The ids of the pads it gives no copper for on any layer."""
     enabled_layers: list[BL.ValueType] = field(
         default_factory=lambda: [BL.BL_F_Cu, BL.BL_B_Cu]
     )
@@ -1290,11 +1292,11 @@ class FakeBoard:
         self, pads: kbt.Pad | Sequence[kbt.Pad], layer: int
     ) -> PolygonWithHoles | list[PolygonWithHoles] | None:
         """A square around each pad on the layers its padstack lists, or
-        its shape in `pad_shapes`."""
+        its shape in `pad_shapes`, but none for the `shapeless`."""
         self.reads["get_pad_shapes_as_polygons"] += 1
 
         def shape(p: kbt.Pad) -> PolygonWithHoles | None:
-            if layer not in p.padstack.layers:
+            if layer not in p.padstack.layers or p.id.value in self.shapeless:
                 return None
             custom = self.pad_shapes.get(p.id.value)
             if custom is not None:
