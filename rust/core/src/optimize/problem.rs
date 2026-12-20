@@ -29,7 +29,11 @@
 //! A burst's objective (`Objective`) takes the problem's variables, lays
 //! them out into the members' polylines and the vias' centres (`Layout`),
 //! a rigid body's points by its pose (`Body`), and keeps what it searched
-//! between evaluations (`Lookups`). Each evaluation counts in `stats`.
+//! between evaluations (`Lookups`). Each evaluation counts in `stats`. It
+//! adds to the problem's energy the stop terms between the pads of moving
+//! bodies and the vias of their nets, the clearance hinge alone, whose
+//! limits are where the run started (`outlines::PadStops`); a problem
+//! without bodies has none, and its energy is the problem's to the bit.
 
 use std::sync::Arc;
 
@@ -46,6 +50,8 @@ use crate::seen::Seen;
 use crate::stats;
 use crate::vias::pairs::ViaPairs;
 use crate::vias::sight::{ViaSight, ViaSmooth};
+
+use super::outlines::PadStops;
 
 /// A moving via of a problem: its diameter, which weighs its terms, its
 /// static field and what only stops it.
@@ -93,6 +99,13 @@ pub struct Problem {
     pub repel: ViaSight,
     /// What the vias' stops see of each other.
     pub stop: ViaSight,
+    /// Per via, the rigid members of its net's pads on a layer it reaches,
+    /// and its radius: its ring may not newly overlap any of those pads,
+    /// each judged apart with its rings (`members::Rigid::pad`), nor
+    /// overlap one deeper than it started; none with Allow via in pad. The
+    /// pads' stop terms hold them (`outlines::PadStops`), and the checks
+    /// judge them by area (`outlines`).
+    pub own_pads: Vec<Vec<(usize, f64)>>,
     /// The pairwise term, None without a pair, so that the energy is the
     /// one without ground vias term for term.
     pub pairs: Option<Arc<ViaPairs>>,
@@ -599,6 +612,9 @@ pub struct Objective {
     pub seen: Arc<Seen>,
     pub layout: Layout,
     pub masks: Vec<Vec<bool>>,
+    /// The stop terms between moving pads and the vias of their nets,
+    /// None without any.
+    pub pad_stops: Option<Arc<PadStops>>,
 }
 
 impl Objective {
@@ -612,9 +628,13 @@ impl Objective {
         stats::evaluated();
         let (polylines, positions) = self.layout.unflatten(x);
         let masks: Vec<&[bool]> = self.masks.iter().map(Vec::as_slice).collect();
-        let energy =
-            self.problem
-                .total(&refs(&polylines), &positions, &masks, &self.seen, lookups)?;
+        let lines = refs(&polylines);
+        let mut energy = self
+            .problem
+            .total(&lines, &positions, &masks, &self.seen, lookups)?;
+        if let Some(stops) = &self.pad_stops {
+            stops.add_to(&lines, &positions, &mut energy);
+        }
         Ok((
             energy.value,
             self.layout
@@ -834,6 +854,7 @@ mod tests {
             ],
             repel: ViaSight::new(&rings, &none, 3),
             stop: ViaSight::new(&none, &none, 3),
+            own_pads: none.clone(),
             pairs: Some(Arc::new(pairs)),
             params: params(),
         };
@@ -919,14 +940,20 @@ mod tests {
         let mut outline = chain("P", 0.0, Arc::new(FreeSpace));
         outline.rigid = Some(crate::members::Rigid {
             body: 0,
+            pad: None,
             pair: None,
+            stops: None,
+            own_net: None,
         });
         let members = &mut given.problem.members.members;
         members.push(outline.clone());
         members.push(Member {
             rigid: Some(crate::members::Rigid {
                 body: 1,
+                pad: None,
                 pair: None,
+                stops: None,
+                own_net: None,
             }),
             ..outline
         });
@@ -1106,6 +1133,27 @@ mod tests {
 
     #[test]
     fn a_body_s_pose_gradient_matches_central_differences() {
+        pose_gradient_matches_central_differences(None);
+    }
+
+    #[test]
+    fn a_body_s_pose_gradient_with_a_stop_matches_central_differences() {
+        // Pad P's top edge, near 0.15 at the pose measured, reaches into
+        // the stop, the hinge's linear part, and its sides within the
+        // standoff of it.
+        let stop: Arc<dyn Field> = Arc::new(Disc {
+            cx: -0.8,
+            cy: 0.2,
+            radius: 0.15,
+        });
+        let stopped = pose_gradient_matches_central_differences(Some(stop));
+        assert!(stopped > pose_gradient_matches_central_differences(None) + 0.1);
+    }
+
+    /// The pose gradient of a body of two pads, pad P stopped by `stops`,
+    /// carrying a chain, beside a chain of another net, against central
+    /// differences; and the energy where it is measured.
+    fn pose_gradient_matches_central_differences(stops: Option<Arc<dyn Field>>) -> f64 {
         use super::super::End;
         use super::super::layout::{BodyParts, layout, start_of};
         use crate::members::Rigid;
@@ -1114,17 +1162,20 @@ mod tests {
             cy: 1.2,
             radius: 0.3,
         });
-        let pad = |net: &str| Member {
+        let pad = |net: &str, stops: Option<Arc<dyn Field>>| Member {
             rigid: Some(Rigid {
                 body: 0,
+                pad: None,
                 pair: None,
+                stops,
+                own_net: None,
             }),
             ..chain(net, 0.0, post.clone())
         };
         let problem = Problem {
             members: Members::new(vec![
-                pad("P"),
-                pad("Q"),
+                pad("P", stops),
+                pad("Q", None),
                 chain("P", THIN, post.clone()),
                 chain("S", THIN, post.clone()),
             ]),
@@ -1132,6 +1183,7 @@ mod tests {
             vias: vec![],
             repel: ViaSight::new(&[], &[], 4),
             stop: ViaSight::new(&[], &[], 4),
+            own_pads: vec![],
             pairs: None,
             params: params(),
         };
@@ -1167,6 +1219,7 @@ mod tests {
             seen: Arc::new(seen),
             layout,
             masks: energy_masks,
+            pad_stops: None,
         };
         let body = &objective.layout.bodies[0];
         let mut x = start_of(&objective.layout, &[]);
@@ -1174,7 +1227,7 @@ mod tests {
         x[2 * body.translation + 1] = -0.03;
         x[2 * body.turn] = 0.1;
         let value = |x: &[f64]| objective.evaluate(x, None).expect("finite").0;
-        let (_, gradient) = objective.evaluate(&x, None).expect("finite");
+        let (energy, gradient) = objective.evaluate(&x, None).expect("finite");
         let numeric: Vec<f64> = (0..x.len())
             .map(|n| {
                 let at = |d: f64| {
@@ -1198,5 +1251,6 @@ mod tests {
             error.sqrt(),
             size.sqrt()
         );
+        energy
     }
 }

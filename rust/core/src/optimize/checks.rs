@@ -61,13 +61,24 @@
 //! A rigid member is judged as any member, edge by edge, and the chain
 //! ends a body carries as any chain's; what moves back of a body's points
 //! moves the whole body back, its translation and its turn
-//! (`problem::Layout::variables_back`).
+//! (`problem::Layout::variables_back`). What only stops a rigid member
+//! (`members::Rigid::stops`), the outside of where the zones of its net
+//! connect it, is judged both ways: an edge as its static copper is, and
+//! each vertex as a moving via's centre is, obstacle by obstacle, by its
+//! distance to each (`state::Shared::stopped_deeper`), so that a vertex
+//! that starts outside a zone goes no further out, and none goes newly
+//! out.
 //!
 //! A rigid member's ring sees only copper near its edge, so a burst that
 //! ends with a point wholly inside a moving outline (`outlines::holdings`)
-//! that the outline did not hold at the burst's start moves both back as a
-//! crossing does: the body, and the member's vertex or the via that holds
-//! the point. A static point moves the body back alone.
+//! that the outline did not hold at the burst's start, or holds deeper
+//! than it did, moves both back as a crossing does: the body, and the
+//! member's vertex or the via that holds the point. A static point moves
+//! the body back alone. A via of the outline's net that its outline may
+//! not cover is such a point by how far its ring reaches into the pad's
+//! copper, held to how deep it started the run, not the burst
+//! (`outlines::PadStops::start`), as the pads' stop terms hold it, so that
+//! it may leave the pad it starts in and come back no deeper.
 //!
 //! A crossing between two members, a via and a member or two vias moves
 //! back both sides: a member or via that a via newly or more deeply enters
@@ -87,7 +98,7 @@ use crate::geometry::V2;
 use crate::numeric::minimum;
 use crate::polylines::SelfCheck;
 use crate::seen::{EdgeList, EdgesClear, Seen};
-use crate::vias::free::{FreeDistances, newly_inside};
+use crate::vias::free::{FreeDistances, StaticFree, newly_inside};
 use crate::vias::sight::SightList;
 
 /// What one check of a burst found: per member, its edges that newly
@@ -193,6 +204,12 @@ pub struct Check {
     layout: Layout,
     seen: Arc<Seen>,
     static_before: Vec<Vec<bool>>,
+    /// Per member, which of its edges are clear of what only stops it,
+    /// None for one nothing stops.
+    stops_before: Vec<Option<Vec<bool>>>,
+    /// Each stopped vertex of a rigid member at the burst's start
+    /// (`state::Shared::vertex_stops`).
+    vertices_before: StaticFree,
     crossed_before: Vec<Crossed>,
     stride: usize,
     member_of: Vec<usize>,
@@ -201,8 +218,8 @@ pub struct Check {
     free_before: FreeDistances,
     stopped_before: FreeDistances,
     /// What each outline holds at the burst's start, each by its outline,
-    /// ascending (`outlines::holdings`).
-    held_before: Vec<(usize, Held)>,
+    /// ascending, and how deep (`outlines::holdings`).
+    held_before: Vec<((usize, Held), f64)>,
     vias_from: usize,
     /// The burst's start, flat.
     start: Vec<f64>,
@@ -234,6 +251,15 @@ impl Check {
             .zip(starts)
             .map(|(m, s)| m.field.segments_clear(&s[..s.len() - 1], &s[1..], 0.0))
             .collect();
+        let stops_before = members
+            .iter()
+            .zip(starts)
+            .map(|(m, s)| {
+                m.stops()
+                    .map(|f| f.segments_clear(&s[..s.len() - 1], &s[1..], 0.0))
+            })
+            .collect();
+        let vertices_before = shared.vertex_stops(starts, -INSIDE_TOLERANCE);
         let mut listed = EdgeList::new(GUARD_SKIN);
         let others_before =
             seen.segments_clear_listed(&mut listed, &refs(starts), &flat_start, 0.0);
@@ -257,18 +283,29 @@ impl Check {
             shared.via_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut free));
         let stopped_before =
             shared.stop_distances_listed(starts, positions, -INSIDE_TOLERANCE, Some(&mut stopped));
-        let mut held_before: Vec<(usize, Held)> = shared
+        // A via of an outline's net is held to where it started the run,
+        // as the pads' stop terms hold it.
+        let mut held_before: Vec<((usize, Held), f64)> = shared
             .holdings(starts, &flat_start, positions, INSIDE_TOLERANCE)
             .into_iter()
-            .map(|h| (h.outline, h.held))
+            .filter(|h| !h.held.of_its_net())
+            .map(|h| ((h.outline, h.held), h.depth))
+            .chain(
+                shared
+                    .pad_stops
+                    .iter()
+                    .flat_map(|stops| stops.start().iter().copied()),
+            )
             .collect();
-        held_before.sort_unstable();
+        held_before.sort_unstable_by_key(|&(key, _)| key);
         let vias_from = flat_start.len() - 2 * positions.len();
         Self {
             shared,
             layout,
             seen,
             static_before,
+            stops_before,
+            vertices_before,
             crossed_before,
             stride,
             member_of,
@@ -339,6 +376,14 @@ impl Check {
                 .zip(&now_clear)
             {
                 *c |= before && !clear;
+            }
+            if let (Some(stops), Some(stops_before)) = (members[i].stops(), &self.stops_before[i]) {
+                let now_clear =
+                    stops.segments_clear(&points[..points.len() - 1], &points[1..], 0.0);
+                for ((c, &before), &clear) in crossing.iter_mut().zip(stops_before).zip(&now_clear)
+                {
+                    *c |= before && !clear;
+                }
             }
             for (k, &n) in new.iter().enumerate() {
                 if !n {
@@ -421,8 +466,19 @@ impl Check {
                 via_counts[k] += 1;
             }
         }
+        let vertices = shared.vertex_stops(&polylines, -INSIDE_TOLERANCE);
+        for (i, k) in shared.stopped_deeper(&vertices, &self.vertices_before) {
+            for v in index[i].iter().skip(k).take(1).flatten() {
+                back[*v] = true;
+            }
+            counts[i] += 1;
+        }
         for h in shared.holdings(&polylines, &flat, &centres, INSIDE_TOLERANCE) {
-            if self.held_before.binary_search(&(h.outline, h.held)).is_ok() {
+            let before = self
+                .held_before
+                .binary_search_by_key(&(h.outline, h.held), |&(key, _)| key)
+                .map_or(f64::INFINITY, |at| self.held_before[at].1);
+            if h.depth >= before - DEEPER_ROUND_OFF {
                 continue;
             }
             let ring = shared.outlines[h.outline].rings[0];
@@ -437,8 +493,8 @@ impl Check {
                         back[*i] = true;
                     }
                 }
-                Held::Via(k) => back[layout.via_index[k]] = true,
-                Held::Static { .. } => {}
+                Held::Via(k) | Held::OwnVia { via: k, .. } => back[layout.via_index[k]] = true,
+                Held::Static { .. } | Held::StillVia { .. } => {}
             }
             counts[ring] += 1;
         }

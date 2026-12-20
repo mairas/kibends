@@ -96,6 +96,19 @@ pub fn free_distances(
     below: f64,
     list: Option<&mut SightList>,
 ) -> FreeDistances {
+    let fixed = fixed_distances(statics, positions, below);
+    let by_obstacle = match list {
+        Some(list) => sight.obstacle_distances_listed(list, polylines, positions, below),
+        None => sight.obstacle_distances(polylines, positions, below),
+    };
+    FreeDistances { fixed, by_obstacle }
+}
+
+/// The distance of each point at `positions` to each obstacle of what
+/// stands still for it, its parts `statics`, nearer than `below`
+/// (`StaticFree`, its points as its vias). Without a finite `below`, of
+/// each part at least the nearest obstacle.
+pub fn fixed_distances(statics: &[StaticParts], positions: &[V2], below: f64) -> StaticFree {
     let found: Vec<ViaStatic> = statics
         .iter()
         .zip(positions)
@@ -110,11 +123,7 @@ pub fn free_distances(
             fixed.distance.push(d);
         }
     }
-    let by_obstacle = match list {
-        Some(list) => sight.obstacle_distances_listed(list, polylines, positions, below),
-        None => sight.obstacle_distances(polylines, positions, below),
-    };
-    FreeDistances { fixed, by_obstacle }
+    fixed
 }
 
 /// Which pairs, by their keys `now_key` at distances `now`, are newly

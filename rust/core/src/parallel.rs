@@ -108,6 +108,7 @@ mod tests {
             }],
             repel: ViaSight::new(&rings, &[vec![]], CHAINS),
             stop: ViaSight::new(&[vec![]], &[vec![]], CHAINS),
+            own_pads: vec![vec![]],
             pairs: None,
             params: params(),
         };
