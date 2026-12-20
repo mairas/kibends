@@ -4,8 +4,9 @@ their design is in `kibends_core::members` and `kibends_core::seen`).
 
 A `Member` is a chain, a coupled section as its centreline, or a rigid
 outline of a moving footprint's copper or courtyard (`RigidOutline`),
-a courtyard's on its courtyard layer (`optimize.courtyard_outline`), or
-of one of its holes, the hole's wall on a copper layer (`Wall`). The
+a courtyard's on its courtyard layer (`optimize.courtyard_outline`), a
+pad's on its pad layer too (`optimize.pad_outline`), or of one of its
+holes, the hole's wall on a copper layer (`Wall`). The
 others see a chain as itself and a section as its two tracks (`shown`),
 laid one after another, then each via's centre twice. `core_members`
 reads the members once into the Rust `Members`, which gives what each

@@ -32,12 +32,14 @@ from kibends.obstacles import (
     EDGE_CLEARANCE,
     HOLE_CLEARANCE,
     HOLE_TO_HOLE,
+    build_pad_obstacles,
 )
 from kibends.optimize import (
     MIN_TRACK_LENGTH,
     BodyInput,
     Progress,
     optimize_chains,
+    pad_outline,
     start_violations,
 )
 from kibends.present import SmoothValues, smooth_options
@@ -50,6 +52,7 @@ from kibends.snapshot import (
     Track,
     Via,
     ViaZone,
+    is_pad_layer,
     zone_unions,
 )
 from kibends.vias import ViaInput
@@ -1739,3 +1742,72 @@ class TestCourtyards:
             else ("courtyard of R2", "courtyard of R1", frozenset({0, 1}))
         )
         assert {(v.subject, v.obstacle, v.bodies) for v in found} == {expected}
+
+
+def pads_apart(gap: float, *, fixed: bool = False) -> BodiesScenario:
+    """Two parts of one SMALL_PAD pad of net A each, R2's copper `gap` right
+    of R1's, negative where they overlap, R2 standing still if `fixed`, at
+    the default repulsion: only their pads on the pad layer see each
+    other."""
+    width = scenarios.SMALL_PAD[0]
+    pads = [
+        replace(scenarios.big_pad(f"{ref}-1", "A", at, scenarios.SMALL_PAD), owner=ref)
+        for ref, at in (("R1", (5.0, 0.0)), ("R2", (5.0 + width + gap, 0.0)))
+    ]
+    moving = pads[:1] if fixed else pads
+    board = BodyBoard.of(scenarios.body_board(pads), [p.id for p in moving])
+    clearance = scenarios.PAIR_CLEARANCE
+    owners = [p.owner for p in moving if p.owner is not None]
+    field = build_pad_obstacles(board.snapshot, clearance, owners)
+    bodies: list[BodyInput] = []
+    for ref, pad in zip(owners, moving, strict=True):
+        body = board.body(ref, (pad,))
+        on_pads = pad_outline(pad, ref, scenarios.BODY_LAYER, clearance, field)
+        bodies.append(replace(body, outlines=(*body.outlines, on_pads)))
+    params = replace(scenarios.PARAMS, repulsion=1.0)
+    return BodiesScenario("pads-apart", (), tuple(bodies), params=params)
+
+
+def pads_at_end(result: RunResult, scenario: BodiesScenario) -> list[BaseGeometry]:
+    """Each body's pads on their pad layer where the run leaves them, in
+    body order."""
+    return [
+        moved(pose, outline.geometry)
+        for pose, body in zip(result.bodies, scenario.bodies, strict=True)
+        for outline in body.outlines
+        if is_pad_layer(outline.layer)
+    ]
+
+
+class TestPadsOfOtherFootprints:
+    @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "moving"])
+    def test_pads_of_one_net_nearer_than_their_clearance_start(
+        self, fixed: bool
+    ) -> None:
+        assert start_of(pads_apart(scenarios.PAIR_CLEARANCE / 4, fixed=fixed)) == []
+
+    @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "moving"])
+    def test_pads_of_one_net_overlapping_start_too_close(self, fixed: bool) -> None:
+        found = start_of(pads_apart(-0.05, fixed=fixed))
+
+        assert found
+        assert {v.bodies for v in found} == {frozenset({0} if fixed else {0, 1})}
+        assert {(v.subject, v.obstacle) for v in found} <= {
+            ("pad R1-1", "pad R2-1"),
+            ("pad R2-1", "pad R1-1"),
+        }
+
+    def test_pads_beyond_their_range_push_no_part(self) -> None:
+        result = run(pads_apart(scenarios.PAIR_CLEARANCE + 1.2 * COURTYARD_RANGE))
+
+        assert result.bodies == (BodyResult(0.0, (0.0, 0.0)),) * 2
+
+    def test_pads_within_their_range_push_both_parts_apart(self) -> None:
+        gap = scenarios.PAIR_CLEARANCE + COURTYARD_RANGE / 2
+        scenario = pads_apart(gap)
+
+        result = run(scenario)
+
+        first, second = pads_at_end(result, scenario)
+        assert all(pose != BodyResult(0.0, (0.0, 0.0)) for pose in result.bodies)
+        assert first.distance(second) > gap

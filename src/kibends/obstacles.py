@@ -31,7 +31,11 @@ keeps the hole clearance from copper of every net, so it is of a net of
 its own (`hole_net`). A moving footprint's courtyard
 is a rigid outline too, on its courtyard layer, which no copper is on: its
 field is the courtyards of the footprints standing still there
-(`build_courtyard_obstacles`). What only stops it is held apart, as
+(`build_courtyard_obstacles`). Each of its pads is a rigid outline on
+its copper layer's pad layer too (`snapshot.pad_layer`), which holds no
+other copper: its field is the pads there of the footprints standing
+still, whatever their nets, each kept the larger of the two pads'
+clearances from (`build_pad_obstacles`). What only stops it is held apart, as
 a via's is: on its layer the outside of where the zones of its net
 connect it (`containment`). Unless Allow via in pad, a pad's outline
 never newly covers the rings of its net's vias standing still, nor covers
@@ -97,6 +101,8 @@ from kibends.snapshot import (
     edge_paths_closed,
     layer_ordinal,
     outline_from_edge_paths,
+    pad_copper,
+    pad_layer,
     zone_unions,
 )
 
@@ -122,7 +128,8 @@ COURTYARD_GAP = 0.01
 # How far beyond COURTYARD_GAP a courtyard's repulsion reaches, mm, at the
 # run's weight, in place of the run's range: courtyards push parts apart
 # over a much shorter range than tracks and vias push each other. Beyond
-# the standoff, at or below which the barrier is 0.
+# the standoff, at or below which the barrier is 0. A pad's on its pad layer
+# reaches as far beyond its clearance.
 COURTYARD_RANGE = 0.25
 
 # Closer than this to the nearest feature, the direction to it is noise; the
@@ -954,6 +961,44 @@ def build_courtyard_obstacles(courtyards: Iterable[Courtyard]) -> Obstacles:
                 layer=c.layer,
             )
             for c in courtyards
+        ]
+    )
+
+
+def pad_net(footprint: str) -> str:
+    """The net the pads of the footprint of id `footprint` keep apart as on
+    a pad layer (`snapshot.pad_layer`): its own, which no other footprint's
+    pads share, and which ends in no diff-pair suffix
+    (`pairs.complementary_net`)."""
+    return f"<pads {footprint}>"
+
+
+def build_pad_obstacles(
+    snapshot: LayerSnapshot, clearance: float, moving: Collection[str]
+) -> Obstacles:
+    """The pads on the snapshot's layer of the footprints standing still,
+    of none of the ids `moving`, as the static field on its pad layer of a
+    moving pad keeping `clearance`: each its copper (`snapshot.pad_copper`),
+    of its footprint's net there (`pad_net`), kept the larger of
+    `clearance` and its own, its override or its net's netclass clearance,
+    with no board edge, hole or via."""
+    layer = pad_layer(snapshot.layer)
+    return Obstacles(
+        [
+            Obstacle(
+                f"pad {p.name}",
+                pad_copper(p).shape,
+                max(
+                    clearance,
+                    snapshot.clearance(p.net)
+                    if p.clearance_override is None
+                    else p.clearance_override,
+                ),
+                net=pad_net(p.owner),
+                layer=layer,
+            )
+            for p in snapshot.pads
+            if p.owner is not None and p.owner not in moving and p.shape is not None
         ]
     )
 

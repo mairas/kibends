@@ -73,12 +73,23 @@ repulsion, checks and containment as copper outlines, and nothing else,
 its repulsion at the run's weight but over COURTYARD_RANGE beyond the
 gap in place of the run's range (`Outline.falloff_range`).
 
+Each of a body's pads is an outline of it on its copper layer's pad layer
+too (`pad_outline`, `snapshot.pad_layer`), which holds no other copper and
+which no via reaches, of a net of its footprint's own: so it sees the other
+bodies' pads on that copper layer and, through its static field, those of
+the footprints standing still, whatever their nets, kept the larger of the
+two pads' clearances apart, as courtyards are kept their gap, its
+repulsion falling off over COURTYARD_RANGE too. Its copper outline on the
+copper layer is unchanged, so its own net's tracks, vias and zones still
+reach it.
+
 Nothing in the energy keeps a chain's ends apart, so moving vias and
 bodies may shrink a chain whose ends they carry to nothing, as a fan-out
-whose via reaches its pad's anchor, or a chain between the pads of two
-parts. The result then moves one of its carriers, a via or a body's
-translation, by less than twice MIN_TRACK_LENGTH, so that the chain
-commits as a track (`_Problem.carrier_shift`).
+whose via reaches its pad's anchor; two bodies' pads keep their clearance
+on their pad layers, so a chain between them does not. The result then
+moves one of its carriers, a via or a body's translation, by less than
+twice MIN_TRACK_LENGTH, so that the chain commits as a track
+(`_Problem.carrier_shift`).
 """
 
 import math
@@ -139,6 +150,7 @@ from kibends.obstacles import (
     containment,
     core_field,
     courtyard_net,
+    pad_net,
 )
 from kibends.pair_blocks import Hold, PairBlock, PairInput, pair_block
 from kibends.pairs import complementary_net
@@ -153,7 +165,7 @@ from kibends.results import (
     ViaResult,
 )
 from kibends.seen import Seen, ViaSight
-from kibends.snapshot import Courtyard, Pad, PadKind, ViaZone
+from kibends.snapshot import Courtyard, Pad, PadKind, ViaZone, pad_copper, pad_layer
 from kibends.via_moves import FreeDistances, MovingVias
 from kibends.via_pairs import ViaPairs
 from kibends.vias import ChainEnd, StaticPad, StaticVia, ViaInput
@@ -259,8 +271,9 @@ def stalled(
 class Outline:
     """Copper of a footprint on one layer that its body carries: a pad's,
     a copper shape's or a copper text's polygons, as KiCad gives them, in
-    the board frame, or its courtyard on its courtyard layer
-    (`courtyard_outline`). Each ring of each polygon, outer and interior,
+    the board frame, its courtyard on its courtyard layer
+    (`courtyard_outline`), or a pad on its pad layer (`pad_outline`). Each
+    ring of each polygon, outer and interior,
     is a rigid member of the run (`members.RigidOutline`)."""
 
     description: str
@@ -299,7 +312,8 @@ class Outline:
     falloff_range: float | None = None
     """The range its repulsion falls off over, mm, against its field and
     the other members alike, at the run's weight; None for the run's
-    (`EnergyParams.falloff_range`). A courtyard's is COURTYARD_RANGE."""
+    (`EnergyParams.falloff_range`). A courtyard's, and a pad's on its pad
+    layer, is COURTYARD_RANGE."""
     wall: Wall | None = None
     """For the wall of a hole (`wall_outline`), its rule; None for copper
     or a courtyard."""
@@ -342,6 +356,29 @@ def courtyard_outline(courtyard: Courtyard, field: ObstacleField) -> Outline:
         courtyard.layer,
         courtyard.outline,
         COURTYARD_GAP,
+        field,
+        falloff_range=COURTYARD_RANGE,
+    )
+
+
+def pad_outline(
+    pad: Pad, footprint: str, layer: str, clearance: float, field: ObstacleField
+) -> Outline:
+    """`pad` of the footprint of id `footprint`, its copper on copper
+    `layer` (`snapshot.pad_copper`), as an outline its body carries on that
+    layer's pad layer (`snapshot.pad_layer`), of its footprint's own net
+    there (`obstacles.pad_net`), so that it sees every other footprint's
+    pads on `layer`, whatever their nets, and no other copper, keeping
+    `clearance`, its own, the larger of the two pads' from each, and
+    pushing them only within COURTYARD_RANGE beyond it, in `field`, the
+    pads there of the footprints standing still
+    (`obstacles.build_pad_obstacles`)."""
+    return Outline(
+        f"pad {pad.name}",
+        pad_net(footprint),
+        pad_layer(layer),
+        pad_copper(pad).shape,
+        clearance,
         field,
         falloff_range=COURTYARD_RANGE,
     )

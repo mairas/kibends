@@ -155,6 +155,7 @@ from kibends.coords import UserFrame
 
 EDGE_CUTS = "Edge.Cuts"
 COURTYARD_LAYERS = ("F.CrtYd", "B.CrtYd")
+PAD_LAYER_SUFFIX = " pads"
 DEFAULT_NETCLASS = "Default"
 # KiCad's built-in Default netclass clearance, for a project that reports none.
 FALLBACK_CLEARANCE = 0.2
@@ -270,6 +271,19 @@ def layer_ordinal(layer: str) -> int:
     """The ordinal of a copper layer by its canonical name, in stack-up
     order from the front."""
     return layer_from_canonical_name(layer)
+
+
+def pad_layer(layer: str) -> str:
+    """The layer the footprints' pads on copper `layer` keep apart on,
+    whatever their nets (`obstacles.build_pad_obstacles`): no board layer,
+    so that no copper but those pads is on it, and of no ordinal a via's
+    span reaches (`layer_ordinal`)."""
+    return f"{layer}{PAD_LAYER_SUFFIX}"
+
+
+def is_pad_layer(layer: str) -> bool:
+    """Whether `layer` is a copper layer's `pad_layer`."""
+    return layer.endswith(PAD_LAYER_SUFFIX)
 
 
 class Disc(NamedTuple):
