@@ -5,8 +5,9 @@ fields a board's settings file gives, the settings the fields give for it
 and whether two sets of fields give the same values (`file_fields`,
 `panel_settings`, `same_values`), the checks on the command line's
 numbers (`finite_problem` and its kin, `schedule_problem`), a finished
-run's figures and summary (`figures`, `summary`) and the message for a
-failure (`error_message`); and an unhop
+run's figures and summary (`figures`, `summary`), the lines on its
+footprints (`footprint_lines`) and the message for a failure
+(`error_message`); and an unhop
 run's headline, removed detours and failures (`unhop_headline`,
 `removed_detours`, `unhop_error_message`).
 
@@ -39,13 +40,14 @@ from kibends.commit import (
     CreateItemsError,
     DeleteItemsError,
 )
-from kibends.coords import UserFrame
+from kibends.coords import DECIMALS, UserFrame
 from kibends.energy import DEFAULT_ATTRACTION_RANGE, EnergyParams
 from kibends.inside import InsideClearanceError
 from kibends.results import Termination
 from kibends.run import (
     KICAD_TIMEOUT_MS,
     NoBoardError,
+    OptimizerReport,
     PlotUnavailableError,
     RunReport,
     Scope,
@@ -142,6 +144,8 @@ class SmoothValues:
     allow_via_in_pad: bool = False
     add_free_vias: bool = False
     ground_nets: tuple[str, ...] = ()
+    move_footprints: bool = False
+    turn_footprints: bool = True
 
 
 def smooth_options(values: SmoothValues) -> SmoothOptions:
@@ -169,6 +173,8 @@ def smooth_options(values: SmoothValues) -> SmoothOptions:
         add_free_vias=values.add_free_vias,
         ground_nets=values.ground_nets,
         scope=values.scope,
+        move_footprints=values.move_footprints,
+        turn_footprints=values.turn_footprints,
         settings=replace(
             DEFAULT_SETTINGS,
             spacing=values.spacing[-1],
@@ -567,6 +573,36 @@ def summary(report: RunReport) -> str:
         f"{counted(f.rejected, 'rejected edge move')}; "
         f"{kind} of {scope_counts(f.scope)}"
     )
+
+
+def footprint_lines(report: OptimizerReport) -> list[str]:
+    """A line for each footprint the run moved, by reference: how far its
+    origin moved, where to in the report's frame and its angle as KiCad
+    gives it; then one for each selected footprint that stays, with its
+    reason."""
+    frame = report.frame
+    moved = [
+        f"Footprint {f.reference} moved by "
+        f"{_vector(f.end[0] - f.start[0], f.end[1] - f.start[1])} mm to "
+        f"{frame.point(f.end)}, at {_degrees(f.angle)}"
+        for f in report.footprints
+        if f.moved
+    ]
+    fixed = [
+        f"Footprint {f.reference} stays fixed: {f.reason}"
+        for f in report.fixed_footprints
+    ]
+    return moved + fixed
+
+
+def _vector(dx: float, dy: float) -> str:
+    # Adding 0.0 turns a -0.0 from rounding into 0.0.
+    x, y = (round(v, DECIMALS) + 0.0 for v in (dx, dy))
+    return f"({x:.{DECIMALS}f}, {y:.{DECIMALS}f})"
+
+
+def _degrees(angle: float) -> str:
+    return f"{round(angle, DECIMALS) + 0.0:g}°"
 
 
 def is_guidance(error: BaseException) -> bool:
