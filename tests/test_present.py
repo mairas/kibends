@@ -57,11 +57,20 @@ def via(*, moved: bool) -> ViaReport:
     return ViaReport("v", (0.0, 0.0), (0.5, 0.0) if moved else (0.0, 0.0), 2)
 
 
+def part(reference: str = "R1", *, moved: bool) -> FootprintReport:
+    """A candidate footprint at (10, 5), moved 1 mm up if `moved`."""
+    end = (10.0, 4.0) if moved else (10.0, 5.0)
+    return FootprintReport(reference, (10.0, 5.0), end, 0.0, 0.0)
+
+
 def report(
     chains: tuple[ChainReport, ...] = (),
     vias: tuple[ViaReport, ...] = (),
     termination: Termination = Termination.CONVERGED,
     scope: Scope = SELECTION,
+    *,
+    footprints: tuple[FootprintReport, ...] = (),
+    fixed: tuple[FixedFootprintReport, ...] = (),
 ) -> RunReport:
     return RunReport(
         chains,
@@ -73,6 +82,8 @@ def report(
         12.44,
         (),
         UserFrame(),
+        footprints=footprints,
+        fixed_footprints=fixed,
         committed=True,
         scope=scope,
     )
@@ -178,15 +189,39 @@ class TestFigures:
             elapsed=12.44,
             chains=2,
             vias=1,
+            footprints=0,
             length_change=-2.21,
             rejected=7,
             scope=SELECTION,
         )
 
+    def test_count_the_footprints_that_moved(self) -> None:
+        moved = report(footprints=(part(moved=True), part("R2", moved=False)))
+
+        assert present.figures(moved).footprints == 1
+
     def test_a_change_rounding_to_zero_is_zero(self) -> None:
         change = present.figures(report((chain(1.0, 0.999),))).length_change
 
         assert (change, str(change)) == (0.0, "0.0")
+
+
+class TestChangedCounts:
+    def test_counts_chains_and_vias(self) -> None:
+        f = present.figures(report((chain(10.0, 7.5),)))
+
+        assert present.changed_counts(f) == "1 chain, 0 vias"
+
+    def test_a_run_that_moved_only_parts_counts_them_alone(self) -> None:
+        f = present.figures(report(footprints=(part(moved=True),)))
+
+        assert present.changed_counts(f) == "1 footprint"
+
+    def test_parts_that_moved_follow_the_chains_and_vias(self) -> None:
+        moved = (part(moved=True), part("R2", moved=True), part("R3", moved=False))
+        f = present.figures(report((), (via(moved=True),), footprints=moved))
+
+        assert present.changed_counts(f) == "0 chains, 1 via, 2 footprints"
 
 
 class TestErrorMessage:
@@ -697,6 +732,18 @@ class TestFootprintLines:
         lines = present.footprint_lines(footprints(moved, fixed=fixed))
 
         assert lines[1:] == ["2 footprints stay fixed (-v names each and why)"]
+
+    def test_the_count_names_where_to_find_the_reasons(self) -> None:
+        fixed = (
+            FixedFootprintReport("R2", "it is locked"),
+            FixedFootprintReport("J1", "pad J1:1 is drilled"),
+        )
+
+        lines = present.footprint_lines(
+            footprints(fixed=fixed), named_by="the run's log"
+        )
+
+        assert lines == ["2 footprints stay fixed (the run's log names each and why)"]
 
     def test_one_fixed_footprint_is_counted_in_the_singular(self) -> None:
         fixed = (FixedFootprintReport("R2", "it is locked"),)

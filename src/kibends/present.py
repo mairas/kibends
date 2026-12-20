@@ -5,8 +5,9 @@ fields a board's settings file gives, the settings the fields give for it
 and whether two sets of fields give the same values (`file_fields`,
 `panel_settings`, `same_values`), the checks on the command line's
 numbers (`finite_problem` and its kin, `schedule_problem`), a finished
-run's figures and summary (`figures`, `summary`), the lines on its
-footprints (`footprint_lines`) and the message for a failure
+run's figures, what it changed and its summary (`figures`,
+`changed_counts`, `summary`), the lines on its footprints
+(`footprint_lines`) and the message for a failure
 (`error_message`); and an unhop
 run's headline, removed detours and failures (`unhop_headline`,
 `removed_detours`, `unhop_error_message`).
@@ -248,8 +249,7 @@ class Field(Enum):
 class PanelFields:
     """The panel's fields as the user typed them, starting at the defaults.
     Empty ground nets means their detection, an empty time limit none; every
-    other text field needs a value. The footprint switches have no field:
-    they hold the board's settings file's values (`file_fields`)."""
+    other text field needs a value."""
 
     ground_nets: str = ""
     """Net names separated by commas or spaces."""
@@ -541,6 +541,8 @@ class RunFigures:
     """The chains it changed."""
     vias: int
     """The vias it moved."""
+    footprints: int
+    """The footprints it moved."""
     length_change: float
     """The changed chains' summed length change, mm, rounded to 0.01 mm."""
     rejected: int
@@ -558,6 +560,7 @@ def figures(report: RunReport) -> RunFigures:
         elapsed=report.elapsed,
         chains=len(changed),
         vias=sum(v.moved for v in report.vias),
+        footprints=sum(f.moved for f in report.footprints),
         length_change=change,
         rejected=(
             sum(c.rejected_edges for c in report.chains)
@@ -566,6 +569,19 @@ def figures(report: RunReport) -> RunFigures:
         ),
         scope=report.scope,
     )
+
+
+def changed_counts(f: RunFigures) -> str:
+    """The chains and vias a run changed, then the footprints it moved if
+    any; the footprints alone when it changed neither chains nor vias."""
+    parts = (
+        [counted(f.chains, "chain"), counted(f.vias, "via")]
+        if f.chains or f.vias
+        else []
+    )
+    if f.footprints:
+        parts.append(counted(f.footprints, "footprint"))
+    return ", ".join(parts)
 
 
 def summary(report: RunReport) -> str:
@@ -592,13 +608,15 @@ def summary(report: RunReport) -> str:
     )
 
 
-def footprint_lines(report: OptimizerReport) -> list[str]:
-    """The command line's lines on a run's footprints: one for each
-    footprint the run moved, by reference, saying how far its origin moved,
-    where to in the report's frame and its angle as KiCad gives it; then,
-    if any candidate footprint stays (selected or, in a whole-board run,
-    any), one counting them. A whole-board run can fix hundreds, so the
-    judge names each and its reason at debug instead (`footprints.stays`)."""
+def footprint_lines(report: OptimizerReport, named_by: str = "-v") -> list[str]:
+    """The lines on a run's footprints: one for each footprint the run
+    moved, by reference, saying how far its origin moved, where to in the
+    report's frame and its angle as KiCad gives it; then, if any candidate
+    footprint stays (selected or, in a whole-board run, any), one counting
+    them and saying that `named_by`, the command line's switch or the
+    panel's run log, names each and why. A whole-board run can fix
+    hundreds, so the judge names each and its reason at debug instead
+    (`footprints.stays`)."""
     frame = report.frame
     lines = [
         f"Footprint {f.reference} moved by "
@@ -611,7 +629,7 @@ def footprint_lines(report: OptimizerReport) -> list[str]:
         one = n == 1
         lines.append(
             f"{counted(n, 'footprint')} {'stays' if one else 'stay'} fixed "
-            f"(-v names {'it' if one else 'each'} and why)"
+            f"({named_by} names {'it' if one else 'each'} and why)"
         )
     return lines
 
