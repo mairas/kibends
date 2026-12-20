@@ -22,6 +22,7 @@ from conftest import (
     kipy_arc,
     kipy_bezier,
     kipy_board_arc,
+    kipy_board_polygon,
     kipy_circle,
     kipy_circular_outline,
     kipy_copper_zone,
@@ -2478,6 +2479,134 @@ class TestFootprintRecords:
 
 
 Z = ZoneConnectionStyle
+
+
+def courtyard_line(
+    a: tuple[float, float],
+    b: tuple[float, float],
+    layer: BL.ValueType = BL.BL_F_CrtYd,
+    shape_id: str = "crtyd",
+) -> kbt.BoardSegment:
+    return kipy_segment(a, b, layer=layer, width=0.05, shape_id=shape_id)
+
+
+def square_lines(x0: float, y0: float, x1: float, y1: float) -> list[kbt.BoardSegment]:
+    """A courtyard drawn as four loose segments, end to end."""
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return [
+        courtyard_line(a, b, shape_id=f"crtyd-{k}")
+        for k, (a, b) in enumerate(pairwise([*corners, corners[0]]))
+    ]
+
+
+class TestCourtyards:
+    def test_a_rectangle_gives_one_outline_on_the_front_at_its_corners(
+        self,
+    ) -> None:
+        crtyd = kipy_rectangle((-1, -1), (3, 2), layer=BL.BL_F_CrtYd)
+        fp = part(crtyd)
+
+        (courtyard,) = read_footprints(
+            FakeBoard(selection=[fp], footprints=[fp])
+        ).courtyards
+
+        assert (courtyard.footprint, courtyard.reference, courtyard.layer) == (
+            "fp",
+            "R1",
+            "F.CrtYd",
+        )
+        assert courtyard.description == "courtyard of R1"
+        assert courtyard.outline.equals(box(-1, -1, 3, 2))
+
+    def test_four_loose_segments_closing_a_rectangle_give_one_outline(
+        self,
+    ) -> None:
+        fp = part(*square_lines(0, 0, 2, 1))
+
+        (courtyard,) = read_footprints(
+            FakeBoard(selection=[fp], footprints=[fp])
+        ).courtyards
+
+        assert courtyard.outline.equals(box(0, 0, 2, 1))
+
+    def test_a_circle_gives_its_disc(self) -> None:
+        fp = part(kipy_circle((0, 0), 2, layer=BL.BL_F_CrtYd, width=0.05))
+
+        (courtyard,) = read_footprints(
+            FakeBoard(selection=[fp], footprints=[fp])
+        ).courtyards
+
+        assert courtyard.outline.area == pytest.approx(math.pi * 4, rel=0.01)
+
+    def test_a_back_side_footprint_s_courtyard_is_on_the_back(self) -> None:
+        crtyd = kipy_rectangle((0, 0), (2, 1), layer=BL.BL_B_CrtYd)
+        fp = kipy_footprint("fp", "U2", items=[crtyd], layer=BL.BL_B_Cu)
+
+        (courtyard,) = read_footprints(
+            FakeBoard(selection=[fp], footprints=[fp])
+        ).courtyards
+
+        assert (courtyard.reference, courtyard.layer) == ("U2", "B.CrtYd")
+
+    def test_two_separate_polygons_give_both(self) -> None:
+        crtyd = kipy_board_polygon(
+            [(0, 0), (1, 0), (1, 1), (0, 1)],
+            [(3, 0), (4, 0), (4, 1), (3, 1)],
+            layer=BL.BL_F_CrtYd,
+        )
+        fp = part(crtyd)
+
+        (courtyard,) = read_footprints(
+            FakeBoard(selection=[fp], footprints=[fp])
+        ).courtyards
+
+        assert courtyard.outline.equals(box(0, 0, 1, 1).union(box(3, 0, 4, 1)))
+
+    def test_a_footprint_without_courtyard_shapes_gives_none(self) -> None:
+        fp = part(kipy_rectangle((0, 0), (2, 1), layer=BL.BL_F_SilkS))
+
+        snap = read_footprints(FakeBoard(selection=[fp], footprints=[fp]))
+
+        assert snap.courtyards == ()
+        assert set(snap.footprints) == {"fp"}
+
+    def test_segments_that_do_not_close_give_none_and_say_so(
+        self, log: list[str]
+    ) -> None:
+        open_one = part(*square_lines(0, 0, 2, 1)[:3], fp_id="open", ref="U7")
+        closed = part(
+            kipy_rectangle((5, 0), (6, 1), layer=BL.BL_F_CrtYd), fp_id="closed"
+        )
+        fake = FakeBoard(selection=[open_one], footprints=[open_one, closed])
+
+        snap = read_footprints(fake)
+
+        assert [c.footprint for c in snap.courtyards] == ["closed"]
+        assert any(
+            line.startswith("DEBUG") and "U7" in line and "courtyard" in line
+            for line in log
+        )
+
+    def test_every_footprint_s_courtyards_are_read_those_unselected_too(
+        self,
+    ) -> None:
+        selected = part(kipy_rectangle((0, 0), (1, 1), layer=BL.BL_F_CrtYd))
+        other = part(kipy_rectangle((3, 0), (4, 1), layer=BL.BL_B_CrtYd), fp_id="other")
+        fake = FakeBoard(selection=[selected], footprints=[selected, other])
+
+        snap = read_footprints(fake)
+
+        assert {(c.footprint, c.layer) for c in snap.courtyards} == {
+            ("fp", "F.CrtYd"),
+            ("other", "B.CrtYd"),
+        }
+
+    def test_a_read_given_no_footprints_reads_no_courtyards(self) -> None:
+        fp = part(kipy_rectangle((0, 0), (1, 1), layer=BL.BL_F_CrtYd))
+
+        snap = BoardSnapshot.read(board(FakeBoard(footprints=[fp])), ["F.Cu"])
+
+        assert snap.courtyards == ()
 
 
 class TestPadZones:

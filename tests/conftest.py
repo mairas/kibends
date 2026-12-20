@@ -913,6 +913,19 @@ def kipy_rectangle(
     return _drawn(r, layer, width, "", shape_id, filled)
 
 
+def kipy_board_polygon(
+    *outlines: Sequence[tuple[float, float]],
+    layer: BL.ValueType = BL.BL_F_Cu,
+    width: float = 0.05,
+    shape_id: str = "polygon",
+) -> kbt.BoardPolygon:
+    """A drawn polygon of one part per outline, mm."""
+    p = kbt.BoardPolygon()
+    for outline in outlines:
+        p.polygons.append(kipy_polygon(outline))
+    return _drawn(p, layer, width, "", shape_id)
+
+
 def kipy_bezier(shape_id: str = "bezier") -> kbt.BoardBezier:
     b = kbt.BoardBezier()
     b.start = vec(0, 0)
