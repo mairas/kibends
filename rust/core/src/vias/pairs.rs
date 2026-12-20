@@ -1,7 +1,7 @@
 //! The pairwise via term: what a ground via and a regular one, or ground
 //! vias of two ground nets, give each other, and what plated through-hole
-//! pads standing still give the moving vias, summed over every pair in
-//! range.
+//! pads, standing still or moving with their footprints, give the moving
+//! vias, summed over every pair in range.
 //!
 //! A ground via is on one of the run's ground nets, a regular one on any
 //! other net. A moving via spreads from the vias and pads of its own net
@@ -52,6 +52,14 @@
 //! - Anything else, two ground nets, two regular ones of two nets, or one
 //!   net that does not spread: nothing.
 //!
+//! A pad that moves with its footprint is carried by the rigid member of
+//! its hole's wall on one layer (`Carrier`): its centre follows the mean
+//! of the ring's vertices and its slot turns as the ring's first vertex
+//! turns about that mean, so the term is a function of the ring's points,
+//! and the push it gives the via goes back onto them, whence to the body's
+//! pose. Its copper and hole are kept clear of by the members, not by the
+//! moving via's static field, which holds no moving copper.
+//!
 //! Summed over pairs rather than taken for the nearest only: against
 //! summed attraction, nearest-only repulsion has no neutral distance once
 //! anything else is nearer. The pairs of other nets are therefore left out
@@ -75,7 +83,8 @@
 //! terms (`numeric::exact_sum`); each via's gradient adds its pairs' pushes
 //! in the order of the pairs, as its first via, then as its second, then
 //! from the vias standing still in the order they stand, then from the
-//! pads in the order they stand.
+//! pads standing still in the order they stand, then from the carried
+//! pads, pad by pad.
 
 use std::collections::{HashMap, HashSet};
 
@@ -139,9 +148,10 @@ pub struct PairVia {
     pub zones: Vec<Zone>,
 }
 
-/// A plated through-hole pad standing still, as the pairwise term takes
-/// it: its centre, its hole, its net, whether that is a ground net, and
-/// the net's netclass clearance. Its barrel spans every layer.
+/// A plated through-hole pad, as the pairwise term takes it: its centre,
+/// its hole, its net, whether that is a ground net, and the net's
+/// netclass clearance, as drawn, and for a pad that moves with its
+/// footprint what carries it. Its barrel spans every layer.
 #[derive(Clone, Debug)]
 pub struct PairPad {
     pub position: V2,
@@ -153,6 +163,101 @@ pub struct PairPad {
     pub net: String,
     pub ground: bool,
     pub clearance: f64,
+    /// For a pad that moves, its hole's wall; None for one standing still.
+    pub carrier: Option<Carrier>,
+}
+
+/// The rigid member of the wall of a moving pad's hole, whose points carry
+/// the pad: the mean of the ring's vertices and its first vertex, as
+/// drawn, give where the pad lies and how far it turned. The ring is
+/// closed, its last point its first.
+#[derive(Clone, Debug)]
+pub struct Carrier {
+    pub member: usize,
+    centre: V2,
+    spoke: V2,
+}
+
+impl Carrier {
+    /// The carrier of member `member`, whose ring is `drawn` as drawn.
+    pub fn new(member: usize, drawn: &[V2]) -> Self {
+        let centre = mean(vertices(drawn));
+        Self {
+            member,
+            centre,
+            spoke: drawn[0] - centre,
+        }
+    }
+
+    /// Where `pad`, drawn as it is, lies with its carrier's ring at `ring`:
+    /// its centre, its slot, the ring's mean, and the cosine and sine of
+    /// the turn from the drawn ring.
+    fn carried(&self, pad: &PairPad, ring: &[V2]) -> Carried {
+        let centre = mean(vertices(ring));
+        let spoke = ring[0] - centre;
+        let scale = self.spoke.norm() * spoke.norm();
+        let (cos, sin) = (
+            self.spoke.dot(spoke) / scale,
+            self.spoke.cross(spoke) / scale,
+        );
+        let turn = |v: V2| V2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y);
+        let offset = turn(pad.position - self.centre);
+        Carried {
+            position: centre + offset,
+            slot: turn(pad.slot),
+            offset,
+            spoke,
+            count: vertices(ring).len(),
+        }
+    }
+}
+
+/// Where a carried pad lies at one evaluation (`Carrier::carried`).
+struct Carried {
+    position: V2,
+    slot: V2,
+    /// From its ring's mean to its centre.
+    offset: V2,
+    /// From its ring's mean to the ring's first vertex.
+    spoke: V2,
+    /// The ring's vertices, its closing point left out.
+    count: usize,
+}
+
+impl Carried {
+    /// The gradient on each point of the ring of a pad term whose
+    /// gradient at the via's centre is `push`, with the via's nearest
+    /// point on the hole's segment `along` its slot, -1 to 1: the pad's
+    /// centre moves with the ring's mean and turns with the ring's first
+    /// vertex about it. The closing point gets none.
+    fn gradient(&self, push: V2, along: f64, points: usize) -> Vec<V2> {
+        let perp = |v: V2| V2::new(-v.y, v.x);
+        let on_centre = -push;
+        let on_slot = -(along * push);
+        let torque = on_centre.dot(perp(self.offset)) + on_slot.dot(perp(self.slot));
+        let squared = self.spoke.dot(self.spoke);
+        let turning = (torque / squared) * perp(self.spoke);
+        let n = self.count as f64;
+        let shared = (1.0 / n) * (on_centre - turning);
+        let mut gradient = vec![shared; self.count];
+        gradient[0] = gradient[0] + turning;
+        gradient.resize(points, V2::default());
+        gradient
+    }
+}
+
+/// A closed ring's vertices, its closing point left out.
+fn vertices(ring: &[V2]) -> &[V2] {
+    match ring {
+        [first, .., last] if first == last => &ring[..ring.len() - 1],
+        _ => ring,
+    }
+}
+
+/// The mean of `points`, summed in order.
+fn mean(points: &[V2]) -> V2 {
+    let sum = points.iter().fold(V2::default(), |a, &b| a + b);
+    (1.0 / points.len() as f64) * sum
 }
 
 /// How a moving via and a pad interact in the pairwise term.
@@ -209,6 +314,10 @@ fn spread(given: &PairVia, other: &PairVia) -> f64 {
 fn py_max(a: f64, b: f64) -> f64 {
     if b > a { b } else { a }
 }
+
+/// Per carried pad in reach, its carrier's member and the gradient on each
+/// of its points.
+pub type OnMembers = Vec<(usize, Vec<V2>)>;
 
 /// By moving via, then standing item, how they pair.
 type Kinds<K> = Vec<Vec<Option<K>>>;
@@ -282,10 +391,15 @@ pub struct ViaPairs {
     /// By moving via, how far from its centre a static via may give it
     /// energy.
     static_reach: Vec<f64>,
-    /// The pads that pair with some moving via.
+    /// The pads standing still that pair with some moving via.
     pads: Vec<PairPad>,
     /// By moving via, then pad, how they pair.
     pad_kinds: Kinds<PadKind>,
+    /// The pads moving with their footprints that pair with some moving
+    /// via.
+    carried: Vec<PairPad>,
+    /// By moving via, then carried pad, how they pair.
+    carried_kinds: Kinds<PadKind>,
     pad_tree: RTree<StaticPoint>,
     /// By moving via, how far from its centre a pad's centre may give it
     /// energy.
@@ -378,10 +492,15 @@ impl ViaPairs {
                 .map(|(s, v)| StaticPoint::new(v.via.position.array(), s))
                 .collect(),
         );
-        let pad_kinds = vias
-            .iter()
-            .map(|v| pads.iter().map(|p| pad_kind(v, p)).collect())
-            .collect();
+        let kinds = |pads: &[PairPad]| -> Kinds<PadKind> {
+            vias.iter()
+                .map(|v| pads.iter().map(|p| pad_kind(v, p)).collect())
+                .collect()
+        };
+        let (carried, pads): (Vec<PairPad>, Vec<PairPad>) =
+            pads.into_iter().partition(|p| p.carrier.is_some());
+        let (carried_kinds, pad_kinds) = (kinds(&carried), kinds(&pads));
+        let (carried, carried_kinds) = met_only(carried, carried_kinds);
         let (pads, pad_kinds) = met_only(pads, pad_kinds);
         let pad_tree = RTree::bulk_load(
             pads.iter()
@@ -391,9 +510,14 @@ impl ViaPairs {
         );
         let widest_hole = pads
             .iter()
+            .chain(&carried)
             .map(|p| p.drill / 2.0 + p.slot.norm())
             .fold(0.0, py_max);
-        let widest_clearance = pads.iter().map(|p| p.clearance).fold(0.0, py_max);
+        let widest_clearance = pads
+            .iter()
+            .chain(&carried)
+            .map(|p| p.clearance)
+            .fold(0.0, py_max);
         let pad_reach = vias
             .iter()
             .map(|v| {
@@ -413,6 +537,8 @@ impl ViaPairs {
             static_reach: Vec::new(),
             pads,
             pad_kinds,
+            carried,
+            carried_kinds,
             pad_tree,
             pad_reach,
             pad_limits,
@@ -434,7 +560,17 @@ impl ViaPairs {
 
     /// Whether the term has no pair.
     pub fn is_empty(&self) -> bool {
-        self.pairs.is_empty() && self.statics.is_empty() && self.pads.is_empty()
+        self.pairs.is_empty()
+            && self.statics.is_empty()
+            && self.pads.is_empty()
+            && self.carried.is_empty()
+    }
+
+    /// The members whose points carry the carried pads.
+    pub fn carriers(&self) -> impl Iterator<Item = usize> + '_ {
+        self.carried
+            .iter()
+            .filter_map(|p| p.carrier.as_ref().map(|c| c.member))
     }
 
     /// Per via, the problem's vias it pairs with.
@@ -442,19 +578,36 @@ impl ViaPairs {
         &self.paired
     }
 
-    /// `weighted_energy` with every via weighing 1.
+    /// `weighted_energy` with every via weighing 1 and no pad carried,
+    /// without the members' gradient.
     #[cfg(test)]
     pub fn energy(&self, positions: &[V2]) -> (f64, Vec<V2>) {
-        self.weighted_energy(positions, &vec![1.0; positions.len()])
+        self.still_energy(positions, &vec![1.0; positions.len()])
     }
 
-    /// The term's value with the problem's vias at `positions`, and its
-    /// gradient at each via's centre, each moving via weighed by `weights`
-    /// on top of its diameter: a pair of moving vias by the mean of their
-    /// two weights, and a moving via with a via or pad standing still by
-    /// its own, as these have no weight of their own. Weights of 1 leave
-    /// the term unweighted, to the bit.
-    pub fn weighted_energy(&self, positions: &[V2], weights: &[f64]) -> (f64, Vec<V2>) {
+    /// `weighted_energy` with no pad carried, without the members'
+    /// gradient.
+    #[cfg(test)]
+    pub fn still_energy(&self, positions: &[V2], weights: &[f64]) -> (f64, Vec<V2>) {
+        let (value, gradient, _) = self.weighted_energy(&[], positions, weights);
+        (value, gradient)
+    }
+
+    /// The term's value with the problem's members at `polylines` and its
+    /// vias at `positions`, its gradient at each via's centre, and for each
+    /// carried pad in reach its carrier's member and the gradient on each
+    /// of its points: each moving via weighed by `weights` on top of its
+    /// diameter, a pair of moving vias by the mean of their two weights,
+    /// and a moving via with a via or pad standing still or carried by its
+    /// own, as these have no weight of their own. Weights of 1 leave the
+    /// term unweighted, to the bit. A carried pad lies where its carrier's
+    /// points put it (`Carrier`).
+    pub fn weighted_energy(
+        &self,
+        polylines: &[&[V2]],
+        positions: &[V2],
+        weights: &[f64],
+    ) -> (f64, Vec<V2>, OnMembers) {
         let n = positions.len();
         let mut as_first = vec![V2::default(); n];
         let mut as_second = vec![V2::default(); n];
@@ -496,16 +649,41 @@ impl ViaPairs {
             for (k, &at) in positions.iter().enumerate() {
                 let row = &self.pad_kinds[k];
                 for (s, kind) in near(&self.pad_tree, row, at, self.pad_reach[k]) {
-                    let (value, push) = self.pad_term(k, at, &self.pads[s], kind, weights[k]);
+                    let pad = &self.pads[s];
+                    let (value, push, _) =
+                        self.pad_term(k, at, pad.position, pad.slot, pad, kind, weights[k]);
                     values.push(value);
                     from_static[k] = from_static[k] + push;
                 }
             }
         }
+        let mut on_members = Vec::new();
+        for (c, pad) in self.carried.iter().enumerate() {
+            let Some(carrier) = &pad.carrier else {
+                continue;
+            };
+            let ring = polylines[carrier.member];
+            let carried = carrier.carried(pad, ring);
+            let squared_reach = |k: usize| self.pad_reach[k] * self.pad_reach[k];
+            for (k, &at) in positions.iter().enumerate() {
+                let Some(kind) = self.carried_kinds[k][c] else {
+                    continue;
+                };
+                let delta = at - carried.position;
+                if delta.dot(delta) > squared_reach(k) {
+                    continue;
+                }
+                let (value, push, along) =
+                    self.pad_term(k, at, carried.position, carried.slot, pad, kind, weights[k]);
+                values.push(value);
+                from_static[k] = from_static[k] + push;
+                on_members.push((carrier.member, carried.gradient(push, along, ring.len())));
+            }
+        }
         let gradient = (0..n)
             .map(|k| (V2::default() + as_first[k]) + as_second[k] + from_static[k])
             .collect();
-        (exact_sum(values), gradient)
+        (exact_sum(values), gradient, on_members)
     }
 
     /// One pair's weighted value and its gradient at its first via's
@@ -526,15 +704,34 @@ impl ViaPairs {
         weighted(weight, value, slope, delta, r)
     }
 
-    /// Moving via k's term with `pad` at `at`, as its `kind` says, weighted
-    /// by its diameter times `weight`, and its gradient there. Both act at
-    /// the barrel distance, the distance to the segment of the pad's hole
-    /// (`PairPad::slot`) less half its drill: the attraction alone,
-    /// or the repulsion alone beyond the via's ring and the larger
+    /// Moving via k's term with `pad`, lying at `position` with its slot
+    /// along `slot`, at `at`, as its `kind` says, weighted by its diameter
+    /// times `weight`, its gradient there, and where along the slot, from
+    /// -1 to 1, the via's nearest point on the hole's segment lies. Both
+    /// act at the barrel distance, the distance to the segment of the
+    /// pad's hole (`PairPad::slot`) less half its drill: the attraction
+    /// alone, or the repulsion alone beyond the via's ring and the larger
     /// netclass clearance, as `spread` gives two vias.
-    fn pad_term(&self, k: usize, at: V2, pad: &PairPad, kind: PadKind, weight: f64) -> (f64, V2) {
+    #[allow(clippy::too_many_arguments)]
+    fn pad_term(
+        &self,
+        k: usize,
+        at: V2,
+        position: V2,
+        slot: V2,
+        pad: &PairPad,
+        kind: PadKind,
+        weight: f64,
+    ) -> (f64, V2, f64) {
         let given = &self.vias[k];
-        let delta = at - closest_point(at, pad.position - pad.slot, pad.position + pad.slot);
+        let nearest = closest_point(at, position - slot, position + slot);
+        let squared = slot.dot(slot);
+        let along = if squared > 0.0 {
+            (nearest - position).dot(slot) / squared
+        } else {
+            0.0
+        };
+        let delta = at - nearest;
         let r = delta.norm();
         let barrel = r - pad.drill / 2.0;
         let (value, slope) = match kind {
@@ -545,7 +742,8 @@ impl ViaPairs {
             }
             PadKind::Attract => self.attraction.at(barrel, self.pad_limits[k]),
         };
-        weighted(weight * given.via.diameter, value, slope, delta, r)
+        let (value, push) = weighted(weight * given.via.diameter, value, slope, delta, r);
+        (value, push, along)
     }
 
     /// The distance moving via k's centre keeps from `other`, of netclass
@@ -872,6 +1070,7 @@ mod tests {
             net: net.into(),
             ground,
             clearance: 0.2,
+            carrier: None,
         }
     }
 
@@ -1272,7 +1471,7 @@ mod tests {
         let at = [V2::new(0.0, 0.0), V2::new(1.2, 0.3)];
         assert_ne!(pairs.energy(&at).0, 0.0);
         assert_eq!(
-            pairs.weighted_energy(&at, &[1.0, 3.0]),
+            pairs.still_energy(&at, &[1.0, 3.0]),
             times(pairs.energy(&at), 2.0)
         );
     }
@@ -1293,7 +1492,7 @@ mod tests {
         let (value, _) = pairs.energy(&at);
         assert_ne!(value, 0.0);
         assert_eq!(
-            pairs.weighted_energy(&at, &[4.0]),
+            pairs.still_energy(&at, &[4.0]),
             times(pairs.energy(&at), 4.0)
         );
     }
@@ -1302,7 +1501,7 @@ mod tests {
     fn the_weighted_gradient_matches_finite_differences() {
         let (pairs, at) = mixed();
         let weights = [1.0, 7.5, 3.0];
-        let (value, gradient) = pairs.weighted_energy(&at, &weights);
+        let (value, gradient) = pairs.still_energy(&at, &weights);
         let step = 1e-7;
         for k in 0..at.len() {
             for axis in 0..2 {
@@ -1312,7 +1511,7 @@ mod tests {
                 } else {
                     moved[k].y += step;
                 }
-                let difference = (pairs.weighted_energy(&moved, &weights).0 - value) / step;
+                let difference = (pairs.still_energy(&moved, &weights).0 - value) / step;
                 let want = if axis == 0 {
                     gradient[k].x
                 } else {
@@ -1321,6 +1520,112 @@ mod tests {
                 assert!(
                     (difference - want).abs() < 1e-4 * want.abs().max(1.0),
                     "{k} {axis}: {difference} {want}"
+                );
+            }
+        }
+    }
+
+    /// A closed square ring of side 1.2 about `at`, turned `angle`.
+    fn ring(at: V2, angle: f64) -> Vec<V2> {
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+        [
+            (-0.6, -0.6),
+            (0.6, -0.6),
+            (0.6, 0.6),
+            (-0.6, 0.6),
+            (-0.6, -0.6),
+        ]
+        .iter()
+        .map(|&(x, y)| at + V2::new(cos * x - sin * y, sin * x + cos * y))
+        .collect()
+    }
+
+    /// A ground pad with a slot along x, drawn at (2, 0.1), off its ring's
+    /// middle at (2, 0), carried by member 0 if `carried`.
+    fn carried_pad(carried: bool) -> PairPad {
+        PairPad {
+            position: V2::new(2.0, 0.1),
+            slot: V2::new(0.3, 0.0),
+            carrier: carried.then(|| Carrier::new(0, &ring(V2::new(2.0, 0.0), 0.0))),
+            ..pad("GND", true, 0.0, 0.6)
+        }
+    }
+
+    #[test]
+    fn a_carried_pad_gives_what_a_still_pad_gives_where_its_ring_puts_it() {
+        let (angle, shift) = (0.4, V2::new(-0.3, 0.5));
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+        let turn = |v: V2| V2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y);
+        let centre = V2::new(2.0, 0.0);
+        let moved = ring(centre + shift, angle);
+        let still = PairPad {
+            position: centre + shift + turn(V2::new(0.0, 0.1)),
+            slot: turn(V2::new(0.3, 0.0)),
+            ..carried_pad(false)
+        };
+        let at = [V2::new(0.6, 0.9)];
+        let term = |pad: PairPad| {
+            ViaPairs::new(
+                vec![via("s", "SIG", false, 0.0)],
+                &[HashMap::new()],
+                Vec::new(),
+                vec![pad],
+                &attracting(),
+                HOLES,
+            )
+        };
+        let (want, want_gradient) = term(still).energy(&at);
+        let (value, gradient, on_ring) =
+            term(carried_pad(true)).weighted_energy(&[&moved], &at, &[1.0]);
+        assert!(want < 0.0);
+        assert!((value - want).abs() < 1e-12, "{value} {want}");
+        assert!((gradient[0] - want_gradient[0]).norm() < 1e-12);
+        let (member, pushes) = &on_ring[0];
+        assert_eq!((*member, pushes.len()), (0, moved.len()));
+        // The ring takes the via's push back.
+        let total = pushes.iter().fold(V2::default(), |a, &b| a + b);
+        assert!((total + gradient[0]).norm() < 1e-12);
+    }
+
+    #[test]
+    fn a_carried_pad_s_gradient_on_its_ring_matches_finite_differences() {
+        let pairs = ViaPairs::new(
+            vec![via("s", "SIG", false, 0.0)],
+            &[HashMap::new()],
+            Vec::new(),
+            vec![carried_pad(true)],
+            &attracting(),
+            HOLES,
+        );
+        let drawn = ring(V2::new(2.0, 0.0), 0.3);
+        let at = [V2::new(1.5, 1.1)];
+        let value = |r: &[V2]| pairs.weighted_energy(&[r], &at, &[1.0]).0;
+        let (_, _, on_ring) = pairs.weighted_energy(&[&drawn], &at, &[1.0]);
+        let (_, pushes) = &on_ring[0];
+        assert!(pushes[0].norm() > 1e-3 && pushes[1].norm() > 1e-3);
+        let step = 1e-7;
+        // The closing point is the first one, which carries the gradient.
+        for j in 0..drawn.len() - 1 {
+            for axis in 0..2 {
+                let shifted = |d: f64| {
+                    let mut r = drawn.clone();
+                    let v = if axis == 0 {
+                        V2::new(d, 0.0)
+                    } else {
+                        V2::new(0.0, d)
+                    };
+                    r[j] = r[j] + v;
+                    if j == 0 {
+                        let last = r.len() - 1;
+                        r[last] = r[0];
+                    }
+                    value(&r)
+                };
+                let numeric = (shifted(step) - shifted(-step)) / (2.0 * step);
+                let want = if axis == 0 { pushes[j].x } else { pushes[j].y };
+                assert!(
+                    (numeric - want).abs() < 1e-6 * want.abs().max(1.0),
+                    "{j} {axis}: {numeric} {want}"
                 );
             }
         }

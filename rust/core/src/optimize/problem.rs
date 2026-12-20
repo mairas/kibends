@@ -17,7 +17,8 @@
 //! stop terms (`own_pads`), below. Each term's gradient
 //! also reaches every edge or via that answers it, by its share
 //! (`members::pull_answers`). The pairs of ground vias are the pairwise
-//! term's (`vias::pairs::ViaPairs`).
+//! term's (`vias::pairs::ViaPairs`), whose push on a pad its footprint
+//! carries reaches the points of the pad's hole's wall.
 //!
 //! Every member's terms and every moving via's are multiplied by its
 //! weight, 1 unless the problem is weighed by width (`Problem::
@@ -253,10 +254,16 @@ impl Problem {
         let mut own_gradients = own.via_gradients;
         if let Some(pairs) = &self.pairs {
             let weights: Vec<f64> = self.vias.iter().map(|v| v.weight).collect();
-            let (paired, paired_gradients) = pairs.weighted_energy(positions, &weights);
+            let (paired, paired_gradients, carriers) =
+                pairs.weighted_energy(polylines, positions, &weights);
             own_value += paired;
             for (a, b) in own_gradients.iter_mut().zip(paired_gradients) {
                 *a = *a + b;
+            }
+            for (i, pushes) in carriers {
+                for (a, b) in gradients[i].iter_mut().zip(pushes) {
+                    *a = *a + b;
+                }
             }
         }
         Ok(Energy {
@@ -834,6 +841,7 @@ mod tests {
             net: "GND".into(),
             ground: true,
             clearance: 0.2,
+            carrier: None,
         }];
         let pairs = ViaPairs::new(
             vec![pair_via("v", "P", false), pair_via("g", "GND", true)],
@@ -1193,6 +1201,117 @@ mod tests {
         });
         let stopped = pose_gradient_matches_central_differences(Some(stop));
         assert!(stopped > pose_gradient_matches_central_differences(None) + 0.1);
+    }
+
+    #[test]
+    fn a_carried_pad_s_pair_term_reaches_its_body_s_pose() {
+        // A body of a ground pad and its slotted hole's wall, which carries
+        // the pad in the pairwise term, and a signal via the pad draws.
+        use super::super::layout::{BodyParts, layout, start_of};
+        use crate::members::{Rigid, Wall};
+        use crate::vias::pairs::Carrier;
+        let far: Arc<dyn Field> = Arc::new(Disc {
+            cx: 50.0,
+            cy: 50.0,
+            radius: 0.1,
+        });
+        let rigid = |wall: Option<Wall>| Member {
+            rigid: Some(Rigid {
+                body: 0,
+                pad: None,
+                pair: None,
+                stops: None,
+                own_net: None,
+                wall,
+            }),
+            ..chain("GND", 0.0, far.clone())
+        };
+        let wall = Wall {
+            plated: true,
+            hole_to_hole: Some(HOLE_TO_HOLE),
+        };
+        let polylines = vec![
+            outline(V2::new(1.0, 0.0), 1.6, 1.0),
+            outline(V2::new(1.0, 0.0), 1.0, 0.6),
+        ];
+        let pad = PairPad {
+            position: V2::new(1.0, 0.05),
+            drill: 0.5,
+            slot: V2::new(0.2, 0.0),
+            net: "GND".into(),
+            ground: true,
+            clearance: 0.2,
+            carrier: Some(Carrier::new(1, &polylines[1])),
+        };
+        let pairs = ViaPairs::new(
+            vec![pair_via("s", "SIG", false)],
+            &[HashMap::new()],
+            vec![],
+            vec![pad],
+            &EnergyParams {
+                attraction: 0.25,
+                ..params()
+            },
+            HoleRules {
+                hole_clearance: HOLE_CLEARANCE,
+                hole_to_hole: HOLE_TO_HOLE,
+            },
+        );
+        let none = vec![vec![]];
+        let problem = Problem {
+            members: Members::new(vec![rigid(None), rigid(Some(wall))]),
+            rings: none.clone(),
+            vias: vec![problem_via(far.clone())],
+            repel: ViaSight::new(&none, &none, 2),
+            stop: ViaSight::new(&none, &none, 2),
+            own_pads: none.clone(),
+            pairs: Some(Arc::new(pairs)),
+            params: params(),
+        };
+        let masks = vec![vec![true; 5], vec![true; 5]];
+        let bodies = [BodyParts {
+            members: vec![0, 1],
+            ends: vec![],
+            turns: true,
+        }];
+        let layout = layout(polylines.clone(), &masks, &[], &[vec![]], &bodies);
+        let seen = problem.seen(&refs(&polylines));
+        let objective = Objective {
+            problem: Arc::new(problem),
+            seen: Arc::new(seen),
+            layout,
+            masks: vec![vec![false; 5], vec![false; 5]],
+            pad_stops: None,
+        };
+        let body = &objective.layout.bodies[0];
+        let mut x = start_of(&objective.layout, &[V2::new(0.4, 1.4)]);
+        x[2 * body.translation] = 0.05;
+        x[2 * body.turn] = 0.3;
+        let value = |x: &[f64]| objective.evaluate(x, None).expect("finite").0;
+        let (_, gradient) = objective.evaluate(&x, None).expect("finite");
+        let numeric: Vec<f64> = (0..x.len())
+            .map(|n| {
+                let at = |d: f64| {
+                    let mut y = x.clone();
+                    y[n] += d;
+                    value(&y)
+                };
+                (at(FD_STEP) - at(-FD_STEP)) / (2.0 * FD_STEP)
+            })
+            .collect();
+        for n in [
+            2 * body.translation,
+            2 * body.translation + 1,
+            2 * body.turn,
+        ] {
+            assert!(numeric[n].abs() > 1e-4, "{n}: {numeric:?}");
+        }
+        for (n, (a, b)) in gradient.iter().zip(&numeric).enumerate() {
+            assert!(
+                (a - b).abs() < GRADIENT_RTOL * b.abs().max(1e-3),
+                "{n}: {a} against {b}"
+            );
+        }
     }
 
     /// The pose gradient of a body of two pads, pad P stopped by `stops`,

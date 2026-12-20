@@ -1032,6 +1032,18 @@ impl Problem {
         check_count("members seen by the stops", stop.members, count)?;
         if let Some(pairs) = &pairs {
             check_count("paired vias", pairs.inner.via_count(), vias)?;
+            let rigid = |i: usize| {
+                members
+                    .inner
+                    .members
+                    .get(i)
+                    .is_some_and(|m| m.rigid.as_ref().is_some_and(|r| r.wall.is_some()))
+            };
+            if !pairs.inner.carriers().all(rigid) {
+                return Err(PyValueError::new_err(
+                    "a carried pad's wall is no hole's wall among the members",
+                ));
+            }
         }
         let vias = diameters
             .into_iter()

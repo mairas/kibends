@@ -1256,14 +1256,16 @@ class ViaPairs:
         r"""
         Per via, the problem's vias it pairs with.
         """
-    def __new__(cls, vias: typing.Sequence[Via], grounds: typing.Sequence[builtins.bool], spreads: typing.Sequence[builtins.bool], clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], apart: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], statics: typing.Sequence[Via], static_grounds: typing.Sequence[builtins.bool], static_clearances: typing.Sequence[builtins.float], pad_positions: typing.Sequence[tuple[builtins.float, builtins.float]], pad_drills: typing.Sequence[builtins.float], pad_slots: typing.Sequence[tuple[builtins.float, builtins.float]], pad_nets: typing.Sequence[builtins.str], pad_grounds: typing.Sequence[builtins.bool], pad_clearances: typing.Sequence[builtins.float], params: energy.EnergyParams, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> ViaPairs:
+    def __new__(cls, vias: typing.Sequence[Via], grounds: typing.Sequence[builtins.bool], spreads: typing.Sequence[builtins.bool], clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], apart: typing.Sequence[typing.Mapping[builtins.int, builtins.float]], statics: typing.Sequence[Via], static_grounds: typing.Sequence[builtins.bool], static_clearances: typing.Sequence[builtins.float], pad_positions: typing.Sequence[tuple[builtins.float, builtins.float]], pad_drills: typing.Sequence[builtins.float], pad_slots: typing.Sequence[tuple[builtins.float, builtins.float]], pad_nets: typing.Sequence[builtins.str], pad_grounds: typing.Sequence[builtins.bool], pad_clearances: typing.Sequence[builtins.float], pad_carriers: typing.Sequence[typing.Optional[tuple[builtins.int, typing.Sequence[tuple[builtins.float, builtins.float]]]]], params: energy.EnergyParams, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> ViaPairs:
         r"""
         The moving `vias`, each a ground via or not and spreading or not,
         with its netclass clearance and zones, keeping the distances `apart` gives from each
         other; the `statics`, each a ground via or not with its netclass
-        clearance; and the plated through-hole pads standing still, by
-        their centres, drill diameters, slots (`pairs::PairPad::slot`),
-        nets, whether each is on a ground net and their netclass clearances.
+        clearance; and the plated through-hole pads, by their centres, drill
+        diameters, slots (`pairs::PairPad::slot`), nets, whether each is on
+        a ground net, their netclass clearances and, for a pad that moves
+        with its footprint, the problem's member of its hole's wall and that
+        ring as drawn (`pairs::Carrier`), None for one standing still.
         """
     def kept(self, k: builtins.int, other: Via, clearance: builtins.float) -> typing.Optional[builtins.float]:
         r"""
@@ -1271,9 +1273,10 @@ class ViaPairs:
         `clearance`, as its static field would count it; None if they share
         no layer.
         """
-    def energy(self, positions: numpy.typing.NDArray[numpy.float64]) -> tuple[builtins.float, numpy.typing.NDArray[numpy.float64]]:
+    def energy(self, positions: numpy.typing.NDArray[numpy.float64], polylines: typing.Optional[typing.Sequence[numpy.typing.NDArray[numpy.float64]]] = None) -> tuple[builtins.float, numpy.typing.NDArray[numpy.float64]]:
         r"""
-        The term's value with the problem's vias at (n, 2) `positions`, and
+        The term's value with the problem's vias at (n, 2) `positions` and
+        its members at `polylines`, which a carried pad's wall needs, and
         its gradient at each via's centre, every via weighing 1
         (`kibends_core::vias::pairs::ViaPairs::weighted_energy`).
         """
