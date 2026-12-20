@@ -580,11 +580,7 @@ class LayerSnapshot:
         drill-less ring pad, is no copper.
         """
         return [
-            *(
-                AnchoredCopper(_drill_filled(p), p.position, pad=True)
-                for p in self.pads
-                if p.net == net and p.shape is not None
-            ),
+            *(pad_copper(p) for p in self.pads if p.net == net and p.shape is not None),
             *(
                 AnchoredCopper(Point(v.position).buffer(v.diameter / 2), v.position)
                 for v in self.vias
@@ -597,6 +593,12 @@ class LayerSnapshot:
             ),
             *(g.geometry for g in self.graphics if g.net == net),
         ]
+
+
+def pad_copper(pad: Pad) -> AnchoredCopper:
+    """`pad`, which has copper on the layer read, as chain extraction takes
+    it (`LayerSnapshot.same_net_copper`)."""
+    return AnchoredCopper(_drill_filled(pad), pad.position, pad=True)
 
 
 def _drill_filled(pad: Pad) -> BaseGeometry:
