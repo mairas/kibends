@@ -10,6 +10,7 @@ import kipy.board_types as kbt
 import pytest
 from conftest import (
     BOARD_FRAME,
+    HOLDERS,
     PAD_HALF_SIZE,
     TEXT_HALF_HEIGHT,
     TEXT_HALF_WIDTH,
@@ -17,6 +18,7 @@ from conftest import (
     UNKNOWN_TYPE,
     FakeBoard,
     FakeClient,
+    holding,
     kipy_arc,
     kipy_bezier,
     kipy_board_arc,
@@ -2048,6 +2050,93 @@ class TestMovedZones:
         snap = BoardSnapshot.read(board(fake), ["F.Cu", "B.Cu"])
 
         assert snap.moved_zones == {}
+
+
+@pytest.mark.parametrize("by", HOLDERS)
+class TestFootprintZones:
+    def test_keepouts_are_read_on_their_layer(self, by: str) -> None:
+        tracks = kipy_zone(kipy_rect(0, 0, 2, 2), [BL.BL_F_Cu])
+        vias = kipy_zone(
+            kipy_rect(0, 0, 3, 3), [BL.BL_F_Cu], keepout_tracks=False, keepout_vias=True
+        )
+
+        snap = snapshot(holding(FakeBoard(), by, tracks, vias))
+
+        assert [k.area for k in snap.track_keepouts] == [pytest.approx(4)]
+        assert [k.area for k in snap.via_keepouts] == [pytest.approx(9)]
+
+    def test_a_keepout_counts_only_on_its_own_layer(self, by: str) -> None:
+        fake = holding(FakeBoard(), by, kipy_zone(PLANE, [BL.BL_B_Cu]))
+
+        front = BoardSnapshot.read(board(fake), ["F.Cu"])
+        both = BoardSnapshot.read(board(fake), ["F.Cu", "B.Cu"])
+
+        assert front.slice("F.Cu", ()).track_keepouts == ()
+        assert [k.area for k in both.slice("B.Cu", ()).track_keepouts] == [
+            pytest.approx(100)
+        ]
+
+    def test_a_copper_zone_off_the_layers_read_holds_a_via_of_its_net(
+        self, by: str
+    ) -> None:
+        via = kipy_via("v", "SIG", 5, 5)
+        fake = holding(
+            FakeBoard(selection=[via], vias=[via]), by, plane("SIG", BL.BL_In1_Cu)
+        )
+        (read,) = read_selection(board(fake)).vias
+
+        snap = BoardSnapshot.read(board(fake), ["F.Cu"], [read])
+
+        (zone,) = snap.via_zones["v"]
+        assert (zone.name, zone.layers) == ("SIG plane", ("In1.Cu",))
+        assert zone.regions["In1.Cu"].equals(box(0, 0, 10, 10))
+        assert snap.zone_layers == {"SIG": {"In1.Cu"}}
+        assert "SIG" in snap.copper_nets
+
+    def test_a_zone_that_fills_first_cuts_another_s_region(self, by: str) -> None:
+        via = kipy_via("v", "SIG", 2, 5)
+        first = kipy_copper_zone("first", "PWR", kipy_rect(4, 0, 10, 10), INNER[:1])
+        first.proto.priority = 1
+        fake = FakeBoard(
+            selection=[via], vias=[via], zones=[plane("SIG", BL.BL_In1_Cu)]
+        )
+        holding(fake, by, first)
+        (read,) = read_selection(board(fake)).vias
+
+        (zone,) = BoardSnapshot.read(board(fake), ["F.Cu"], [read]).via_zones["v"]
+
+        assert zone.regions["In1.Cu"].equals(box(0, 0, 4, 10))
+
+
+def test_footprints_holding_no_zones_read_as_if_absent() -> None:
+    def fake(*footprints: kbt.FootprintInstance) -> FakeBoard:
+        via = kipy_via("v", "SIG", 5, 5)
+        return FakeBoard(
+            selection=[via],
+            vias=[via],
+            tracks=[MOVED],
+            zones=[
+                plane("SIG", BL.BL_In1_Cu),
+                kipy_zone(kipy_rect(0, 0, 2, 2), [BL.BL_F_Cu]),
+            ],
+            footprints=list(footprints),
+            enabled_layers=FOUR_LAYERS,
+        )
+
+    def read(fake: FakeBoard) -> BoardSnapshot:
+        (via,) = read_selection(board(fake)).vias
+        return BoardSnapshot.read(
+            board(fake),
+            ["F.Cu"],
+            [via],
+            every_copper_layer=True,
+            moved_tracks=["t"],
+        )
+
+    silk = kipy_segment((0, 0), (1, 1), layer=BL.BL_F_SilkS)
+    held = read(fake(kipy_footprint("fp", items=[silk])))
+
+    assert plain(held) == plain(read(fake()))
 
 
 class TestGeometryHelpers:

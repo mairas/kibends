@@ -800,6 +800,21 @@ def packed_footprint(
     return pack_any(proto)
 
 
+HOLDERS = ["board", "footprint"]
+"""What holds a zone: the board itself, or a footprint's definition, which
+KiCad serialises apart from the board's zones."""
+
+
+def holding[BoardT: FakeBoard](fake: BoardT, by: str, *zones: kbt.Zone) -> BoardT:
+    """`fake` with `zones` added to the board's zones, or held by a new
+    footprint."""
+    if by == "board":
+        fake.zones = [*fake.zones, *zones]
+    else:
+        fake.footprints = [*fake.footprints, kipy_footprint("zoned", items=zones)]
+    return fake
+
+
 def _drawn[ShapeT: kbt.BoardShape](
     shape: ShapeT,
     layer: BL.ValueType,
