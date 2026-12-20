@@ -9,7 +9,7 @@ import numpy as np
 from conftest import NM_ROUNDING
 from kipy.geometry import Angle, Vector2
 from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
-from shapely.geometry import MultiPolygon, box
+from shapely.geometry import MultiPolygon, Point, box
 from shapely.geometry.base import BaseGeometry
 
 from kibends.chain import NM_PER_MM, NmPoint, Point2
@@ -152,6 +152,18 @@ class TestPose:
             radius = math.dist(x, centroid)
             off = math.dist(placed.image(x), apply(pose, x))
             assert off <= snap * radius + NM_ROUNDING
+
+    def test_geometry_takes_the_copper_where_image_takes_its_points(self) -> None:
+        fp = footprint((45.0, 1.0), angle=30.0)
+        pose = about(12.34, (5.0, 1.0), (5.3, 0.4))
+
+        (placed,), _ = place([body(fp, [LEFT, RIGHT], pose)], [], [])
+
+        assert placed.turn != 0
+        for q in (LEFT, RIGHT, (LEFT[0] - HALF, LEFT[1] - HALF)):
+            moved = placed.geometry(Point(q))
+            assert isinstance(moved, Point)
+            assert math.dist((moved.x, moved.y), placed.image(q)) <= NM_ROUNDING
 
     def test_an_end_off_the_anchor_lands_on_the_image_of_its_point(self) -> None:
         fp = footprint((5.0, 1.0))
