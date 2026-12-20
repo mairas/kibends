@@ -431,7 +431,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         CLEARANCE_FLAGS["hole_to_hole"],
         type=_non_negative,
         metavar="MM",
-        help="Clearance between a moving via's hole and other holes (default: "
+        help="Clearance between a moving via's or footprint's hole and other "
+        "holes (default: "
         "the minimum hole to hole in the project's Board Setup, as last saved, "
         f"else {HOLE_TO_HOLE:g})",
     )

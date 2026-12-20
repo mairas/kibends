@@ -169,7 +169,7 @@ switches move, what stays fixed and why.
 |---|---|---|
 | `--edge-clearance MM` | project, else 0.3 | Clearance to the board edge. |
 | `--hole-clearance MM` | project, else 0.25 | Clearance between drilled holes and other nets' copper. |
-| `--hole-to-hole MM` | project, else 0.25 | Clearance between a moving via's hole and other holes. |
+| `--hole-to-hole MM` | project, else 0.25 | Clearance between a moving via's or footprint's hole and other holes. |
 
 Without these options, the values come from the project file
 ([Clearances](clearances.md)).

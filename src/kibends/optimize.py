@@ -47,8 +47,9 @@ and a pair that starts overlapping is pushed apart
 net may lie over it, beside a pad of the net or not, as standing still it
 may. Each body's result is its pose as a
 rigid motion of the board frame, fitted from its drawn to its final
-outlines (`results.BodyResult`). Footprint copper takes no attraction,
-which pulls only between vias and plated through-hole pads.
+outlines (`results.BodyResult`). Of footprint copper only plated
+through-hole pads take attraction, which pulls between vias and such
+pads, moving or not (`via_pairs`).
 
 Each hole a body carries is an outline of it too, its wall on each copper
 layer (`wall_outline`, `members.Wall`): a ring of no width around the
