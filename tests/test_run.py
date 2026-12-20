@@ -19,6 +19,7 @@ from conftest import (
     kipy_pad,
     kipy_polygon,
     kipy_rect,
+    kipy_segment,
     kipy_track,
     kipy_via,
     kipy_zone,
@@ -533,3 +534,43 @@ class TestPadRules:
         assert image(pose, LEFT)[1] < OFF - 0.3
         gap = moved(pose, square(LEFT)).distance(track_copper(above))
         assert gap >= override - INSIDE_TOLERANCE
+
+
+CLEARANCE = 0.2
+"""The fake board's netclass clearance, mm."""
+SHAPE_WIDTH = 0.1
+"""The stroke of `TestCopperShape`'s copper shapes, mm."""
+
+
+class TestCopperShape:
+    def test_it_moves_with_its_part_pins_nothing_and_keeps_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The part's shape of net B runs from pad 2 left to 0.15 mm short of
+        # pad 1, and right to a bar up across track b, below a track of net
+        # C. Without repulsion, which would hold the part well away, the
+        # route pulls the part up past the track, which the bar must clear.
+        top, foot = (6.6, 0.2), (6.6, OFF)
+        shape = [
+            kipy_segment((4.65, OFF), (6.6, OFF), width=SHAPE_WIDTH, net="B"),
+            kipy_segment(top, foot, width=SHAPE_WIDTH, net="B", shape_id="bar"),
+        ]
+        above = kipy_track("u", "C", (6.2, -0.4), (7.0, -0.4))
+        fp = part(*shape)
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), fp], [*route(), above], [fp]),
+            repulsion=0.0,
+        )
+
+        (pose,) = result.bodies
+        assert pose != BodyResult(0.0, (0.0, 0.0))
+        # Track b, carried at pad 2, crossed the shape: only its ends are
+        # pinned.
+        _, b = result.chains
+        assert near(point(b.polyline[0]), image(pose, RIGHT))
+        assert np.flatnonzero(b.fixed).tolist() == [0, len(b.polyline) - 1]
+        bar = LineString([top, foot]).buffer(SHAPE_WIDTH / 2)
+        gap = moved(pose, bar).distance(track_copper(above))
+        assert gap >= CLEARANCE - INSIDE_TOLERANCE
