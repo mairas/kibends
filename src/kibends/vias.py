@@ -524,7 +524,7 @@ def _fixed_reason(
     if in_diff_pair(via.net, nets):
         return f"it is on {via.net}, a net of a diff pair"
     if held:
-        return "a track of a selected group ends at it"
+        return "a track of a group ends at it"
     touches: list[str] = []
     if strangers:
         verb = "connects" if len(strangers) == 1 else "connect"

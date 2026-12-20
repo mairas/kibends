@@ -1456,7 +1456,7 @@ class TestSelectedCopperTouchingAVia:
         movable, _ = judge([group, *route[1:], *vias], route, vias)
 
         assert [m.via.id for m in movable] == ["v1", "v2"]
-        assert reasons(log) == {"v0": "a track of a selected group ends at it"}
+        assert reasons(log) == {"v0": "a track of a group ends at it"}
 
     @pytest.mark.parametrize("joined", [False, True])
     def test_a_chain_passing_it_on_a_layer_it_carries_no_end_on_gets_a_stub(
@@ -1497,7 +1497,7 @@ class TestSelectedCopperTouchingAVia:
         assert movable == []
         assert reasons(log) == {
             "v": f"track a on F.Cu touches it {UNKEPT}",
-            "w": "a track of a selected group ends at it",
+            "w": "a track of a group ends at it",
         }
 
     def test_an_unjoined_track_and_a_held_chain_on_an_unkept_layer_both_hold_it(

@@ -25,8 +25,8 @@ the report:
   which would move the board's outline; or a drilled pad.
 - It holds no copper, or copper kibends does not model, such as a bezier
   copper shape, which the snapshot reads no copper for.
-- A chain whose end it would carry stays as drawn, being a selected
-  group's, or holds a coupled section of a diff pair, whose ends the
+- A chain whose end it would carry stays as drawn, being a group's, or
+  holds a coupled section of a diff pair, whose ends the
   optimizer carries none of (`pair_layout.coupled_chains`).
 - Same-net copper touches a piece of its copper, where the two outlines
   meet on a layer, a track's grown by its half width, as pinning measures
@@ -348,7 +348,7 @@ def _carried_reason(
     None."""
     for end, pad in carried:
         if chains[end.chain].held:
-            return f"a track of a selected group ends on pad {pad.name}"
+            return f"a track of a group ends on pad {pad.name}"
     for end, pad in carried:
         if end.chain in coupled:
             return f"a chain on pad {pad.name} holds a coupled section of a diff pair"

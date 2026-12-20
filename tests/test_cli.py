@@ -3956,7 +3956,7 @@ class TestMovingVias:
         assert board.calls == COMMIT_CALLS
         assert not created_vias(board)
         assert not {"a", "b", "v"} & {*board.deleted}
-        assert any("a track of a selected group ends at it" in line for line in log)
+        assert any("a track of a group ends at it" in line for line in log)
 
     @pytest.mark.parametrize(
         ("locked", "reason"),
@@ -5249,7 +5249,7 @@ class TestViaOnATrack:
         assert created_vias(board) == []
         assert sorted(board.deleted) == ["e", "f"]
         assert ends_at(board, [VIA_NM]) == {VIA_NM: (0, 1)}
-        assert any("a track of a selected group ends at it" in line for line in log)
+        assert any("a track of a group ends at it" in line for line in log)
 
     def test_tracks_crossing_at_the_via_s_centre_move_with_it(
         self, connect: Connector, log: list[str]
@@ -9659,6 +9659,29 @@ class TestMoveFootprints:
         assert report.fixed_footprints == (
             pipeline.FixedFootprintReport("R1", "it is in a group"),
         )
+        assert board.updated == []
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_a_grouped_track_ends_on_stays_fixed_in_a_whole_board_run(
+        self,
+        connect: Connector,
+        reports: list[pipeline.RunReport],
+        log: list[str],
+    ) -> None:
+        board = part_board(bent=True)
+        (b,) = [t for t in board.tracks if t.id.value == "b"]
+        board.groups = [kipy_group("g", [b])]
+        board.selection = []
+        connect.to(board)
+
+        run("--all", "--move-footprints")
+
+        (report,) = reports
+        reason = "a track of a group ends on pad R1:2"
+        assert report.fixed_footprints == (
+            pipeline.FixedFootprintReport("R1", reason),
+        )
+        assert any(f"Footprint R1 stays fixed: {reason}\n" in line for line in log)
         assert board.updated == []
 
     def test_help_marks_both_switches_experimental(
