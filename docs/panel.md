@@ -130,6 +130,8 @@ max_iterations = 200
 weight_by_width = true
 add_free_vias = true
 allow_via_in_pad = false
+move_footprints = false
+rotate_footprints = true
 repulsion = 1.0
 range = 1.5
 attraction = 4.0
@@ -146,6 +148,8 @@ kibends_version = "0.4.0"
 | `weight_by_width` | Weight by width | `true` or `false`. |
 | `add_free_vias` | Add free vias | `true` or `false`. |
 | `allow_via_in_pad` | Allow via in pad | `true` or `false`. |
+| `move_footprints` | no field | `true` or `false`. The panel's smooths follow it. |
+| `rotate_footprints` | no field | `true` or `false`. The panel's smooths follow it. |
 | `repulsion` | Repulsion | A number. |
 | `range` | Repulsion's range | mm. |
 | `attraction` | Attraction | A number. |

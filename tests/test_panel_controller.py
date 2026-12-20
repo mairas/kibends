@@ -2844,6 +2844,8 @@ class TestSettingsFile:
             "weight_by_width": expected.weight_by_width,
             "add_free_vias": True,
             "allow_via_in_pad": False,
+            "move_footprints": False,
+            "rotate_footprints": True,
             "repulsion": 0.7,
             "range": expected.falloff_range,
             "attraction": expected.attraction,
@@ -2851,6 +2853,23 @@ class TestSettingsFile:
             "spacing": list(expected.spacing),
         }
         assert p.controller.settings_line.text == f"Saved to {SETTINGS_FILE}"
+
+    def test_a_committed_smooth_runs_with_and_writes_back_the_footprint_switches(
+        self, tmp_path: Path
+    ) -> None:
+        text = "move_footprints = true\nrotate_footprints = false\n"
+        p = opened(in_project(tmp_path, text))
+        committing(p, tmp_path)
+
+        p.controller.smooth()
+
+        (options,) = p.scripted.options
+        assert options.move_footprints and not options.rotate_footprints
+        written = file_values(tmp_path / SETTINGS_FILE)
+        assert (written["move_footprints"], written["rotate_footprints"]) == (
+            True,
+            False,
+        )
 
     def test_values_equal_to_the_files_leave_it_untouched(self, tmp_path: Path) -> None:
         path = defaults_written(tmp_path)

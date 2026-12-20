@@ -248,7 +248,8 @@ class Field(Enum):
 class PanelFields:
     """The panel's fields as the user typed them, starting at the defaults.
     Empty ground nets means their detection, an empty time limit none; every
-    other text field needs a value."""
+    other text field needs a value. The footprint switches have no field:
+    they hold the board's settings file's values (`file_fields`)."""
 
     ground_nets: str = ""
     """Net names separated by commas or spaces."""
@@ -264,6 +265,8 @@ class PanelFields:
     allow_via_in_pad: bool = False
     add_free_vias: bool = True
     """On in the panel, off on the command line (`SmoothValues`)."""
+    move_footprints: bool = False
+    rotate_footprints: bool = True
 
 
 @dataclass(frozen=True)
@@ -387,6 +390,8 @@ def read_panel(fields: PanelFields) -> SmoothValues | Invalid:
         ),
         allow_via_in_pad=fields.allow_via_in_pad,
         add_free_vias=fields.add_free_vias,
+        move_footprints=fields.move_footprints,
+        rotate_footprints=fields.rotate_footprints,
         scope=ScopeOption.SELECTION_ELSE_BOARD,
     )
     return Invalid(messages) if messages else values
@@ -426,6 +431,8 @@ def file_fields(values: FileSettings) -> PanelFields:
         ),
         allow_via_in_pad=switch(values.allow_via_in_pad, d.allow_via_in_pad),
         add_free_vias=switch(values.add_free_vias, d.add_free_vias),
+        move_footprints=switch(values.move_footprints, d.move_footprints),
+        rotate_footprints=switch(values.rotate_footprints, d.rotate_footprints),
     )
 
 
@@ -439,6 +446,8 @@ def panel_settings(values: SmoothValues) -> Settings:
         weight_by_width=values.weight_by_width,
         add_free_vias=values.add_free_vias,
         allow_via_in_pad=values.allow_via_in_pad,
+        move_footprints=values.move_footprints,
+        rotate_footprints=values.rotate_footprints,
         repulsion=values.repulsion,
         falloff_range=values.falloff_range,
         attraction=values.attraction,
@@ -474,9 +483,17 @@ def same_values(fields: PanelFields, other: PanelFields) -> bool:
         except _FieldError:
             return False
 
-    switches = (fields.weight_by_width, fields.add_free_vias, fields.allow_via_in_pad)
+    def switches(f: PanelFields) -> tuple[bool, ...]:
+        return (
+            f.weight_by_width,
+            f.add_free_vias,
+            f.allow_via_in_pad,
+            f.move_footprints,
+            f.rotate_footprints,
+        )
+
     return (
-        switches == (other.weight_by_width, other.add_free_vias, other.allow_via_in_pad)
+        switches(fields) == switches(other)
         and _words(fields.ground_nets) == _words(other.ground_nets)
         and all(same(text(fields), text(other), parse) for text, parse in _TEXT_FIELDS)
     )

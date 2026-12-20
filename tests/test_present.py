@@ -307,6 +307,8 @@ class TestReadPanel:
             spacing="0.4 0.05",
             allow_via_in_pad=True,
             add_free_vias=False,
+            move_footprints=True,
+            rotate_footprints=False,
         )
 
         values = present.read_panel(fields)
@@ -323,6 +325,8 @@ class TestReadPanel:
             spacing=(0.4, 0.05),
             allow_via_in_pad=True,
             add_free_vias=False,
+            move_footprints=True,
+            rotate_footprints=False,
             scope=ScopeOption.SELECTION_ELSE_BOARD,
         )
 
@@ -435,6 +439,8 @@ EVERY_KEY = FileSettings(
     weight_by_width=False,
     add_free_vias=False,
     allow_via_in_pad=True,
+    move_footprints=True,
+    rotate_footprints=False,
     repulsion=2.0,
     falloff_range=0.75,
     attraction=0.0,
@@ -445,7 +451,10 @@ EVERY_KEY = FileSettings(
 
 class TestFileFields:
     def test_a_file_without_keys_gives_the_defaults(self) -> None:
-        assert present.file_fields(FileSettings()) == PanelFields()
+        fields = present.file_fields(FileSettings())
+
+        assert fields == PanelFields()
+        assert (fields.move_footprints, fields.rotate_footprints) == (False, True)
 
     def test_gives_each_value_as_its_field_shows_it(self) -> None:
         assert present.file_fields(EVERY_KEY) == PanelFields(
@@ -460,6 +469,8 @@ class TestFileFields:
             spacing="0.8, 0.2, 0.05",
             allow_via_in_pad=True,
             add_free_vias=False,
+            move_footprints=True,
+            rotate_footprints=False,
         )
 
     @pytest.mark.parametrize("value", [0.0123456789, 1e-7, 0.1 + 0.2, 123456789.0])
@@ -493,6 +504,8 @@ class TestPanelSettings:
             weight_by_width=False,
             add_free_vias=False,
             allow_via_in_pad=True,
+            move_footprints=True,
+            rotate_footprints=False,
             repulsion=2.0,
             falloff_range=0.75,
             attraction=0.0,
@@ -542,7 +555,14 @@ class TestSameValues:
         assert not present.same_values(replace(base, **texts), base)
 
     @pytest.mark.parametrize(
-        "flag", ["weight_by_width", "add_free_vias", "allow_via_in_pad"]
+        "flag",
+        [
+            "weight_by_width",
+            "add_free_vias",
+            "allow_via_in_pad",
+            "move_footprints",
+            "rotate_footprints",
+        ],
     )
     def test_a_switch_turned_differs(self, flag: str) -> None:
         base = PanelFields()

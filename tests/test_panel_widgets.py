@@ -711,6 +711,20 @@ class TestSettingsLine:
         assert w.source.toolTip() == SETTINGS_TIP
         assert w.edits[Field.REPULSION].text() == "2"
 
+    def test_an_edit_keeps_the_files_footprint_switches_for_the_run(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        text = "move_footprints = true\nrotate_footprints = false\n"
+        run = Scripted()
+        w = window(run, board=in_project(tmp_path, text))
+
+        QTest.keyClicks(w.edits[Field.TIME_LIMIT], "5")
+        w.smooth_button.click()
+        settle()
+
+        (options,) = run.options
+        assert options.move_footprints and not options.rotate_footprints
+
     def test_its_text_is_its_accessible_description(
         self, window: Make, tmp_path: Path
     ) -> None:

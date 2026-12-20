@@ -1087,12 +1087,15 @@ class PanelWindow(QWidget):
 
     def _edited(self) -> None:
         texts = {ATTRIBUTES[f]: e.text() for f, e in self.edits.items()}
+        shown = self.controller.fields
         self.controller.edit(
             PanelFields(
                 **texts,
                 weight_by_width=self.weight_by_width.isChecked(),
                 allow_via_in_pad=self.via_in_pad.isChecked(),
                 add_free_vias=self.free_vias.isChecked(),
+                move_footprints=shown.move_footprints,
+                rotate_footprints=shown.rotate_footprints,
             )
         )
 

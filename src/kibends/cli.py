@@ -7,11 +7,12 @@ counting the footprints it was to move that stay, selected or, with
 bursts, all from `run_smooth`'s `on_optimized` callback. The judges log
 each via and footprint that stays, and why, at debug. The per-chain,
 per-pair and per-via figures stay in the reports and are not printed.
-`--move-footprints` and `--no-rotate-footprints` are experimental. The
-first Ctrl-C while reading, building the obstacles or optimizing is the
-run's `stop`, so the run commits the best result so far; a second, or one
-from simplifying on, raises `KeyboardInterrupt`, which ends the run with
-nothing committed, or, during the push, as one that may have landed.
+The footprint switches, `--move-footprints` and `--rotate-footprints`,
+are experimental. The first Ctrl-C while reading, building the obstacles
+or optimizing is the run's `stop`, so the run commits the best result so
+far; a second, or one from simplifying on, raises `KeyboardInterrupt`,
+which ends the run with nothing committed, or, during the push, as one
+that may have landed.
 Every IPC failure ends the run with one log line (`_exit_on_failure`),
 except a copper-text render KiCad refuses for another reason, which only
 warns, and the selection after the push (`commit._select`), logged at
@@ -20,7 +21,7 @@ debug since the commit has landed.
 `smooth` takes the board's settings file (`settings`) as the defaults of
 the options it holds: a flag given wins, else the file's value, else the
 built-in default, so a key the file lacks takes the command line's own
-default. The via switches and equal weight come in pairs
+default. The switches, equal weight among them, come in pairs
 (`--no-add-free-vias`) so that a flag overrides the file either way.
 Before the run, `execute_smooth` reads the board's name and project
 through a connection of its own, inside the logged run, so that its
@@ -29,13 +30,14 @@ that board, since only the client that began a commit may push it. A file
 that does not parse, or holds a value the flags' checks refuse, fails the
 command with a `SettingsError` before the run; a key the file ignores
 warns. One line logs each value and where it came from, at info when a
-file was read, else at debug, and a via switch the file turns on without a
-flag is logged at info. `--ignore-settings` reads no file and opens no
-extra connection. After a commit, the file at the report's settings path
-is read again, whatever was applied, and a value it sets that the run did
-not use warns that the file no longer matches the board; a report whose
-settings path is not the one applied (KiCad switched boards) warns too.
-The command never writes the file.
+file was read, else at debug, and a switch the file turns from its default
+without a flag is logged at info, with the flag that turns it back.
+`--ignore-settings` reads no file and opens no extra connection. After a
+commit, the file at the report's settings path is read again, whatever
+was applied, and a value it sets that the run did not use warns that the
+file no longer matches the board; a report whose settings path is not the
+one applied (KiCad switched boards) warns too. The command never writes
+the file.
 
 `unhop` prints its outcome headline (`present.unhop_headline`), saying
 where to find why detours it left stay (`UNHOP_REASONS`), and logs
@@ -594,18 +596,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     smooth_parser.add_argument(
         "--move-footprints",
-        action="store_true",
-        help="Experimental: also move and rotate each selected footprint, or "
-        "with --all every footprint, as a rigid body, carrying the tracks on "
-        "its pads, its rotation a multiple of 0.1°, keeping its courtyard apart "
-        "from every other footprint's on its side; one whose courtyard starts "
-        "overlapping another's stays",
+        action=argparse.BooleanOptionalAction,
+        help="Experimental: also move each selected footprint, or with --all "
+        "every footprint, as a rigid body, carrying the tracks on its pads, "
+        "its rotation a multiple of 0.1°, keeping its courtyard apart from "
+        "every other footprint's on its side; one whose courtyard starts "
+        f"overlapping another's stays (default: {_FROM_FILE}off)",
     )
     smooth_parser.add_argument(
-        "--no-rotate-footprints",
-        action="store_true",
-        help="Experimental: with --move-footprints, move the footprints "
-        "without rotating them",
+        "--rotate-footprints",
+        action=argparse.BooleanOptionalAction,
+        help="Experimental: with --move-footprints, let the footprints rotate "
+        "as they move; with --no-rotate-footprints they only translate "
+        f"(default: {_FROM_FILE}on)",
     )
     _add_verbose(smooth_parser)
     unhop_parser = subparsers.add_parser(
@@ -738,6 +741,20 @@ def _merged(args: argparse.Namespace, file: FileSettings) -> _Merged:
             _DEFAULTS.allow_via_in_pad,
             _switch,
         ),
+        move_footprints=pick(
+            "move footprints",
+            args.move_footprints,
+            file.move_footprints,
+            _DEFAULTS.move_footprints,
+            _switch,
+        ),
+        rotate_footprints=pick(
+            "rotate footprints",
+            args.rotate_footprints,
+            file.rotate_footprints,
+            _DEFAULTS.rotate_footprints,
+            _switch,
+        ),
         repulsion=pick(
             "repulsion", args.repulsion, file.repulsion, _DEFAULTS.repulsion, _number
         ),
@@ -775,8 +792,6 @@ def _merged(args: argparse.Namespace, file: FileSettings) -> _Merged:
         scope=ScopeOption.BOARD if args.all else ScopeOption.SELECTION,
         dry_run=args.dry_run,
         plot=args.plot,
-        move_footprints=args.move_footprints,
-        rotate_footprints=not args.no_rotate_footprints,
     )
     return _Merged(values, tuple(sources))
 
@@ -868,8 +883,8 @@ def _log_settings(
     board: _BoardSettings | None, args: argparse.Namespace, run: _Merged
 ) -> None:
     """Where each value came from, at info when the run read a file, which
-    the line names, else at debug; and each via switch the file turns on
-    that no flag gave."""
+    the line names, else at debug; and each switch the file turns from its
+    default that no flag gave, with the flag that turns it back."""
     sources = ", ".join(run.sources)
     if board is None or board.path is None or board.values is None:
         if board is None:
@@ -877,23 +892,44 @@ def _log_settings(
         logger.debug(f"Settings: {sources}")
         return
     name = board.path.name
+    file = board.values
     logger.info(f"Read the settings file {name}: {sources}")
-    for label, filed, given, flag in (
+    for label, filed, given, default, option in (
         (
             "add free vias",
-            board.values.add_free_vias,
+            file.add_free_vias,
             args.add_free_vias,
-            "--no-add-free-vias",
+            _DEFAULTS.add_free_vias,
+            "add-free-vias",
         ),
         (
             "allow via in pad",
-            board.values.allow_via_in_pad,
+            file.allow_via_in_pad,
             args.allow_via_in_pad,
-            "--no-allow-via-in-pad",
+            _DEFAULTS.allow_via_in_pad,
+            "allow-via-in-pad",
+        ),
+        (
+            "move footprints",
+            file.move_footprints,
+            args.move_footprints,
+            _DEFAULTS.move_footprints,
+            "move-footprints",
+        ),
+        (
+            "rotate footprints",
+            file.rotate_footprints,
+            args.rotate_footprints,
+            _DEFAULTS.rotate_footprints,
+            "rotate-footprints",
         ),
     ):
-        if filed and given is None:
-            logger.info(f"{name} turns on {label}; {flag} turns it off")
+        if given is None and filed is not None and filed != default:
+            flag = f"--{option}" if default else f"--no-{option}"
+            logger.info(
+                f"{name} turns {_switch(filed)} {label}; {flag} turns it "
+                f"{_switch(default)}"
+            )
 
 
 def _check_still_matches(path: Path | None, used: SmoothValues) -> None:
@@ -930,6 +966,10 @@ def _check_still_matches(path: Path | None, used: SmoothValues) -> None:
     differs("weight by width", file.weight_by_width, used.weight_by_width, _switch)
     differs("add free vias", file.add_free_vias, used.add_free_vias, _switch)
     differs("allow via in pad", file.allow_via_in_pad, used.allow_via_in_pad, _switch)
+    differs("move footprints", file.move_footprints, used.move_footprints, _switch)
+    differs(
+        "rotate footprints", file.rotate_footprints, used.rotate_footprints, _switch
+    )
     differs("repulsion", file.repulsion, used.repulsion, _number)
     differs("range", file.falloff_range, used.falloff_range, _number)
     differs("attraction", file.attraction, used.attraction, _number)

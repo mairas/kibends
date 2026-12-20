@@ -5,11 +5,11 @@ command line reads.
 The file is TOML, meant to be read and edited by hand. Its keys follow the
 command line's options: `ground_nets` (net names; empty means their
 detection), `time_limit` (s; absent means no limit), `max_iterations`,
-`weight_by_width`, `add_free_vias`, `allow_via_in_pad`, `repulsion`,
-`range`, `attraction`, `attraction_range` and `spacing` (mm, coarsest
-first), and `kibends_version`, the version that last wrote it, which is
-never judged. The keys are a stable format: a later rename reads the old
-key too.
+`weight_by_width`, `add_free_vias`, `allow_via_in_pad`, `move_footprints`,
+`rotate_footprints`, `repulsion`, `range`, `attraction`,
+`attraction_range` and `spacing` (mm, coarsest first), and
+`kibends_version`, the version that last wrote it, which is never judged.
+The keys are a stable format: a later rename reads the old key too.
 
 `read_settings` gives the well-typed values the file holds as a
 `FileSettings`, None where a key is missing, with a warning for each key it
@@ -64,6 +64,8 @@ class Settings:
     weight_by_width: bool
     add_free_vias: bool
     allow_via_in_pad: bool
+    move_footprints: bool
+    rotate_footprints: bool
     repulsion: float
     falloff_range: float
     attraction: float
@@ -83,6 +85,8 @@ class FileSettings:
     weight_by_width: bool | None = None
     add_free_vias: bool | None = None
     allow_via_in_pad: bool | None = None
+    move_footprints: bool | None = None
+    rotate_footprints: bool | None = None
     repulsion: float | None = None
     falloff_range: float | None = None
     attraction: float | None = None
@@ -229,6 +233,8 @@ def _entries(settings: Settings) -> dict[str, _Value | None]:
         "weight_by_width": settings.weight_by_width,
         "add_free_vias": settings.add_free_vias,
         "allow_via_in_pad": settings.allow_via_in_pad,
+        "move_footprints": settings.move_footprints,
+        "rotate_footprints": settings.rotate_footprints,
         "repulsion": settings.repulsion,
         "range": settings.falloff_range,
         "attraction": settings.attraction,
@@ -301,6 +307,8 @@ def _narrowed(values: Mapping[str, object], name: str) -> Loaded:
         weight_by_width=take("weight_by_width", _flag, "true or false"),
         add_free_vias=take("add_free_vias", _flag, "true or false"),
         allow_via_in_pad=take("allow_via_in_pad", _flag, "true or false"),
+        move_footprints=take("move_footprints", _flag, "true or false"),
+        rotate_footprints=take("rotate_footprints", _flag, "true or false"),
         repulsion=take("repulsion", _number, "a number"),
         falloff_range=take("range", _number, "a number"),
         attraction=take("attraction", _number, "a number"),
