@@ -2372,6 +2372,21 @@ class TestFootprintRecords:
             "free": (False, False),
         }
 
+    def test_a_grouped_footprint_kipy_cannot_fully_read_stays_grouped(
+        self,
+    ) -> None:
+        fp = part()
+        fake = FakeBoard(
+            selection=[fp],
+            footprints=[fp],
+            groups=[kipy_group("g", [fp])],
+            unreadable_children={"fp": [UNKNOWN_TYPE]},
+        )
+
+        snap = read_footprints(fake)
+
+        assert snap.footprints["fp"].grouped
+
     def test_a_drilled_pad_a_3d_model_and_a_text_box_are_read(self) -> None:
         drilled = kipy_pad(
             "th",
@@ -2498,6 +2513,20 @@ class TestPadZones:
 
     def test_a_zone_of_another_net_does_not(self) -> None:
         assert self.zones(net="B") == ()
+
+    @pytest.mark.parametrize(("priority", "held"), [(1, False), (-1, True)])
+    def test_a_zone_of_another_net_filling_first_over_it_cuts_it_off(
+        self, priority: int, held: bool
+    ) -> None:
+        fp = kipy_footprint("fp", items=[kipy_pad("p", "A", 1, 0)])
+        plane = kipy_copper_zone("plane", "A", kipy_rect(-5, -5, 5, 5), [BL.BL_F_Cu])
+        other = kipy_copper_zone("other", "B", kipy_rect(-1, -2, 3, 2), [BL.BL_F_Cu])
+        plane.priority, other.priority = 1, 1 + priority
+        fake = FakeBoard(selection=[fp], footprints=[fp], zones=[plane, other])
+
+        held_by = read_footprints(fake).pad_zones["p"]
+
+        assert [z.name for z in held_by] == (["plane"] if held else [])
 
     @pytest.mark.parametrize(
         ("pad", "footprint", "zone", "held"),
