@@ -68,6 +68,8 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     ItemDeletionStatus,
     ItemStatusCode,
     SelectionResponse,
+    UpdateItems,
+    UpdateItemsResponse,
 )
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types import (
@@ -1182,6 +1184,7 @@ class FakeBoard:
         return response
 
     def answer_items_by_id(self, command: GetItemsById) -> GetItemsResponse:
+        """As KiCad, refusing a request in which no id is found."""
         assert command.header.document == self.document
         self.reads["get_items_by_id"] += 1
         self.sizes.setdefault("get_items_by_id", []).append(len(command.items))
@@ -1201,23 +1204,21 @@ class FakeBoard:
             for i in command.items
             if (item := self.unreadable_members.get(i.value)) is not None
         )
+        if command.items and not response.items:
+            raise ApiError(
+                "KiCad returned error: none of the requested IDs were found or valid",
+                code=ApiStatusCode.AS_BAD_REQUEST,
+            )
         return response
 
     def get_items_by_id(self, ids: Sequence[KIID]) -> list[Wrapper]:
-        """As kipy reads the answer, failing on items it cannot read; as
-        KiCad, refusing a request in which no id is found."""
+        """As kipy reads the answer, failing on items it cannot read."""
         command = GetItemsById()
         command.header.document.CopyFrom(self.document)
         command.items.extend(ids)
         if self.read_error is not None:
             raise self.read_error
-        items = self.answer_items_by_id(command).items
-        if ids and not items:
-            raise ApiError(
-                "KiCad returned error: none of the requested IDs were found or valid",
-                code=ApiStatusCode.AS_BAD_REQUEST,
-            )
-        return [kbt.unwrap(i) for i in items]
+        return [kbt.unwrap(i) for i in self.answer_items_by_id(command).items]
 
     def get_as_string(self) -> str:
         self.reads["get_as_string"] += 1
@@ -1370,6 +1371,8 @@ class CommitClient(FakeClient):
             return board.answer_delete(command)
         if isinstance(command, AddToSelection):
             return board.answer_select(command)
+        if isinstance(command, UpdateItems):
+            return board.answer_update(command)
         return super().send(command, response_type)
 
 
@@ -1378,18 +1381,24 @@ class CommitBoard(FakeBoard):
     """A FakeBoard that also records commits, deletions and creations.
 
     `calls` lists the commit lifecycle in order: begin_commit, delete,
-    create, push_commit, select, drop_commit, and refill_zones, which
-    kibends must never call. `short_create` answers CreateItems with one item fewer than
-    sent, all reported as created. `refuse_create_nets` refuses only the
-    tracks on those nets, `refuse_create_vias` only the vias.
+    create, update, push_commit, select, drop_commit, and refill_zones,
+    which kibends must never call. `short_create` answers CreateItems with
+    one item fewer than sent, all reported as created. `refuse_create_nets`
+    refuses only the tracks on those nets, `refuse_create_vias` only the
+    vias.
     `unanswered_delete` leaves those ids out of the DeleteItems answer.
 
     Like KiCad, the CreateItems answer gives each created item sent without
     an id a new one, listed in `assigned_ids`; an item sent with an id keeps
     it, so a test sees whether kibends cleared it. The push deselects the
-    deleted items. AddToSelection, recorded in `calls` as select, raises
+    deleted and updated items. AddToSelection, recorded in `calls` as select, raises
     `select_error` when it is set, and answers with an item kipy cannot
     unwrap, so reading the answer would fail.
+
+    Like KiCad, UpdateItems replaces each footprint it is sent, by id, in
+    `footprints` with the one sent, listed in `updated`, and answers with
+    it; `refuse_update` refuses them all, and `answer_update_with` changes
+    the footprint it answers with, as a KiCad that placed it otherwise.
     """
 
     calls: list[str] = field(default_factory=list[str])
@@ -1405,6 +1414,9 @@ class CommitBoard(FakeBoard):
     push_error: BaseException | None = None
     assigned_ids: list[str] = field(default_factory=list[str])
     select_error: BaseException | None = None
+    updated: list[FootprintProto] = field(default_factory=list[FootprintProto])
+    refuse_update: bool = False
+    answer_update_with: Callable[[FootprintProto], None] | None = None
 
     def __post_init__(self) -> None:
         self.client = CommitClient()
@@ -1419,10 +1431,10 @@ class CommitBoard(FakeBoard):
         self.labels.append(message)
         if self.push_error is not None:
             raise self.push_error
+        # An updated footprint is a new item that replaces the old.
+        replaced = {*self.deleted, *(f.id.value for f in self.updated)}
         self.selection = [
-            i
-            for i in self.selection
-            if cast(kbt.BoardItem, i).id.value not in self.deleted
+            i for i in self.selection if cast(kbt.BoardItem, i).id.value not in replaced
         ]
 
     def drop_commit(self, commit: Commit) -> None:
@@ -1459,11 +1471,35 @@ class CommitBoard(FakeBoard):
             result.item.CopyFrom(pack_any(item.proto))
         return response
 
+    def answer_update(self, command: UpdateItems) -> UpdateItemsResponse:
+        self.calls.append("update")
+        response = UpdateItemsResponse()
+        for packed in command.items:
+            sent = FootprintProto()
+            assert packed.Unpack(sent)
+            result = response.updated_items.add()
+            if self.refuse_update:
+                result.status.code = ItemStatusCode.ISC_INVALID_DATA
+                continue
+            result.status.code = ItemStatusCode.ISC_OK
+            self.updated.append(sent)
+            self.footprints = [
+                kbt.FootprintInstance(proto=sent) if f.id.value == sent.id.value else f
+                for f in self.footprints
+            ]
+            answer = FootprintProto()
+            answer.CopyFrom(sent)
+            if self.answer_update_with is not None:
+                self.answer_update_with(answer)
+            result.item.CopyFrom(pack_any(answer))
+        return response
+
     def answer_select(self, command: AddToSelection) -> SelectionResponse:
         self.calls.append("select")
         if self.select_error is not None:
             raise self.select_error
         created = {cast(kbt.BoardItem, i).id.value: i for i in self.created}
+        created |= {f.id.value: f for f in self.footprints}
         self.selection += [created[i.value] for i in command.items]
         response = SelectionResponse()
         response.items.append(pack_any(KIID(value="not a board item")))

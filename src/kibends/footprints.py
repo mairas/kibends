@@ -17,9 +17,9 @@ the report:
 
 - It is locked or in a group, or holds a group of its own, which KiCad's
   update from its message drops.
-- It holds a child the commit does not carry (`CARRIED`: fields and texts,
-  pads, shapes and 3D models), such as a zone, a rule area, a text box or a
-  kind kipy cannot read; copper text, which KiCad renders, the dedicated
+- It holds a child the commit does not carry (`commit.CARRIED`: fields and
+  texts, pads, shapes and 3D models), such as a zone, a rule area, a text
+  box or a kind kipy cannot read; copper text, which KiCad renders, the dedicated
   fields on a copper layer included; a shape on the board's edge layer,
   which would move the board's outline; or a drilled pad.
 - It holds no copper, or copper kibends does not model, such as a bezier
@@ -51,34 +51,17 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
 import shapely
-from kipy.proto.board.board_types_pb2 import (
-    BoardGraphicShape,
-    BoardLayer,
-    BoardText,
-    Field,
-    Footprint3DModel,
-    Zone,
-    ZoneType,
-)
-from kipy.proto.board.board_types_pb2 import (
-    Pad as PadProto,
-)
+from kipy.proto.board.board_types_pb2 import BoardLayer, Zone, ZoneType
 from kipy.util.board_layer import canonical_name
 from loguru import logger
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 from kibends.chain import NO_CUTS, AnchoredCopper, Chain, Cuts, Point2
+from kibends.commit import CARRIED
 from kibends.snapshot import Footprint, Graphic, LayerSnapshot, Pad, Via, pad_copper
 from kibends.vias import ChainEnd, Joins, may_move
 from kibends.vias import owned_ends as via_ends
-
-CARRIED = frozenset(
-    m.DESCRIPTOR.full_name
-    for m in (Field, BoardText, PadProto, BoardGraphicShape, Footprint3DModel)
-)
-"""The kinds of child the commit carries with a footprint, by full name:
-fields and texts, pads, shapes and 3D models."""
 
 EDGE_LAYER = canonical_name(BoardLayer.BL_Edge_Cuts)
 

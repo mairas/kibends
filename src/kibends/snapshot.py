@@ -948,6 +948,14 @@ def items_by_id(board: kipy.board.Board, ids: Sequence[KIID]) -> list[Wrapper]:
     return [i for m in _messages_by_id(board, ids) if (i := _unwrapped(m)) is not None]
 
 
+def footprints_by_id(
+    board: kipy.board.Board, ids: Sequence[KIID]
+) -> tuple[FootprintProto, ...]:
+    """The footprints of `ids` that KiCad finds, as it sends them, those
+    holding a child kipy cannot read included."""
+    return _footprint_messages(_messages_by_id(board, ids))
+
+
 def _messages_by_id(board: kipy.board.Board, ids: Sequence[KIID]) -> list[AnyMessage]:
     """The items of `ids` that KiCad finds, as it sends them."""
     if not ids:
