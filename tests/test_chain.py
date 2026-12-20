@@ -2584,6 +2584,96 @@ class TestConnectionPoints:
         assert inside(chains, L_PAD) == {L_ANCHOR}
 
 
+def moving_pads(*pads: AnchoredCopper) -> Callable[[str, str], Cuts]:
+    """Cuts at `pads`, moving with their footprints, on every layer and
+    net, and at no via."""
+    return lambda _layer, _net: NO_CUTS._replace(pads=pads)
+
+
+class TestMovingPads:
+    """A pad that moves with its footprint is a stub and connection-point
+    target as one that stays is, and pins nothing: a chain with a vertex on
+    its anchor or a connection point, whose copper there reaches the pad's,
+    ends there, and its footprint carries that end (`Chain.pad_ends`)."""
+
+    def test_a_track_crossing_it_off_its_anchor_ends_at_its_connection_point(
+        self,
+    ) -> None:
+        track = seg("a", (1.8, -1), (1.8, 1))
+
+        chains = extract_chains(
+            [track], frame=BOARD_FRAME, cuts=moving_pads(pad_at(L_PAD, L_ANCHOR))
+        )
+
+        # Where a pad that stays would connect it.
+        assert [c.points for c in chains] == [
+            c.points for c in on_pad([track], (L_PAD, L_ANCHOR))
+        ]
+        assert [c.points for c in chains] == [
+            ((1.8, -1), (1.8, 0.2)),
+            ((1.8, 0.2), (1.8, 1)),
+        ]
+        assert [c.pad_ends for c in chains] == [((1.8, 0.2),), ((1.8, 0.2),)]
+
+    def test_a_track_over_its_anchor_is_two_chains_ending_there(self) -> None:
+        pad = pad_at(box(4.5, -0.5, 5.5, 0.5))
+
+        a, bc = extract_chains(l_z_segments(), frame=BOARD_FRAME, cuts=moving_pads(pad))
+
+        assert_points(a, [(0, 0), (5, 0)])
+        assert_points(bc, [(5, 0), (10, 0), (10, 5), (20, 5)])
+        assert (a.pad_ends, bc.pad_ends) == (((5, 0),), ((5, 0),))
+        assert (a.pinned, bc.pinned) == ((True, True), (True, False, False, True))
+
+    def test_a_stub_to_its_anchor_ends_there(self) -> None:
+        cuts = moving_pads(
+            AnchoredCopper(PAD_SHAPES["rectangle"], PAD_ANCHOR, pad=True)
+        )
+
+        chains = extract_chains([pad_rail()], frame=BOARD_FRAME, cuts=cuts)
+
+        (stub,) = ending_on(chains, PAD_ANCHOR)
+        assert stub.pad_ends == (PAD_ANCHOR,)
+        assert [c.pad_ends for c in chains if c is not stub] == [(), ()]
+
+    def test_it_pins_no_vertex_on_its_anchor_of_a_chain_it_does_not_cut(
+        self,
+    ) -> None:
+        # The anchor lies 0.2 mm off the pad, beyond the track's half width,
+        # so the vertex there connects nothing.
+        segments = [seg("a", (0, 1), (2, 0.5)), seg("b", (2, 0.5), (4, 1))]
+        pad = pad_at(box(1.8, -0.3, 2.2, 0.3), (2.0, 0.5))
+
+        (chain,) = extract_chains(segments, frame=BOARD_FRAME, cuts=moving_pads(pad))
+
+        assert chain.points == ((0, 1), (2, 0.5), (4, 1))
+        assert (chain.pinned, chain.pad_ends) == ((True, False, True), ())
+
+    def test_an_end_it_carries_pins_no_other_chain(self) -> None:
+        # A track crosses the copper of the wide one's end on the anchor,
+        # clear of the small pad, which a pad that stays would pin it to.
+        pad = pad_at(box(9.95, -0.05, 10.05, 0.05))
+        segments = [
+            seg("w", (0, 0), (10, 0), width=500_000),
+            seg("n", (10.2, -3), (10.2, 3)),
+        ]
+
+        def crossing(chains: Sequence[Chain]) -> Chain:
+            (found,) = [c for c in chains if c.segment_ids == ("n",)]
+            return found
+
+        staying = crossing(
+            extract_chains(segments, lambda _l, _n: [pad], frame=BOARD_FRAME)
+        )
+        moving = crossing(
+            extract_chains(segments, frame=BOARD_FRAME, cuts=moving_pads(pad))
+        )
+
+        assert staying.pinned == (True, True, True)
+        assert moving.points == ((10.2, -3), (10.2, 3))
+        assert moving.pinned == (True, True)
+
+
 CORNER_ANCHOR = (5.0, 0.9)
 """A pad's anchor or a via's centre 0.1 mm inside `corner_route`'s corner."""
 
