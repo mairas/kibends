@@ -124,18 +124,42 @@ def find_pairs(chains: Sequence[Chain], chord_tolerance: float) -> list[ChainPai
     Warns about two chains whose nets pair and run coupled but that cannot
     be smoothed as a pair; they are smoothed as chains.
     """
-    found, taken, missed, uncoupled = _pair_up(chains, chord_tolerance)
-    for k, m, message in missed:
-        if not {k, m} & taken:
+    pairing = pair_up(chains, chord_tolerance)
+    pairing.log()
+    return pairing.found
+
+
+class Pairing(NamedTuple):
+    """The differential pairs among some chains (`pair_up`), and what
+    `find_pairs` says of two chains whose nets pair that are smoothed as
+    chains."""
+
+    found: list[ChainPair]
+    warnings: list[str]
+    """Of two that run coupled but cannot be smoothed as a pair."""
+    notes: list[str]
+    """Of two that do not run coupled, said at debug."""
+
+    def log(self) -> None:
+        for message in self.warnings:
             logger.warning(message)
-    for k, m in uncoupled:
-        if not {k, m} & taken:
-            a, b = chains[k], chains[m]
-            logger.debug(
-                f"{a.net} and {b.net} on {a.layer} form a differential pair "
-                f"by name but do not run coupled; {UNPAIRED}"
-            )
-    return found
+        for message in self.notes:
+            logger.debug(message)
+
+
+def pair_up(chains: Sequence[Chain], chord_tolerance: float) -> Pairing:
+    """The differential pairs among `chains`, as `find_pairs` finds them,
+    with what it says of them unsaid (`Pairing.log`)."""
+    found, taken, missed, uncoupled = _pair_up(chains, chord_tolerance)
+    warnings = [message for k, m, message in missed if not {k, m} & taken]
+    notes = [
+        f"{a.net} and {b.net} on {a.layer} form a differential pair "
+        f"by name but do not run coupled; {UNPAIRED}"
+        for k, m in uncoupled
+        if not {k, m} & taken
+        for a, b in ((chains[k], chains[m]),)
+    ]
+    return Pairing(found, warnings, notes)
 
 
 class _Pairing(NamedTuple):
