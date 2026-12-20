@@ -56,6 +56,7 @@ from kibends.obstacles import (
     Obstacle,
     Obstacles,
     build_obstacles,
+    build_pad_keepouts,
     build_pair_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
@@ -663,6 +664,29 @@ class TestRigidObstacles:
         distance, _ = stops.signed_distance(points((3.3, 0)))
         assert distance[0] == pytest.approx(0.0, abs=NM_TOLERANCE)
         assert build_rigid_stops(snap, "HV", moving={"p"}) is None
+
+    def test_a_pad_keeps_out_of_the_rule_areas_keeping_out_pads(self) -> None:
+        fake = self.board()
+        fake.zones.append(
+            kipy_zone(
+                kipy_rect(3, -1, 4, 1),
+                [BL.BL_F_Cu],
+                keepout_tracks=False,
+                keepout_pads=True,
+                zone_id="no pads",
+            )
+        )
+        snap = layer_snapshot(fake, LAYER)
+
+        keepouts = build_pad_keepouts(snap)
+
+        # Copper may touch the area, not enter it; the track keepout is
+        # none of these.
+        assert keepouts is not None
+        assert by_description(keepouts) == {"pad keepout": pytest.approx(0.0)}
+        distance, _ = keepouts.signed_distance(points((2.9, 0), (3.5, 0)))
+        assert distance.tolist() == pytest.approx([0.1, -0.5])
+        assert build_pad_keepouts(layer_snapshot(self.board(), LAYER)) is None
 
 
 class TestBoardEdge:
