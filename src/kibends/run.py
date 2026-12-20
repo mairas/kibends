@@ -79,9 +79,10 @@ simplification sees its copper there, as it sees the moved vias where
 they end up, and the reports give its pose (`FootprintReport`), and the
 reason of each selected footprint that stays (`FixedFootprintReport`).
 The run checks no clearance of its own after placing: what the snap does
-is KiCad's DRC's to report. The commit does not write footprints yet: the
-switch is for dry runs. Without the switch no footprint is read as a
-candidate, and a run is as it would be without footprints selected.
+is KiCad's DRC's to report. The commit moves each footprint that moved to
+its placement in the run's one commit (`commit.commit_chains`). Without
+the switch no footprint is read as a candidate, and a run is as it would
+be without footprints selected.
 
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
@@ -1569,8 +1570,8 @@ def _commit(
     on_stage: Callable[[Stage], None],
     settings: Path | None,
 ) -> RunReport:
-    """Commit the changed chains and moved vias unless dry-running,
-    telling `on_stage` before committing, and push the commit through a
+    """Commit the changed chains, moved vias and moved footprints unless
+    dry-running, telling `on_stage` before committing, and push the commit through a
     connection of the client `name` that waits longer (`push_board`). The
     report names `settings` as the board's settings file."""
     run = optimized.run
@@ -1614,6 +1615,7 @@ def _commit(
         read.selected,
         read.arcs,
         moves,
+        [p for p in optimized.placements if p.moved],
         select=read.scope.kind is ScopeKind.SELECTION,
         unselected=read.added,
         push_board=push_board(name),
