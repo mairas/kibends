@@ -52,6 +52,7 @@ from kipy.proto.board.board_types_pb2 import (
     DrillShape,
     PadType,
     ViaType,
+    ZoneConnectionStyle,
     ZoneType,
 )
 from kipy.proto.common import ApiStatusCode
@@ -2459,6 +2460,90 @@ class TestFootprintRecords:
             "copper text 'board'": None,
             "copper text 'logo'": "fp",
         }
+
+
+Z = ZoneConnectionStyle
+
+
+class TestPadZones:
+    @staticmethod
+    def zones(
+        pad: Z.ValueType = Z.ZCS_INHERITED,
+        footprint: Z.ValueType = Z.ZCS_INHERITED,
+        zone: Z.ValueType = Z.ZCS_THERMAL,
+        net: str = "A",
+        outline: tuple[float, float, float, float] = (-5, -5, 5, 5),
+    ) -> tuple[ViaZone, ...]:
+        """The zones of the pad at (1, 0), connected as given, under one
+        zone of `net` drawn as `outline`."""
+        fp = kipy_footprint(
+            "fp",
+            items=[kipy_pad("p", "A", 1, 0, zone_connection=pad)],
+            zone_connection=footprint,
+        )
+        plane = kipy_copper_zone(
+            "plane", net, kipy_rect(*outline), [BL.BL_F_Cu], connection=zone
+        )
+        fake = FakeBoard(selection=[fp], footprints=[fp], zones=[plane])
+        return read_footprints(fake).pad_zones["p"]
+
+    def test_a_zone_of_its_net_reaching_its_copper_holds_it(self) -> None:
+        (zone,) = self.zones()
+
+        assert (zone.name, zone.layers) == ("plane", ("F.Cu",))
+        assert zone.regions["F.Cu"].equals(box(-5, -5, 5, 5))
+
+    def test_a_zone_of_its_net_short_of_its_copper_does_not(self) -> None:
+        assert self.zones(outline=(2, -5, 5, 5)) == ()
+
+    def test_a_zone_of_another_net_does_not(self) -> None:
+        assert self.zones(net="B") == ()
+
+    @pytest.mark.parametrize(
+        ("pad", "footprint", "zone", "held"),
+        [
+            (Z.ZCS_NONE, Z.ZCS_INHERITED, Z.ZCS_THERMAL, False),
+            (Z.ZCS_INHERITED, Z.ZCS_NONE, Z.ZCS_THERMAL, False),
+            (Z.ZCS_INHERITED, Z.ZCS_INHERITED, Z.ZCS_NONE, False),
+            (Z.ZCS_FULL, Z.ZCS_INHERITED, Z.ZCS_NONE, True),
+            (Z.ZCS_INHERITED, Z.ZCS_FULL, Z.ZCS_NONE, True),
+            (Z.ZCS_FULL, Z.ZCS_NONE, Z.ZCS_THERMAL, True),
+            (Z.ZCS_UNKNOWN, Z.ZCS_UNKNOWN, Z.ZCS_UNKNOWN, True),
+        ],
+        ids=[
+            "pad none",
+            "footprint none",
+            "zone none",
+            "pad solid over zone none",
+            "footprint solid over zone none",
+            "pad solid over footprint none",
+            "unknown everywhere",
+        ],
+    )
+    def test_its_connection_resolves_pad_then_footprint_then_zone(
+        self,
+        pad: Z.ValueType,
+        footprint: Z.ValueType,
+        zone: Z.ValueType,
+        held: bool,
+    ) -> None:
+        assert bool(self.zones(pad, footprint, zone)) is held
+
+    def test_no_footprint_selected_judges_no_pad(self) -> None:
+        plane = kipy_copper_zone("plane", "A", kipy_rect(-5, -5, 5, 5), [BL.BL_F_Cu])
+        fake = FakeBoard(footprints=[part()], zones=[plane])
+
+        assert BoardSnapshot.read(board(fake), ["F.Cu"]).pad_zones == {}
+
+    def test_only_the_pads_of_selected_footprints_are_judged(self) -> None:
+        selected = part()
+        other = part(fp_id="other")
+        plane = kipy_copper_zone("plane", "A", kipy_rect(-5, -5, 5, 5), [BL.BL_F_Cu])
+        fake = FakeBoard(
+            selection=[selected], footprints=[selected, other], zones=[plane]
+        )
+
+        assert set(read_footprints(fake).pad_zones) == {"fp-1"}
 
 
 class TestGeometryHelpers:

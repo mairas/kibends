@@ -32,12 +32,14 @@ chain ends it would carry, is found once the chains are known, without
 further requests (`ViaCopper.contacts`).
 
 For each candidate via that may move, the snapshot records the zones of
-its net that may connect to it (`ViaZone`, `_via_zones`). kibends never
-reads a zone's fill, which holds where other copper stood at the last
-refill and turns stale once the run moves copper: a zone's region is built
-from outlines and priorities alone (`_zone_region`). Where such a via may
-go is `vias`' to decide (`ZoneUnion`, `zone_unions`). Thermal reliefs,
-island removal, hatched fills and minimum-width necks are not modelled.
+its net that may connect to it (`ViaZone`, `_via_zones`), and so for each
+pad of a selected footprint, unless the pad connects to the zone by none
+(`_pad_zones`). kibends never reads a zone's fill, which holds where other
+copper stood at the last refill and turns stale once the run moves copper:
+a zone's region is built from outlines and priorities alone
+(`_zone_region`). Where such a via may go is `vias`' to decide
+(`ZoneUnion`, `zone_unions`). Thermal reliefs, island removal, hatched
+fills and minimum-width necks are not modelled.
 
 Asked for (`with_pad_connections`), the read also records on which copper
 layers each plated through-hole pad connects to copper of its net: a track
@@ -101,6 +103,7 @@ from kipy.proto.board.board_types_pb2 import (
     DrillShape,
     PadType,
     RuleAreaSettings,
+    ZoneConnectionStyle,
     ZoneType,
 )
 from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
@@ -293,14 +296,16 @@ expose the board's setting."""
 
 @dataclass(frozen=True)
 class ViaZone:
-    """A copper zone of a via's net that may connect to the via: on a layer
-    the via spans, its region reaches the via's ring."""
+    """A copper zone of a via's or a pad's net that may connect to it: on a
+    layer the via spans, its region reaches the via's ring; on a layer of
+    the pad's copper, unless the pad connects to it by none, it reaches
+    that copper."""
 
     name: str
     regions: Mapping[str, BaseGeometry]
-    """By layer, for the layers on which it reaches the via's ring: where the
-    next refill may fill it, before it keeps clear of other nets' copper
-    (`_zone_region`)."""
+    """By layer, for the layers on which it reaches the via's ring or the
+    pad's copper: where the next refill may fill it, before it keeps clear
+    of other nets' copper (`_zone_region`)."""
     min_width: float
     """The zone's minimum fill width, mm."""
     clearance: float
@@ -666,6 +671,9 @@ class BoardSnapshot:
     meets its copper (`_moved_zones`)."""
     footprints: Mapping[str, Footprint]
     """By id, the selected footprints the read was given, in their order."""
+    pad_zones: Mapping[str, tuple[ViaZone, ...]]
+    """By id of each pad of those footprints: the copper zones of its net
+    that may connect to it (`_pad_zones`); empty when none does."""
     edge_arcs: EdgeArcs = NO_EDGE_ARCS
 
     @classmethod
@@ -810,6 +818,7 @@ class BoardSnapshot:
             ),
             moved_zones=_moved_zones(zone_regions, all_tracks, moved_tracks),
             footprints={f.id: f for f in candidates},
+            pad_zones=_pad_zones(zone_regions, pads_by_layer, candidates),
         )
 
     @cached_property
@@ -1909,16 +1918,80 @@ def _via_zones(
                 and zones.region(k, layer).distance(centre) <= ring
             }
             if reached:
-                connected.append(
-                    ViaZone(
-                        z.name or z.id.value,
-                        reached,
-                        (z.min_thickness or 0) / NM_PER_MM,
-                        (z.clearance or 0) / NM_PER_MM,
-                    )
-                )
+                connected.append(_connecting(z, reached))
         found[via.id] = tuple(connected)
     return found
+
+
+def _connecting(zone: kbt.Zone, regions: Mapping[str, BaseGeometry]) -> ViaZone:
+    """`zone` as one that may connect to copper of its net, with its
+    `regions` on the layers where it may."""
+    return ViaZone(
+        zone.name or zone.id.value,
+        regions,
+        (zone.min_thickness or 0) / NM_PER_MM,
+        (zone.clearance or 0) / NM_PER_MM,
+    )
+
+
+def _pad_zones(
+    zones: _ZoneRegions,
+    pads: Mapping[str, Sequence[Pad]],
+    footprints: Iterable[Footprint],
+) -> dict[str, tuple[ViaZone, ...]]:
+    """By id of each pad of `footprints`, the copper zones of its net that
+    may connect to it, as `_via_zones` finds a via's, with its copper on
+    each layer read (`pads`) for the via's ring: those whose region there
+    reaches its copper, each with its region on the layers where it does.
+
+    A pad connects to a zone as its own zone connection says, else its
+    footprint's, else the zone's, as KiCad resolves an inherited one; one
+    that resolves to none has no zone there."""
+    shapes: dict[str, dict[str, BaseGeometry]] = defaultdict(dict)
+    for layer, on_layer in pads.items():
+        for pad in on_layer:
+            if pad.shape is not None:
+                shapes[pad.id][layer] = pad.shape
+    found: dict[str, tuple[ViaZone, ...]] = {}
+    for f in footprints:
+        children = (_unwrapped(c) for c in f.message.definition.items)
+        for pad in (c for c in children if isinstance(c, kbt.Pad)):
+            own = _connection(
+                pad.proto.pad_stack.zone_settings.zone_connection,
+                f.message.overrides.zone_connection,
+            )
+            copper = shapes.get(pad.id.value, {})
+            connected: list[ViaZone] = []
+            for k, z in zones.of_net(pad.net.name):
+                connection = z.proto.copper_settings.connection.zone_connection
+                if _connection(own, connection) == ZoneConnectionStyle.ZCS_NONE:
+                    continue
+                reached = {
+                    layer: zones.region(k, layer)
+                    for layer in (canonical_name(L) for L in sorted(z.layers))
+                    if (shape := copper.get(layer)) is not None
+                    and zones.outline(k).intersects(shape)
+                    and zones.region(k, layer).intersects(shape)
+                }
+                if reached:
+                    connected.append(_connecting(z, reached))
+            found[pad.id.value] = tuple(connected)
+    return found
+
+
+_INHERITING = frozenset(
+    {ZoneConnectionStyle.ZCS_UNKNOWN, ZoneConnectionStyle.ZCS_INHERITED}
+)
+
+
+def _connection(
+    *styles: ZoneConnectionStyle.ValueType,
+) -> ZoneConnectionStyle.ValueType:
+    """The first of `styles` that inherits nothing, in KiCad's order of
+    resolving them, else unknown."""
+    return next(
+        (s for s in styles if s not in _INHERITING), ZoneConnectionStyle.ZCS_UNKNOWN
+    )
 
 
 def _pad_connections(
