@@ -48,7 +48,12 @@ from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.geometry import Angle, Vector2
 from kipy.project_types import NetClass
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
-from kipy.proto.board.board_types_pb2 import DrillShape, PadType, ViaType, ZoneType
+from kipy.proto.board.board_types_pb2 import (
+    DrillShape,
+    PadType,
+    ViaType,
+    ZoneType,
+)
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.types import KIID
 from kipy.util.board_layer import iter_copper_layers
@@ -81,6 +86,8 @@ from kibends.snapshot import (
 )
 
 LAYER = "F.Cu"
+URL = "type.googleapis.com/kiapi.board.types."
+PAD_URL = f"{URL}Pad"
 
 
 def board(fake: FakeBoard) -> kipy.board.Board:
@@ -308,6 +315,80 @@ class TestReadSelection:
         fake = FakeBoard(selection=[kipy_track("a", "SIG", (0, 0), (1, 0))])
 
         assert not read_selection(board(fake)).whole_board
+
+
+class TestSelectedFootprints:
+    def test_a_selected_footprint_is_kept_as_its_message(self) -> None:
+        track = kipy_track("a", "SIG", (0, 0), (1, 0))
+        fp = kipy_footprint("fp", "R1")
+        fake = FakeBoard(selection=[track, fp], tracks=[track], footprints=[fp])
+
+        selection = read_selection(board(fake))
+
+        assert [s.id for s in selection.segments] == ["a"]
+        assert [f.id.value for f in selection.footprints] == ["fp"]
+        assert selection.footprints[0].reference_field.text.text.text == "R1"
+
+    def test_a_selection_without_footprints_holds_none(self) -> None:
+        track = kipy_track("a", "SIG", (0, 0), (1, 0))
+        fake = FakeBoard(selection=[track], footprints=[kipy_footprint("fp")])
+
+        assert read_selection(board(fake)).footprints == ()
+
+    def test_footprints_alone_are_refused_unless_asked_for(self) -> None:
+        fp = kipy_footprint("fp")
+        fake = FakeBoard(selection=[fp], footprints=[fp])
+
+        with pytest.raises(SelectionError, match="no tracks or vias"):
+            read_selection(board(fake))
+        selection = read_selection(board(fake), footprints_alone=True)
+
+        assert (selection.segments, selection.vias) == ([], ())
+        assert [f.id.value for f in selection.footprints] == ["fp"]
+
+    def test_nothing_selected_is_refused_even_when_footprints_may_be_alone(
+        self,
+    ) -> None:
+        with pytest.raises(SelectionError, match="no tracks, vias or footprints"):
+            read_selection(board(FakeBoard()), footprints_alone=True)
+
+    def test_a_footprint_holding_a_point_is_kept_with_every_child(self) -> None:
+        fp = kipy_footprint("fp", items=[kipy_pad("p", "A", 0, 0)])
+        fake = FakeBoard(
+            selection=[fp], footprints=[fp], unreadable_children={"fp": [UNKNOWN_TYPE]}
+        )
+
+        (read,) = read_selection(board(fake), footprints_alone=True).footprints
+
+        assert [c.type_url for c in read.definition.items] == [
+            PAD_URL,
+            UNKNOWN_TYPE.type_url,
+        ]
+
+    def test_a_selected_group_s_footprint_is_kept(self) -> None:
+        track = kipy_track("a", "SIG", (0, 0), (1, 0))
+        fp = kipy_footprint("fp")
+        fake = FakeBoard(
+            selection=[kipy_group("g", [fp, track])],
+            tracks=[track],
+            footprints=[fp],
+            unreadable_children={"fp": [UNKNOWN_TYPE]},
+        )
+
+        selection = read_selection(board(fake))
+
+        assert [(s.id, s.held) for s in selection.segments] == [("a", True)]
+        assert [f.id.value for f in selection.footprints] == ["fp"]
+
+    def test_a_footprint_selected_twice_is_kept_once(self) -> None:
+        fp = kipy_footprint("fp")
+        fake = FakeBoard(
+            selection=[fp, kipy_group("g", [fp])], footprints=[fp], groups=[]
+        )
+
+        selection = read_selection(board(fake), footprints_alone=True)
+
+        assert [f.id.value for f in selection.footprints] == ["fp"]
 
 
 def whole_board_fake(selection: Sequence[kbt.BoardItem] = ()) -> FakeBoard:

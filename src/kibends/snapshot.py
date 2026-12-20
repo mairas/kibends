@@ -95,6 +95,7 @@ from kipy.proto.board.board_types_pb2 import (
     ZoneType,
 )
 from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
+from kipy.proto.board.board_types_pb2 import Group as GroupProto
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.commands.editor_commands_pb2 import (
@@ -428,6 +429,10 @@ class Selection:
     (`pairs.in_diff_pair`)."""
     whole_board: bool = False
     """Read from the whole board rather than the selection (`read_board`)."""
+    footprints: tuple[FootprintProto, ...] = ()
+    """The selected footprints, those of a selected group included, each
+    once, as KiCad sent them: every child of their definitions is kept,
+    those kipy cannot read included."""
 
 
 TEXT_NET_PREFIX = "<copper text "
@@ -780,26 +785,41 @@ class BoardSnapshot:
         return snap
 
 
-def read_selection(board: kipy.board.Board, *, else_board: bool = False) -> Selection:
-    """The selected tracks and vias, either of which may be absent, anything
-    else ignored; the whole board instead (`read_board`) when nothing at all
-    is selected and `else_board` is set. An arc becomes the straight
-    segments of `Arc.segments`, which chain extraction treats as one track
-    split into several edges.
+def read_selection(
+    board: kipy.board.Board,
+    *,
+    else_board: bool = False,
+    footprints_alone: bool = False,
+) -> Selection:
+    """The selected tracks, vias and footprints, any of which may be absent,
+    anything else ignored; the whole board instead (`read_board`) when
+    nothing at all is selected and `else_board` is set. An arc becomes the
+    straight segments of `Arc.segments`, which chain extraction treats as
+    one track split into several edges. A selection holding footprints and
+    neither tracks nor vias is refused unless `footprints_alone`.
 
     A selected group, such as a length-tuning pattern, counts as its items
     and those of the groups in it, at any depth (`_grouped`): its tracks
     and arcs are held as drawn (`Segment.held`), and its vias stay fixed as
-    locked ones do."""
-    items = selected_items(board)
-    if not items and else_board:
+    locked ones do. Its footprints are among the selected ones."""
+    messages = _selected_messages(board)
+    if not messages and else_board:
         return read_board(board)
+    items = [_unwrapped(m) for m in messages]
     held = _grouped(board, [i for i in items if isinstance(i, kbt.Group)])
     selection = _selection(
-        board, [*((i, False) for i in items), *((i, True) for i in held)]
+        board,
+        [*((i, False) for i in items), *((_unwrapped(m), True) for m in held)],
+        _footprint_messages([*messages, *held]),
     )
-    if selection is None:
-        raise SelectionError("selection has no tracks or vias")
+    if selection is None or not (
+        selection.segments or selection.vias or footprints_alone
+    ):
+        raise SelectionError(
+            "selection has no tracks, vias or footprints"
+            if footprints_alone
+            else "selection has no tracks or vias"
+        )
     return selection
 
 
@@ -814,22 +834,30 @@ def selected_items(board: kipy.board.Board) -> list[Wrapper | None]:
     KiCad sends some selected kinds without a type, and kipy's
     get_selection fails on those, on kinds it does not know and on a
     footprint holding a child of either."""
+    return [_unwrapped(item) for item in _selected_messages(board)]
+
+
+def _selected_messages(board: kipy.board.Board) -> list[AnyMessage]:
+    """The selected items as KiCad sends them."""
     command = GetSelection()
     command.header.document.CopyFrom(board.document)
-    response = board.client.send(command, SelectionResponse)
-    return [_unwrapped(item) for item in response.items]
+    return list(board.client.send(command, SelectionResponse).items)
 
 
 def items_by_id(board: kipy.board.Board, ids: Sequence[KIID]) -> list[Wrapper]:
     """The items of `ids` that KiCad finds and kipy can read; kipy's
     get_items_by_id fails on the others, as get_selection does."""
+    return [i for m in _messages_by_id(board, ids) if (i := _unwrapped(m)) is not None]
+
+
+def _messages_by_id(board: kipy.board.Board, ids: Sequence[KIID]) -> list[AnyMessage]:
+    """The items of `ids` that KiCad finds, as it sends them."""
     if not ids:
         return []
     command = GetItemsById()
     command.header.document.CopyFrom(board.document)
     command.items.extend(ids)
-    response = board.client.send(command, GetItemsResponse)
-    return [i for item in response.items if (i := _unwrapped(item)) is not None]
+    return list(board.client.send(command, GetItemsResponse).items)
 
 
 def _footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
@@ -842,14 +870,40 @@ def _footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
     response = board.client.send(command, GetItemsResponse)
     footprints: list[kbt.FootprintInstance] = []
     for item in response.items:
-        proto = FootprintProto()
-        item.Unpack(proto)
+        proto = _footprint_message(item)
         children = proto.definition.items
         readable = [c for c in children if _unwrapped(c) is not None]
         del children[:]
         children.extend(readable)
         footprints.append(kbt.FootprintInstance(proto=proto))
     return footprints
+
+
+def _footprint_message(item: AnyMessage) -> FootprintProto:
+    """`item`, a footprint as KiCad sends it, unpacked by hand: kipy fails
+    on a footprint holding a child it cannot read."""
+    proto = FootprintProto()
+    item.Unpack(proto)
+    return proto
+
+
+def _footprint_messages(items: Iterable[AnyMessage]) -> tuple[FootprintProto, ...]:
+    """The footprints among `items`, each once."""
+    found: dict[str, FootprintProto] = {}
+    for item in items:
+        if item.Is(FootprintProto.DESCRIPTOR):
+            proto = _footprint_message(item)
+            found.setdefault(proto.id.value, proto)
+    return tuple(found.values())
+
+
+def _item_id(item: AnyMessage) -> str | None:
+    """The id of the board item `item` holds, None for one kipy cannot
+    read, but for a footprint."""
+    if item.Is(FootprintProto.DESCRIPTOR):
+        return _footprint_message(item).id.value
+    wrapped = _unwrapped(item)
+    return None if wrapped is None else cast(kbt.BoardItem, wrapped).id.value
 
 
 def _unwrapped(item: AnyMessage) -> Wrapper | None:
@@ -876,24 +930,32 @@ def read_board(board: kipy.board.Board) -> Selection:
     return replace(selection, whole_board=True)
 
 
-def grouped_ids(board: kipy.board.Board) -> frozenset[str]:
+def grouped_ids(
+    board: kipy.board.Board, *, board_text: str | None = None
+) -> frozenset[str]:
     """The ids of the members of the board's groups and tuning patterns,
-    at any depth, groups left out.
+    at any depth, groups left out, footprints kipy cannot read included.
 
     `get_groups` leaves tuning patterns out and KiCad refuses a query for
     generators, so their ids come from the board file's `(generated (uuid
-    ...))` blocks; fetched by id, each is a group, as when selected."""
-    ids = [KIID(value=i) for i in _GENERATED.findall(board.get_as_string())]
+    ...))` blocks, its text read unless given as `board_text`; fetched by
+    id, each is a group, as when selected."""
+    text = board.get_as_string() if board_text is None else board_text
+    ids = [KIID(value=i) for i in _GENERATED.findall(text)]
     patterns = items_by_id(board, ids)
     groups = [*board.get_groups(), *(p for p in patterns if isinstance(p, kbt.Group))]
-    return frozenset(cast(kbt.BoardItem, i).id.value for i in _grouped(board, groups))
+    return frozenset(
+        i for m in _grouped(board, groups) if (i := _item_id(m)) is not None
+    )
 
 
 def _selection(
-    board: kipy.board.Board, items: Iterable[tuple[Wrapper | None, bool]]
+    board: kipy.board.Board,
+    items: Iterable[tuple[Wrapper | None, bool]],
+    footprints: tuple[FootprintProto, ...] = (),
 ) -> Selection | None:
     """The tracks, arcs and vias among `items`, each with whether it is
-    held; None when there are none."""
+    held, and `footprints`; None when there are none of either."""
     segments: list[Segment] = []
     arcs: list[Arc] = []
     vias: list[Via] = []
@@ -906,28 +968,28 @@ def _selection(
         elif isinstance(item, kbt.Via):
             via = via_from_kipy(item)
             vias.append(replace(via, locked=True) if held else via)
-    if not segments and not vias:
+    if not segments and not vias and not footprints:
         return None
     read = tuple(vias)
     # A locked via stays fixed whatever its net.
     unlocked = any(not v.locked for v in read)
     nets = frozenset(n.name for n in board.get_nets()) if unlocked else frozenset[str]()
-    return Selection(segments, read, tuple(arcs), nets)
+    return Selection(segments, read, tuple(arcs), nets, footprints=footprints)
 
 
-def _grouped(board: kipy.board.Board, groups: Sequence[kbt.Group]) -> list[Wrapper]:
-    """The items of `groups`, and of the groups in those, each group read
-    once. kipy leaves a selected group's `items` empty; its proto lists
-    their ids."""
-    members: list[Wrapper] = []
+def _grouped(board: kipy.board.Board, groups: Sequence[kbt.Group]) -> list[AnyMessage]:
+    """The items of `groups`, and of the groups in those, as KiCad sends
+    them, those kipy cannot read included, each group read once. kipy
+    leaves a selected group's `items` empty; its proto lists their ids."""
+    members: list[AnyMessage] = []
     seen: set[str] = set()
     while groups:
         fresh = {g.id.value: g for g in groups if g.id.value not in seen}
         seen |= fresh.keys()
         ids = [KIID(value=i.value) for g in fresh.values() for i in g.proto.items]
-        found = items_by_id(board, ids)
-        members += [i for i in found if not isinstance(i, kbt.Group)]
-        groups = [i for i in found if isinstance(i, kbt.Group)]
+        found = _messages_by_id(board, ids)
+        members += [m for m in found if not m.Is(GroupProto.DESCRIPTOR)]
+        groups = [g for m in found if isinstance(g := _unwrapped(m), kbt.Group)]
     return members
 
 
