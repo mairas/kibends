@@ -21,6 +21,7 @@ from kibends.results import PolylineStats, Termination
 from kibends.run import (
     PLOT_EXTRA_MESSAGE,
     ChainReport,
+    FixedFootprintReport,
     FootprintReport,
     NoBoardError,
     OptimizerReport,
@@ -634,9 +635,21 @@ class TestUnhopErrorMessage:
         assert present.unhop_error_message(busy) == present.error_message(busy)
 
 
-def footprints(*moved: FootprintReport) -> OptimizerReport:
+def footprints(
+    *moved: FootprintReport, fixed: tuple[FixedFootprintReport, ...] = ()
+) -> OptimizerReport:
     return OptimizerReport(
-        (), (), (), Termination.CONVERGED, 1, False, 0.1, (), FRAME, footprints=moved
+        (),
+        (),
+        (),
+        Termination.CONVERGED,
+        1,
+        False,
+        0.1,
+        (),
+        FRAME,
+        footprints=moved,
+        fixed_footprints=fixed,
     )
 
 
@@ -653,3 +666,21 @@ class TestFootprintLines:
         held = FootprintReport("R2", (10.0, 5.0), (10.0, 5.0), 0.0, 90.0)
 
         assert present.footprint_lines(footprints(held)) == []
+
+    def test_counts_the_fixed_footprints_after_the_moved_ones(self) -> None:
+        moved = FootprintReport("R1", (10.0, 5.0), (10.0, 4.0), 0.0, 0.0)
+        fixed = (
+            FixedFootprintReport("R2", "it is locked"),
+            FixedFootprintReport("J1", "pad J1:1 is drilled"),
+        )
+
+        lines = present.footprint_lines(footprints(moved, fixed=fixed))
+
+        assert lines[1:] == ["2 footprints stay fixed (-v names each and why)"]
+
+    def test_one_fixed_footprint_is_counted_in_the_singular(self) -> None:
+        fixed = (FixedFootprintReport("R2", "it is locked"),)
+
+        assert present.footprint_lines(footprints(fixed=fixed)) == [
+            "1 footprint stays fixed (-v names it and why)"
+        ]

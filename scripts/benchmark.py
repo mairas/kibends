@@ -121,20 +121,25 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   off its route with a track and a pad of other nets in range
   (`scenarios.part_in_route`), turning and with its turn held; a QFN-48,
   0.25 x 0.8 mm pads at 0.5 mm pitch around an exposed pad, drawn off the
-  centre and the angle its 48 fanned-out chains pull it to; two 0603s,
-  and PASSIVES of them, chained pad to pad along a route, drawn off it
-  and turned. The table gives wall time from the optimizer's call, the
-  milliseconds per energy evaluation that the evaluations themselves took,
-  the rigid outlines' vertices among all at the end, and the outlines'
-  share of the evaluations' time at each level, coarsest first: 1 less the
-  ratio of the fixed twin's milliseconds per evaluation at that level to
-  the case's, since the core reports no time by member. A share is
-  rough where a level ran few evaluations, and it includes the cost of
-  the chains seeing the pads as members instead of in their static fields.
-  It gives too the edges the bursts' checks moved back (a moved-back point
-  of a body moves the whole body back), the line-search trials they
-  rejected, and the median and last of the outer iterations' largest
-  change.
+  centre and the angle its 48 fanned-out chains pull it to; two 0603s, and
+  PASSIVES of them, chained pad to pad along a route, drawn off it and
+  turned; and WHOLE_ROWS routes of WHOLE_COLUMNS two-pad parts with
+  courtyards, chained so along each and drawn off it unturned, run end to
+  end through a fake KiCad as `kibends smooth --all --move-footprints
+  --dry-run` runs, nothing selected, its twin the same run without
+  `--move-footprints`. The table gives wall time from the optimizer's
+  call, from the run's for the whole board, the milliseconds per energy
+  evaluation that the evaluations themselves took, the rigid outlines'
+  vertices among all at the end, and the outlines' share of the
+  evaluations' time at each level, coarsest first: 1 less the ratio of the
+  fixed twin's milliseconds per evaluation at that level to the case's,
+  since the core reports no time by member. A share is rough where a level
+  ran few evaluations, and it includes the cost of the chains seeing the
+  pads as members instead of in their static fields. It gives too the
+  edges the bursts' checks moved back (a moved-back point of a body moves
+  the whole body back), the line-search trials they rejected, the median
+  and last of the outer iterations' largest change, and the members of the
+  problem its result came from.
 
 The gaps are those the optimizer judges by: a point's exact distance past
 the distance it keeps from copper, each track sampled at points
@@ -305,13 +310,15 @@ from conftest import (  # noqa: E402
     FakeKiCad,
     kipy_circular_outline,
     kipy_copper_zone,
+    kipy_footprint,
     kipy_pad,
     kipy_rect,
+    kipy_rectangle,
     kipy_track,
     kipy_via,
 )
 from distance_fields import Box, FreeSpace  # noqa: E402
-from kipy.board_types import Pad, Track, Via  # noqa: E402
+from kipy.board_types import ArcTrack, FootprintInstance, Pad, Track, Via  # noqa: E402
 from kipy.geometry import PolygonWithHoles  # noqa: E402
 from kipy.proto.board.board_types_pb2 import BoardLayer, PadType  # noqa: E402
 from loguru import logger  # noqa: E402
@@ -2162,8 +2169,8 @@ def burst_costs() -> Generator[BurstCosts]:
         setattr(optimize_module, "_progress", progress)  # noqa: B010
 
 
-def body_cases() -> dict[str, tuple[Callable[[], BodiesScenario], str | None]]:
-    """The body group's cases by name, each with the name of its fixed
+def scenario_body_cases() -> dict[str, tuple[Callable[[], BodiesScenario], str | None]]:
+    """The body group's scenarios by name, each with the name of its fixed
     twin, the same copper static and no body, or None for a twin."""
     return {
         "0603 in a route, fixed": (
@@ -2223,28 +2230,152 @@ def body_note(scenario: BodiesScenario, result: RunResult) -> str:
     return note
 
 
+WHOLE_ROWS = 4
+WHOLE_COLUMNS = 8
+"""The rows of the whole-board body case, and the parts in each."""
+WHOLE_ROW_PITCH = 3.0
+"""mm between the whole-board case's routes."""
+WHOLE_PAD_OFFSET = 0.8
+"""How far each of a whole-board part's two pads lies from its centre
+along the row, mm."""
+WHOLE_YARD_MARGIN = 0.25
+"""How far a whole-board part's courtyard lies beyond its pads, mm."""
+
+
+def whole_board_part(ref: str, nets: tuple[str, str], at: Point2) -> FootprintInstance:
+    """A two-pad part centred `at`, its pads of `nets` WHOLE_PAD_OFFSET to
+    either side along x, its courtyard WHOLE_YARD_MARGIN beyond them."""
+    x, y = at
+    left, right = x - WHOLE_PAD_OFFSET, x + WHOLE_PAD_OFFSET
+    h = conftest.PAD_HALF_SIZE + WHOLE_YARD_MARGIN
+    return kipy_footprint(
+        ref,
+        ref,
+        items=[
+            kipy_pad(f"{ref}-1", nets[0], left, y, number="1"),
+            kipy_pad(f"{ref}-2", nets[1], right, y, number="2"),
+            kipy_rectangle(
+                (left - h, y - h),
+                (right + h, y + h),
+                layer=BoardLayer.BL_F_CrtYd,
+                shape_id=f"{ref}-yard",
+            ),
+        ],
+        position=at,
+    )
+
+
+def whole_board() -> CommitBoard:
+    """WHOLE_ROWS routes WHOLE_ROW_PITCH apart, each through WHOLE_COLUMNS
+    parts with courtyards chained pad to pad as `chained_passives` chains
+    them, PASSIVE_PITCH apart and drawn PASSIVE_OFFSET off the route,
+    alternately to either side, nothing selected: the chains pull each
+    part onto its route and toward its neighbours, whose courtyards stop
+    it."""
+    parts: list[FootprintInstance] = []
+    tracks: list[Track] = []
+    for row in range(WHOLE_ROWS):
+        y = row * WHOLE_ROW_PITCH
+        stops: list[Point2] = [(0.0, y)]
+        for k in range(WHOLE_COLUMNS):
+            at = (PASSIVE_PITCH * (k + 1), y + PASSIVE_OFFSET * (-1) ** k)
+            nets = (f"W{row}_{k}", f"W{row}_{k + 1}")
+            parts.append(whole_board_part(f"R{row}_{k + 1}", nets, at))
+            stops += [
+                (at[0] - WHOLE_PAD_OFFSET, at[1]),
+                (at[0] + WHOLE_PAD_OFFSET, at[1]),
+            ]
+        stops.append((PASSIVE_PITCH * (WHOLE_COLUMNS + 1), y))
+        tracks += [
+            kipy_track(f"w{row}_{k}", f"W{row}_{k}", stops[2 * k], stops[2 * k + 1])
+            for k in range(WHOLE_COLUMNS + 1)
+        ]
+    return CommitBoard(tracks=list[Track | ArcTrack](tracks), footprints=parts)
+
+
+BodyRun = Callable[[], str]
+"""A body case made ready to run, which runs it and returns its result's
+note."""
+
+
+def scenario_run(make: Callable[[], BodiesScenario]) -> BodyRun:
+    """The scenario `make` makes, through the optimizer at `kibends
+    smooth`'s defaults."""
+    scenario = make()
+    options = smooth_options()
+
+    def go() -> str:
+        result = optimize_chains(
+            scenario.chains,
+            options.params,
+            options.settings,
+            scenario.vias,
+            bodies=scenario.bodies,
+            pair_gaps=scenario.pair_gaps,
+            allow_via_in_pad=scenario.allow_via_in_pad,
+        )
+        return body_note(scenario, result)
+
+    return go
+
+
+def whole_board_run(*, move: bool) -> BodyRun:
+    """`whole_board` end to end through a fake KiCad, as `kibends smooth
+    --all --dry-run` runs it, with `--move-footprints` if `move`."""
+    board = whole_board()
+    options = replace(
+        smooth_options(),
+        dry_run=True,
+        scope=pipeline.ScopeOption.BOARD,
+        move_footprints=move,
+    )
+
+    def go() -> str:
+        report = smooth_board(board, options)
+        total = sum(c.after.length for c in report.chains)
+        note = f"{report.termination.value}; chains {total:.3f} mm"
+        moved = [f for f in report.footprints if f.moved]
+        if report.footprints:
+            turned = max(abs(f.turn) for f in report.footprints)
+            farthest = max(math.dist(f.start, f.end) for f in report.footprints)
+            note += (
+                f"; {len(moved)} of {len(board.footprints)} parts moved, "
+                f"up to {farthest:.2f} mm, turned up to {turned:.1f}°, "
+                f"{len(report.fixed_footprints)} fixed"
+            )
+        return note
+
+    return go
+
+
+def body_cases() -> dict[str, tuple[Callable[[], BodyRun], str | None]]:
+    """The body group's cases by name, each with the name of its fixed
+    twin, the same copper static and no body, or None for a twin."""
+    scenario_cases = {
+        name: (partial(scenario_run, make), twin)
+        for name, (make, twin) in scenario_body_cases().items()
+    }
+    whole = f"{WHOLE_ROWS * WHOLE_COLUMNS} parts in {WHOLE_ROWS} rows, whole board"
+    return {
+        **scenario_cases,
+        f"{whole}, fixed": (partial(whole_board_run, move=False), None),
+        f"{whole}, moving": (partial(whole_board_run, move=True), f"{whole}, fixed"),
+    }
+
+
 def bodies() -> None:
     """Each body case once at `kibends smooth`'s defaults, TIME_LIMIT at
     each spacing; the share of its evaluations' time that its outlines
     take is measured against its fixed twin, level by level."""
-    options = smooth_options()
     print(BODY_HEADER)
     measured: dict[str, BurstCosts] = {}
     for name, (make, twin) in body_cases().items():
         if ARGS.case not in name:
             continue
-        scenario = make()
+        go = make()
         with counted() as count, burst_costs() as costs, built() as problems:
             began = time.perf_counter()
-            result = optimize_chains(
-                scenario.chains,
-                options.params,
-                options.settings,
-                scenario.vias,
-                bodies=scenario.bodies,
-                pair_gaps=scenario.pair_gaps,
-                allow_via_in_pad=scenario.allow_via_in_pad,
-            )
+            note = go()
             wall = time.perf_counter() - began
         measured[name] = costs
         problem = problems[-1]
@@ -2275,7 +2406,7 @@ def bodies() -> None:
             f"| {name} | {wall:.2f} | {count.evaluations} | {count.bursts} "
             f"| {1000 * costs.per_evaluation():.3f} | {rigid} of {vertices} "
             f"| {shares} | {back} | {count.rejected} | {change} "
-            f"| {body_note(scenario, result)} |",
+            f"| {note}; {len(problem.members)} members |",
             flush=True,
         )
 

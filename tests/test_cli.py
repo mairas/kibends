@@ -41,6 +41,7 @@ from conftest import (
     RETURN_SIGNAL_VIA,
     RETURN_VIAS_APART,
     STRAIGHT_TOLERANCE,
+    UNKNOWN_TYPE,
     BurstClock,
     CommitBoard,
     FakeKiCad,
@@ -3955,7 +3956,7 @@ class TestMovingVias:
         assert board.calls == COMMIT_CALLS
         assert not created_vias(board)
         assert not {"a", "b", "v"} & {*board.deleted}
-        assert any("a track of a selected group ends at it" in line for line in log)
+        assert any("a track of a group ends at it" in line for line in log)
 
     @pytest.mark.parametrize(
         ("locked", "reason"),
@@ -5248,7 +5249,7 @@ class TestViaOnATrack:
         assert created_vias(board) == []
         assert sorted(board.deleted) == ["e", "f"]
         assert ends_at(board, [VIA_NM]) == {VIA_NM: (0, 1)}
-        assert any("a track of a selected group ends at it" in line for line in log)
+        assert any("a track of a group ends at it" in line for line in log)
 
     def test_tracks_crossing_at_the_via_s_centre_move_with_it(
         self, connect: Connector, log: list[str]
@@ -9325,6 +9326,10 @@ FOOTPRINT_LINE = re.compile(
 )
 
 
+ONE_FIXED = "INFO 1 footprint stays fixed (-v names it and why)\n"
+R1_LOCKED = "DEBUG Footprint R1 stays fixed: it is locked\n"
+
+
 class TestMoveFootprints:
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_a_dry_run_reports_the_moved_part_and_commits_nothing(
@@ -9365,7 +9370,7 @@ class TestMoveFootprints:
         assert line.group(5) == "90"
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_a_locked_part_is_printed_with_its_reason(
+    def test_a_locked_part_is_counted_and_its_reason_logged_at_debug(
         self, connect: Connector, log: list[str]
     ) -> None:
         board = connect.to(part_board(locked=True))
@@ -9373,8 +9378,47 @@ class TestMoveFootprints:
         run("--dry-run", "--move-footprints")
 
         assert board.calls == []
-        assert "INFO Footprint R1 stays fixed: it is locked\n" in log
+        assert ONE_FIXED in log
+        assert R1_LOCKED in log
+        assert not any(line.startswith("INFO Footprint R1") for line in log)
         assert not any(FOOTPRINT_LINE.match(line) for line in log)
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_two_fixed_parts_get_one_count_line_and_a_debug_line_each(
+        self, connect: Connector, log: list[str]
+    ) -> None:
+        board = part_board(locked=True)
+        second = kipy_footprint(
+            "R2",
+            "R2",
+            items=[kipy_pad("R2-1", "C", 5.0, 20.0)],
+            position=(5.0, 20.0),
+            locked=True,
+        )
+        board.footprints.append(second)
+        board.selection.append(second)
+        connect.to(board)
+
+        run("--dry-run", "--move-footprints")
+
+        assert [line for line in log if "fixed" in line] == [
+            R1_LOCKED,
+            "DEBUG Footprint R2 stays fixed: it is locked\n",
+            "INFO 2 footprints stay fixed (-v names each and why)\n",
+        ]
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_no_count_line_when_every_part_may_move(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        connect.to(part_board())
+
+        run("--dry-run", "--move-footprints")
+
+        (report,) = reports
+        assert report.fixed_footprints == ()
+        assert not [line for line in log if "fixed" in line]
+        assert any(FOOTPRINT_LINE.match(line) for line in log)
 
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_a_run_commits_the_moved_and_turned_part_with_its_tracks(
@@ -9429,7 +9473,8 @@ class TestMoveFootprints:
 
         run("--move-footprints")
 
-        assert "INFO Footprint R1 stays fixed: it is locked\n" in log
+        assert ONE_FIXED in log
+        assert R1_LOCKED in log
         assert "push_commit" in board.calls
         assert board.updated == []
         assert (nm(4.2), nm(1.0)) in track_ends(board)
@@ -9565,18 +9610,122 @@ class TestMoveFootprints:
         # Lined up on their routes they would overlap: they rest pressed.
         assert first.outline.distance(second.outline) < COURTYARD_GAP + PRESSED
 
-    def test_a_whole_board_run_is_refused_before_reading(
-        self, connect: Connector, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_whole_board_run_moves_every_part(
+        self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:
-        connect.to(part_board())
+        board = courtyard_board()
+        board.selection = []
+        connect.to(board)
 
-        with pytest.raises(SystemExit) as raised:
-            run("--all", "--move-footprints")
+        run("--all", "--move-footprints")
 
-        assert raised.value.code == 2
-        assert connect.connections == []
-        error = capsys.readouterr().err
-        assert "--move-footprints needs a selection" in error
+        (report,) = reports
+        assert report.scope.kind is pipeline.ScopeKind.BOARD
+        assert [(f.reference, f.moved) for f in report.footprints] == [
+            ("R1", True),
+            ("R2", True),
+        ]
+        assert sorted(f.id.value for f in board.updated) == ["R1", "R2"]
+        assert "select" not in board.calls
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_whole_board_run_without_the_switch_moves_no_part(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = courtyard_board()
+        board.selection = []
+        connect.to(board)
+
+        run("--all")
+
+        (report,) = reports
+        assert (report.footprints, report.fixed_footprints) == ((), ())
+        assert "push_commit" in board.calls
+        assert board.updated == []
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_locked_part_stays_fixed_in_a_whole_board_run(
+        self,
+        connect: Connector,
+        reports: list[pipeline.RunReport],
+        log: list[str],
+    ) -> None:
+        board = part_board(locked=True, bent=True)
+        board.footprints.append(lone_part())
+        board.selection = []
+        connect.to(board)
+
+        run("--all", "--move-footprints")
+
+        (report,) = reports
+        assert [f.reference for f in report.footprints] == ["R2"]
+        assert report.fixed_footprints == (
+            pipeline.FixedFootprintReport("R1", "it is locked"),
+        )
+        assert ONE_FIXED in log
+        assert R1_LOCKED in log
+        assert board.updated == []
+        assert (nm(4.2), nm(1.0)) in track_ends(board)
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_holding_a_child_kipy_cannot_read_stays_fixed_in_a_whole_board_run(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = part_board(bent=True)
+        board.unreadable_children = {"R1": [UNKNOWN_TYPE]}
+        board.selection = []
+        connect.to(board)
+
+        run("--all", "--move-footprints")
+
+        (report,) = reports
+        assert report.fixed_footprints == (
+            pipeline.FixedFootprintReport(
+                "R1", "it holds a child of type Unknown, which kibends cannot move"
+            ),
+        )
+        assert board.updated == []
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_grouped_part_stays_fixed_in_a_whole_board_run(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = part_board(bent=True)
+        (fp,) = board.footprints
+        board.groups = [kipy_group("g", [fp])]
+        board.selection = []
+        connect.to(board)
+
+        run("--all", "--move-footprints")
+
+        (report,) = reports
+        assert report.footprints == ()
+        assert report.fixed_footprints == (
+            pipeline.FixedFootprintReport("R1", "it is in a group"),
+        )
+        assert board.updated == []
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_a_grouped_track_ends_on_stays_fixed_in_a_whole_board_run(
+        self,
+        connect: Connector,
+        reports: list[pipeline.RunReport],
+        log: list[str],
+    ) -> None:
+        board = part_board(bent=True)
+        (b,) = [t for t in board.tracks if t.id.value == "b"]
+        board.groups = [kipy_group("g", [b])]
+        board.selection = []
+        connect.to(board)
+
+        run("--all", "--move-footprints")
+
+        (report,) = reports
+        reason = "a track of a group ends on pad R1:2"
+        assert report.fixed_footprints == (pipeline.FixedFootprintReport("R1", reason),)
+        assert any(f"Footprint R1 stays fixed: {reason}\n" in line for line in log)
+        assert board.updated == []
 
     def test_help_marks_both_switches_experimental(
         self, capsys: pytest.CaptureFixture[str]

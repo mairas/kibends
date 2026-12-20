@@ -168,7 +168,7 @@ via moves when all of these hold:
   net, or a selected track or via that the selection joins to it (below);
 - on each layer where a selected track touches it, it carries a chain end
   on that layer, or a zone of its net reaches it there;
-- it carries no end of a selected group's track;
+- it carries no end of a group's track;
 - it is not at the edge of a zone of its net, where moving it might lose
   the connection it has now;
 - it carries a chain end, or a zone of its net reaches it.
@@ -222,7 +222,7 @@ A selected via that does not move stays because:
 
 - it is locked;
 - it is on a net of a differential pair;
-- a track of a selected group ends at it;
+- a track of a group ends at it;
 - other copper of its net touches it, or touches a chain end it would
   carry on that end's layer: an unselected or locked track, a pad, a
   copper shape, an unselected via, or a selected track or via that the

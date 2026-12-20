@@ -576,23 +576,27 @@ def summary(report: RunReport) -> str:
 
 
 def footprint_lines(report: OptimizerReport) -> list[str]:
-    """A line for each footprint the run moved, by reference: how far its
-    origin moved, where to in the report's frame and its angle as KiCad
-    gives it; then one for each selected footprint that stays, with its
-    reason."""
+    """The command line's lines on a run's footprints: one for each
+    footprint the run moved, by reference, saying how far its origin moved,
+    where to in the report's frame and its angle as KiCad gives it; then,
+    if any candidate footprint stays (selected or, in a whole-board run,
+    any), one counting them. A whole-board run can fix hundreds, so the
+    judge names each and its reason at debug instead (`footprints.stays`)."""
     frame = report.frame
-    moved = [
+    lines = [
         f"Footprint {f.reference} moved by "
         f"{_vector(f.end[0] - f.start[0], f.end[1] - f.start[1])} mm to "
         f"{frame.point(f.end)}, at {_degrees(f.angle)}"
         for f in report.footprints
         if f.moved
     ]
-    fixed = [
-        f"Footprint {f.reference} stays fixed: {f.reason}"
-        for f in report.fixed_footprints
-    ]
-    return moved + fixed
+    if n := len(report.fixed_footprints):
+        one = n == 1
+        lines.append(
+            f"{counted(n, 'footprint')} {'stays' if one else 'stay'} fixed "
+            f"(-v names {'it' if one else 'each'} and why)"
+        )
+    return lines
 
 
 def _vector(dx: float, dy: float) -> str:

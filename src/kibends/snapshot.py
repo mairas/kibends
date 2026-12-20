@@ -14,17 +14,20 @@ requests. Footprints read without the children of their definitions that
 kipy cannot read, such as KiCad 10's points (`_footprints`), and
 `selected_items` reads None for a footprint holding one, as for any item
 kipy cannot read; the selection keeps each selected footprint as KiCad
-sent it, every child included (`Selection.footprints`). KiCad sends a
-footprint's shapes, rule areas and zones only inside its definition, in
-the board's frame, so the read adds them to the board's own.
+sent it, every child included (`Selection.footprints`), and so does a
+whole-board read asked for footprints with every footprint of the board.
+KiCad sends a footprint's shapes, rule areas and zones only inside its
+definition, in the board's frame, so the read adds them to the board's
+own.
 
-Given the selected footprints, the read records each (`Footprint`): its
-pose, lock and groups, the group of its own that only the board file's
-text shows (`_own_groups`), the type of each child of its definition, its
-copper text, and the copper layers its pads and shapes lie on, which it
-reads besides those asked for. Every pad and copper graphic names the
-footprint holding it (`Pad.owner`, `Graphic.owner`). Which footprints may
-move is not the snapshot's to judge.
+Given the footprints a run may move, selected or every one of a
+whole-board run, the read records each (`Footprint`): its pose, lock and
+groups, the group of its own that only the board file's text shows
+(`_own_groups`), the type of each child of its definition, its copper
+text, and the copper layers its pads and shapes lie on, which it reads
+besides those asked for. Every pad and copper graphic names the footprint
+holding it (`Pad.owner`, `Graphic.owner`). Which footprints may move is
+not the snapshot's to judge.
 
 For the vias it is asked for, the read keeps the same-net copper that may
 touch them (`ViaCopper`), so that what touches each, its ring and the
@@ -33,10 +36,10 @@ further requests (`ViaCopper.contacts`).
 
 For each candidate via that may move, the snapshot records the zones of
 its net that may connect to it (`ViaZone`, `_via_zones`), and so for each
-pad of a selected footprint, unless the pad connects to the zone by none
-(`_pad_zones`). kibends never reads a zone's fill, which holds where other
-copper stood at the last refill and turns stale once the run moves copper:
-a zone's region is built from outlines and priorities alone
+pad of a footprint a run may move, unless the pad connects to the zone by
+none (`_pad_zones`). kibends never reads a zone's fill, which holds where
+other copper stood at the last refill and turns stale once the run moves
+copper: a zone's region is built from outlines and priorities alone
 (`_zone_region`). Where such a via may go is `vias`' to decide
 (`ZoneUnion`, `zone_unions`). Thermal reliefs, island removal, hatched
 fills and minimum-width necks are not modelled.
@@ -452,9 +455,10 @@ class Selection:
     whole_board: bool = False
     """Read from the whole board rather than the selection (`read_board`)."""
     footprints: tuple[FootprintProto, ...] = ()
-    """The selected footprints, those of a selected group included, each
-    once, as KiCad sent them: every child of their definitions is kept,
-    those kipy cannot read included."""
+    """The selected footprints, those of a selected group included, or
+    every footprint of the board (`read_board`), each once, as KiCad sent
+    them: every child of their definitions is kept, those kipy cannot read
+    included."""
 
 
 TEXT_NET_PREFIX = "<copper text "
@@ -494,7 +498,8 @@ class Graphic:
 
 @dataclass(frozen=True, eq=False)
 class Footprint:
-    """A selected footprint as read: its pose, what it holds and its message.
+    """A footprint a run may move, as read: its pose, what it holds and its
+    message.
     Facts only: whether it may move is for a judge to say."""
 
     id: str
@@ -699,7 +704,8 @@ class BoardSnapshot:
     (`moved_tracks`), whether a zone region of its net on its own layer
     meets its copper (`_moved_zones`)."""
     footprints: Mapping[str, Footprint]
-    """By id, the selected footprints the read was given, in their order."""
+    """By id, the footprints a run may move that the read was given, in
+    their order."""
     pad_zones: Mapping[str, tuple[ViaZone, ...]]
     """By id of each pad of those footprints: the copper zones of its net
     that may connect to it (`_pad_zones`); empty when none does."""
@@ -916,14 +922,15 @@ def read_selection(
     board: kipy.board.Board,
     *,
     else_board: bool = False,
-    footprints_alone: bool = False,
+    with_footprints: bool = False,
 ) -> Selection:
     """The selected tracks, vias and footprints, any of which may be absent,
-    anything else ignored; the whole board instead (`read_board`) when
-    nothing at all is selected and `else_board` is set. An arc becomes the
-    straight segments of `Arc.segments`, which chain extraction treats as
-    one track split into several edges. A selection holding footprints and
-    neither tracks nor vias is refused unless `footprints_alone`.
+    anything else ignored; the whole board instead (`read_board`, its
+    footprints read `with_footprints`) when nothing at all is selected and
+    `else_board` is set. An arc becomes the straight segments of
+    `Arc.segments`, which chain extraction treats as one track split into
+    several edges. A selection holding footprints and neither tracks nor
+    vias is refused unless `with_footprints`.
 
     A selected group, such as a length-tuning pattern, counts as its items
     and those of the groups in it, at any depth (`_grouped`): its tracks
@@ -931,7 +938,7 @@ def read_selection(
     locked ones do. Its footprints are among the selected ones."""
     messages = _selected_messages(board)
     if not messages and else_board:
-        return read_board(board)
+        return read_board(board, with_footprints=with_footprints)
     items = [_unwrapped(m) for m in messages]
     held = _grouped(board, [i for i in items if isinstance(i, kbt.Group)])
     selection = _selection(
@@ -940,11 +947,11 @@ def read_selection(
         _footprint_messages([*messages, *held]),
     )
     if selection is None or not (
-        selection.segments or selection.vias or footprints_alone
+        selection.segments or selection.vias or with_footprints
     ):
         raise SelectionError(
             "selection has no tracks, vias or footprints"
-            if footprints_alone
+            if with_footprints
             else "selection has no tracks or vias"
         )
     return selection
@@ -999,19 +1006,22 @@ def _footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
     """Every footprint of the board, less the children of its definition
     that kipy cannot read, such as KiCad 10's points: kipy's
     get_footprints fails on a footprint holding one."""
-    command = GetItems()
-    command.header.document.CopyFrom(board.document)
-    command.types.append(KiCadObjectType.KOT_PCB_FOOTPRINT)
-    response = board.client.send(command, GetItemsResponse)
     footprints: list[kbt.FootprintInstance] = []
-    for item in response.items:
-        proto = _footprint_message(item)
+    for proto in _board_footprint_messages(board):
         children = proto.definition.items
         readable = [c for c in children if _unwrapped(c) is not None]
         del children[:]
         children.extend(readable)
         footprints.append(kbt.FootprintInstance(proto=proto))
     return footprints
+
+
+def _board_footprint_messages(board: kipy.board.Board) -> tuple[FootprintProto, ...]:
+    """Every footprint of the board as KiCad sends it, every child kept."""
+    command = GetItems()
+    command.header.document.CopyFrom(board.document)
+    command.types.append(KiCadObjectType.KOT_PCB_FOOTPRINT)
+    return _footprint_messages(board.client.send(command, GetItemsResponse).items)
 
 
 def _read_footprints(
@@ -1180,20 +1190,27 @@ def _unwrapped(item: AnyMessage) -> Wrapper | None:
         return None
 
 
-def read_board(board: kipy.board.Board) -> Selection:
+def read_board(board: kipy.board.Board, *, with_footprints: bool = False) -> Selection:
     """Every track, arc and via on the board, whatever KiCad shows or lets
-    be selected, as `read_selection` reads them; the members of the
-    board's groups and tuning patterns, at any depth, are held as a
-    selected group's are.
+    be selected, as `read_selection` reads them, and `with_footprints`
+    every footprint, as a selected one is kept; the members of the board's
+    groups and tuning patterns, at any depth, are held as a selected
+    group's are, and its footprints are among the footprints.
 
     The held members are `grouped_ids`'."""
     items: list[Wrapper] = [*board.get_tracks(), *board.get_vias()]
     held = grouped_ids(board)
     selection = _selection(
-        board, [(i, cast(kbt.BoardItem, i).id.value in held) for i in items]
+        board,
+        [(i, cast(kbt.BoardItem, i).id.value in held) for i in items],
+        _board_footprint_messages(board) if with_footprints else (),
     )
     if selection is None:
-        raise SelectionError("board has no tracks or vias")
+        raise SelectionError(
+            "board has no tracks, vias or footprints"
+            if with_footprints
+            else "board has no tracks or vias"
+        )
     return replace(selection, whole_board=True)
 
 

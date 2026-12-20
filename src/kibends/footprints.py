@@ -1,4 +1,4 @@
-"""Decide which selected footprints move as rigid bodies, and the chain
+"""Decide which candidate footprints move as rigid bodies, and the chain
 ends each carries.
 
 A footprint that moves is a body carrying everything it holds: its pads,
@@ -10,7 +10,8 @@ of its layer and net, one whose copper its copper reaches, on whose anchor
 it lies, else the nearest anchor, then the smaller id, so that the order of
 the footprints does not matter.
 
-The candidates are the selected footprints. One moves only when kibends can
+The candidates are the selected footprints, every footprint of the board
+in a whole-board run. One moves only when kibends can
 carry everything it holds and nothing else holds it (`movable_footprints`);
 every other stays fixed, with its reason logged at debug and returned for
 the report:
@@ -24,8 +25,8 @@ the report:
   which would move the board's outline; or a drilled pad.
 - It holds no copper, or copper kibends does not model, such as a bezier
   copper shape, which the snapshot reads no copper for.
-- A chain whose end it would carry stays as drawn, being a selected
-  group's, or holds a coupled section of a diff pair, whose ends the
+- A chain whose end it would carry stays as drawn, being a group's, or
+  holds a coupled section of a diff pair, whose ends the
   optimizer carries none of (`pair_layout.coupled_chains`).
 - Same-net copper touches a piece of its copper, where the two outlines
   meet on a layer, a track's grown by its half width, as pinning measures
@@ -347,7 +348,7 @@ def _carried_reason(
     None."""
     for end, pad in carried:
         if chains[end.chain].held:
-            return f"a track of a selected group ends on pad {pad.name}"
+            return f"a track of a group ends on pad {pad.name}"
     for end, pad in carried:
         if end.chain in coupled:
             return f"a chain on pad {pad.name} holds a coupled section of a diff pair"

@@ -509,7 +509,7 @@ class TestFixedFootprints:
             footprints=[fp],
         )
 
-        assert reasons(judged) == {"R1": "a track of a selected group ends on pad R1:1"}
+        assert reasons(judged) == {"R1": "a track of a group ends on pad R1:1"}
 
 
 class TestTouchingFootprints:
