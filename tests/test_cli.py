@@ -33,6 +33,7 @@ import shapely
 from conftest import (
     BOARD_FRAME,
     COMMIT_CALLS,
+    HOLDERS,
     NM_ROUNDING,
     PAD_HALF_SIZE,
     REPORTED,
@@ -45,6 +46,7 @@ from conftest import (
     Hop,
     Ticking,
     gap_range,
+    holding,
     hop,
     kipy_arc,
     kipy_circle,
@@ -343,6 +345,26 @@ class TestSmooth:
         for t in created:
             assert segment(t).distance(pad) >= required - NM_ROUNDING
         drawn = sum(segment(t).length for t in l_chain())
+        assert created_path(board).length < drawn
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    @pytest.mark.parametrize("by", HOLDERS)
+    def test_a_track_keepout_holds_the_chain_out(
+        self, connect: Connector, by: str
+    ) -> None:
+        # Across the L's chord, which the chain straightens to without it.
+        area = box(1.5, 1.5, 2.5, 2.5)
+        keepout = kipy_zone(kipy_rect(*area.bounds), [BL.BL_F_Cu])
+        chain = l_chain()
+        board = CommitBoard(selection=list(chain), tracks=list(chain))
+        connect.to(holding(board, by, keepout))
+
+        run()
+
+        assert sorted(board.deleted) == ["a", "b"]
+        for t in cast(list[kbt.Track], board.created):
+            assert segment(t).distance(area) >= WIDTH / 2 - NM_ROUNDING
+        drawn = sum(segment(t).length for t in chain)
         assert created_path(board).length < drawn
 
     @pytest.mark.usefixtures("coarse_optimizer")
@@ -4296,13 +4318,17 @@ class TestMovingVias:
         assert created["SIG"].position.y < nm(1)
         assert "stays fixed" not in "".join(log)
 
-    @pytest.mark.parametrize("unfilled", ["pwr pour", "pour keepout"])
+    @pytest.mark.parametrize(
+        ("unfilled", "by"),
+        [("pwr pour", "board"), ("pour keepout", "board"), ("pwr pour", "footprint")],
+        ids=["pwr pour", "pour keepout", "footprint plane"],
+    )
     def test_a_via_in_a_zone_of_its_net_moves_within_its_region_and_commits(
-        self, connect: Connector, log: list[str], unfilled: str
+        self, connect: Connector, log: list[str], unfilled: str, by: str
     ) -> None:
         # Without the zone, the via ends below y = 1, in the part of the
         # outline that the higher-priority PWR zone or the keepout leaves
-        # unfilled.
+        # unfilled. The plane is the board's or a footprint's.
         board = moving_via_board()
         area = kipy_rect(-2, -3, 10, 2.5)
         plane = kipy_copper_zone(
@@ -4318,8 +4344,8 @@ class TestMovingVias:
             other = kipy_zone(area, [BL.BL_In1_Cu], keepout_tracks=False)
             other.proto.rule_area_settings.keepout_copper = True
             refill_top = 2.5
-        board.zones = [plane, other]
-        connect.to(board)
+        board.zones = [other]
+        connect.to(holding(board, by, plane))
 
         run()
 

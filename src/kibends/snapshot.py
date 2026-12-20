@@ -13,7 +13,9 @@ splits tracks at their centres, and hands them to that read.
 requests. Footprints read without the children of their definitions that
 kipy cannot read, such as KiCad 10's points (`_footprints`); the selection
 reads None for a footprint holding one, as for any item kipy cannot read
-(`selected_items`).
+(`selected_items`). KiCad sends a footprint's shapes, rule areas and zones
+only inside its definition, in the board's frame, so the read adds them to
+the board's own.
 
 For the vias it is asked for, the read keeps the same-net copper that may
 touch them (`ViaCopper`), so that what touches each, its ring and the
@@ -627,7 +629,15 @@ class BoardSnapshot:
             *(s for f in footprints for s in f.definition.shapes),
         ]
         texts = _texts(board, footprints)
-        zones = board.get_zones()
+        zones = [
+            *board.get_zones(),
+            *(
+                z
+                for f in footprints
+                for z in f.definition.items
+                if isinstance(z, kbt.Zone)
+            ),
+        ]
         zone_layers = _zone_layers(zones)
         default_clearance = _default_clearance(board)
         shapeless = _read_pads(kipy_pads, footprints)
