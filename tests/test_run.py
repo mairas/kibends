@@ -5,6 +5,7 @@ point (`run`)."""
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from typing import NamedTuple, cast
 
 import kipy.board_types as kbt
 import numpy as np
@@ -24,7 +25,7 @@ from conftest import (
     kipy_via,
     kipy_zone,
 )
-from kipy.geometry import PolygonWithHoles
+from kipy.geometry import Angle, PolygonWithHoles, Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.wrapper import Wrapper
 from shapely import affinity
@@ -34,8 +35,14 @@ from shapely.geometry.base import BaseGeometry
 import kibends.run as pipeline
 from kibends.bursts import INSIDE_TOLERANCE, OptimizerSettings
 from kibends.chain import NM_PER_MM, Point2
+from kibends.energy import FloatArray
+from kibends.members import RigidOutline
+from kibends.neighbours import ChainInput
+from kibends.optimize import BodyInput
+from kibends.pair_blocks import PairBlock
 from kibends.present import SmoothValues, smooth_options
-from kibends.results import BodyResult, RunResult
+from kibends.results import BodyResult, ChainResult, RunResult
+from kibends.simplify import simplify_chains
 
 FAST = OptimizerSettings(
     spacing=0.3, coarse_spacings=(), settled_change=0.003, burst_maxiter=30
@@ -574,3 +581,267 @@ class TestCopperShape:
         bar = LineString([top, foot]).buffer(SHAPE_WIDTH / 2)
         gap = moved(pose, bar).distance(track_copper(above))
         assert gap >= CLEARANCE - INSIDE_TOLERANCE
+
+
+class Placed(NamedTuple):
+    """A dry run's report, and the chains simplification gave, the moved
+    footprints' outlines left out."""
+
+    report: pipeline.RunReport
+    simplified: list[FloatArray]
+
+
+def placed(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeBoard,
+    *,
+    turn: bool = True,
+    repulsion: float | None = None,
+    chord_tolerance: float | None = None,
+    simplified_alone: bool = False,
+) -> Placed:
+    """A dry run on `fake` moving its selected footprints, as `smooth`
+    makes it, with `chord_tolerance` where given; with
+    `simplified_alone`, its chains are simplified seeing no moved
+    footprint."""
+    out: list[list[FloatArray]] = []
+
+    def simplify(
+        chains: Sequence[ChainInput],
+        run: RunResult,
+        tolerance: float,
+        *,
+        sections: Mapping[int, PairBlock] | None = None,
+    ) -> list[FloatArray]:
+        kept = [
+            k
+            for k, c in enumerate(chains)
+            if not (simplified_alone and isinstance(c, RigidOutline))
+        ]
+        result = simplify_chains(
+            [chains[k] for k in kept],
+            replace(run, chains=tuple(run.chains[k] for k in kept)),
+            tolerance,
+            sections=sections,
+        )
+        out.append(
+            [
+                r
+                for k, r in zip(kept, result, strict=True)
+                if not isinstance(chains[k], RigidOutline)
+            ]
+        )
+        return result
+
+    def kicad(**_options: object) -> FakeKiCad:
+        return FakeKiCad(fake)
+
+    monkeypatch.setattr(pipeline.kipy, "KiCad", kicad)
+    monkeypatch.setattr(pipeline, "simplify_chains", simplify)
+    values = SmoothValues(dry_run=True)
+    if chord_tolerance is not None:
+        values = replace(values, chord_tolerance=chord_tolerance)
+    options = replace(
+        smooth_options(values),
+        settings=FAST,
+        move_footprints=True,
+        turn_footprints=turn,
+    )
+    if repulsion is not None:
+        options = replace(options, params=replace(options.params, repulsion=repulsion))
+
+    report = pipeline.run_smooth(options)
+
+    (simplified,) = out or [[]]
+    return Placed(report, simplified)
+
+
+def committed_anchor(fp: pipeline.FootprintReport, drawn: Point2) -> Point2:
+    """Where the commit puts a pad of `fp` anchored at `drawn`: moved with
+    the footprint's origin, then turned about it, as kipy's setters do."""
+    (sx, sy), (ex, ey) = (_nm(fp.start), _nm(fp.end))
+    x, y = _nm(drawn)
+    at = Vector2.from_xy(x - sx + ex, y - sy + ey).rotate(
+        Angle.from_degrees(fp.turn), Vector2.from_xy(ex, ey)
+    )
+    return at.x / NM_PER_MM, at.y / NM_PER_MM
+
+
+def _nm(p: Point2) -> tuple[int, int]:
+    return round(p[0] * NM_PER_MM), round(p[1] * NM_PER_MM)
+
+
+def first_last(polyline: FloatArray) -> tuple[Point2, Point2]:
+    return point(polyline[0]), point(polyline[-1])
+
+
+class TestPlaced:
+    def test_its_chains_end_on_its_committed_anchors_at_a_snapped_turn(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fp = part()
+
+        report, simplified = placed(monkeypatch, board([*route(), fp], route(), [fp]))
+
+        (moved_fp,) = report.footprints
+        assert moved_fp.reference == "R1"
+        assert moved_fp.moved
+        assert moved_fp.turn * 10 == round(moved_fp.turn * 10)
+        assert moved_fp.angle == moved_fp.turn
+        assert moved_fp.end[1] < OFF - 0.3
+        (_, a_end), (b_start, _) = (first_last(c) for c in simplified)
+        assert a_end == committed_anchor(moved_fp, LEFT)
+        assert b_start == committed_anchor(moved_fp, RIGHT)
+        assert report.changes
+
+    def test_held_from_turning_it_keeps_its_angle(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fp = kipy_footprint(
+            "R1",
+            "R1",
+            items=[
+                kipy_pad("R1-1", "A", *LEFT, number="1"),
+                kipy_pad("R1-2", "B", *RIGHT, number="2"),
+            ],
+            position=(5, OFF),
+            angle=360 / 7,
+        )
+
+        report, _ = placed(
+            monkeypatch, board([*route(), fp], route(), [fp]), turn=False
+        )
+
+        (moved_fp,) = report.footprints
+        assert (moved_fp.turn, moved_fp.angle) == (0.0, 360 / 7)
+        assert moved_fp.moved
+
+    def test_a_pose_below_the_grid_leaves_it_and_its_chains_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The optimizer turns the part 0.04° about its copper's centroid and
+        # shifts it 0.4 nm, its chains otherwise as drawn.
+        posed(monkeypatch, about_centroid(0.04, (5.0, OFF), (5.0000004, OFF)))
+        fp = part()
+
+        report, simplified = placed(monkeypatch, board([*route(), fp], route(), [fp]))
+
+        (still,) = report.footprints
+        assert not still.moved
+        assert not report.changes
+        assert not any(c.changed for c in report.chains)
+        (_, a_end), (b_start, _) = (first_last(c) for c in simplified)
+        assert (a_end, b_start) == (LEFT, RIGHT)
+
+    def test_simplification_keeps_a_carried_chain_off_a_moved_pad_of_another_net(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Track a leaves pad 1 below pad 2, of net B, and goes on to the
+        # right, where the straight line would cut through pad 2. The
+        # optimizer leaves it as drawn and shifts the part 1 µm: a chord
+        # tolerance of 1 mm would merge its bend around pad 2 into that line.
+        posed(monkeypatch, BodyResult(0.0, (0.001, 0.0)))
+        tracks = [
+            kipy_track("a", "A", LEFT, (5.0, 1.9)),
+            kipy_track("a2", "A", (5.0, 1.9), (6.6, 1.9)),
+            kipy_track("a3", "A", (6.6, 1.9), (8.0, 1.3)),
+        ]
+        fp = part()
+        fake = board([*tracks, fp], tracks, [fp])
+
+        def through_pad_2(*, alone: bool) -> float:
+            report, simplified = placed(
+                monkeypatch, fake, chord_tolerance=1.0, simplified_alone=alone
+            )
+            (moved_fp,) = report.footprints
+            pad = moved_by(moved_fp, square(RIGHT))
+            a = LineString(simplified[0]).buffer(0.125)
+            return pad.intersection(a).area
+
+        assert through_pad_2(alone=True) > 0.001
+        assert through_pad_2(alone=False) == 0.0
+
+    def test_selected_alone_a_part_pushed_aside_is_a_change(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        above = kipy_track("u", "C", (3, OFF - 0.9), (7, OFF - 0.9))
+        fp = part()
+
+        report, _ = placed(monkeypatch, board([fp], [above], [fp]))
+
+        (moved_fp,) = report.footprints
+        assert moved_fp.moved
+        assert report.changes
+        assert report.chains == ()
+
+    def test_a_part_that_stays_is_reported_with_its_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fp = kipy_footprint(
+            "R1",
+            "R1",
+            items=[kipy_pad("R1-1", "A", *LEFT, number="1")],
+            position=LEFT,
+            locked=True,
+        )
+
+        report, _ = placed(monkeypatch, board([*route(), fp], route(), [fp]))
+
+        assert report.footprints == ()
+        (fixed,) = report.fixed_footprints
+        assert (fixed.reference, fixed.reason) == ("R1", "it is locked")
+
+
+def posed(monkeypatch: pytest.MonkeyPatch, pose: BodyResult) -> None:
+    """Make the optimizer leave its one body at `pose` and its chains as
+    drawn, but the ends the body carries, which it moves by `pose`."""
+    monkeypatch.setattr(
+        pipeline, "optimize_chains", posing(pipeline.optimize_chains, pose)
+    )
+
+
+def posing[**P](
+    real: Callable[P, RunResult], pose: BodyResult
+) -> Callable[P, RunResult]:
+    """`real`, its result as `posed` says."""
+
+    def optimize(*args: P.args, **kwargs: P.kwargs) -> RunResult:
+        result = real(*args, **kwargs)
+        chains = cast(Sequence[ChainInput], args[0])
+        bodies = cast(Sequence[BodyInput], kwargs["bodies"])
+        given = [c.centreline.points.copy() for c in chains]
+        for end in bodies[0].ends:
+            k = -1 if end.last else 0
+            given[end.chain][k] = pose.apply(given[end.chain][[k]])[0]
+        pinned = [np.zeros(len(p), dtype=bool) for p in given]
+        for mask in pinned:
+            mask[[0, -1]] = True
+        return replace(
+            result,
+            chains=tuple(
+                ChainResult(p, mask, 0, r.before)
+                for p, mask, r in zip(given, pinned, result.chains, strict=True)
+            ),
+            bodies=(pose,),
+        )
+
+    return optimize
+
+
+def about_centroid(degrees: float, centre: Point2, to: Point2) -> BodyResult:
+    """The pose turning `degrees` clockwise that takes `centre` to `to`."""
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    x, y = centre
+    return BodyResult(
+        math.radians(degrees), (to[0] - (c * x - s * y), to[1] - (s * x + c * y))
+    )
+
+
+def moved_by(fp: pipeline.FootprintReport, geometry: BaseGeometry) -> BaseGeometry:
+    """`geometry` where `fp`'s placement takes it, mm."""
+    a = math.radians(fp.turn)
+    c, s = math.cos(a), math.sin(a)
+    (ox, oy), (px, py) = fp.start, fp.end
+    return affinity.affine_transform(
+        geometry, [c, s, -s, c, px - c * ox - s * oy, py + s * ox - c * oy]
+    )
