@@ -50,7 +50,10 @@
 //! exactly. A footprint's courtyard is a rigid member too, on its
 //! courtyard layer, which no copper is on and no via reaches, of a net of
 //! its footprint's own, so that it sees only the other footprints'
-//! courtyards there.
+//! courtyards there. So is each of its pads on its copper layer's pad
+//! layer, which holds no other copper and no via reaches, of that net of
+//! its footprint's own, so that it sees the other footprints' pads there,
+//! whatever their nets, each pair keeping the larger of their clearances.
 //!
 //! A hole of a moving footprint is a rigid member too, a ring of no width
 //! around its hole, its wall (`Wall`), on each copper layer, since a hole
@@ -71,8 +74,8 @@
 //!
 //! A member may set its own repulsion range (`Member::falloff_range`),
 //! which its obstacle term takes at the run's weight, against its static
-//! field and the others alike: a courtyard's is far shorter than the
-//! run's. The members' searches reach as far as the farthest of them needs
+//! field and the others alike: a courtyard's, and a pad's on its pad
+//! layer, is far shorter than the run's. The members' searches reach as far as the farthest of them needs
 //! (`Members::reach`).
 
 use std::borrow::Cow;

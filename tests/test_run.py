@@ -42,12 +42,14 @@ from kibends.chain import NM_PER_MM, Point2
 from kibends.energy import FloatArray
 from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
-from kibends.obstacles import COURTYARD_GAP, HOLE_CLEARANCE, Obstacles
+from kibends.obstacles import COURTYARD_GAP, COURTYARD_RANGE, HOLE_CLEARANCE, Obstacles
 from kibends.optimize import BodyInput
 from kibends.pair_blocks import PairBlock
+from kibends.place import STEPS_PER_DEGREE
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, ChainResult, RunResult
 from kibends.simplify import simplify_chains
+from kibends.snapshot import pad_layer
 from kibends.vias import StaticPad
 
 FAST = OptimizerSettings(
@@ -721,7 +723,8 @@ class TestThroughHoleParts:
         )
 
         outlines = [o for o in given[0][0].outlines if o.description == "pad R1:1"]
-        assert {o.layer for o in outlines} == {"F.Cu", "B.Cu"}
+        copper = {"F.Cu", "B.Cu"}
+        assert {o.layer for o in outlines} == {*copper, *map(pad_layer, copper)}
         for o in outlines:
             assert isinstance(o.geometry, Polygon)
             assert not o.geometry.interiors
@@ -801,7 +804,12 @@ class TestThroughHoleParts:
             for o in given[0][0].outlines
             if o.description == "pad R1:1"
         }
-        assert held == {"F.Cu": True, "B.Cu": False}
+        assert held == {
+            "F.Cu": True,
+            "B.Cu": False,
+            pad_layer("F.Cu"): False,
+            pad_layer("B.Cu"): False,
+        }
 
     def test_a_part_whose_hole_starts_inside_a_clearance_stays(
         self, monkeypatch: pytest.MonkeyPatch, log: list[str]
@@ -1435,3 +1443,276 @@ class TestCourtyards:
 
         (still,) = report.footprints
         assert not still.moved
+
+
+J11_PADS = ((4.2, -1.0), (7.4, -1.0))
+"""Where `connector`'s through-hole pads, of nets A and C, are anchored."""
+BACK = BL.BL_B_Cu
+
+
+def connector(
+    *, locked: bool = True, override: float | None = None
+) -> kbt.FootprintInstance:
+    """A through-hole connector J11, `locked`, of plated pads of nets A and
+    C at J11_PADS on F.Cu and B.Cu, its pad 1 of the clearance `override`
+    where given, its courtyard on F.CrtYd alone."""
+    pads = [
+        kipy_pad(
+            f"J11-{n}",
+            net,
+            *at,
+            layers=(BL.BL_F_Cu, BACK),
+            override=override if n == 1 else None,
+            pad_type=PadType.PT_PTH,
+            drill=THT_DRILL,
+            number=str(n),
+        )
+        for n, (net, at) in enumerate(zip(("A", "C"), J11_PADS, strict=True), start=1)
+    ]
+    yard = kipy_rectangle(
+        (3.6, -1.6), (8.0, -0.4), layer=BL.BL_F_CrtYd, shape_id="J11-crtyd"
+    )
+    return kipy_footprint(
+        "J11", "J11", items=[*pads, yard], position=(5.8, -1.0), locked=locked
+    )
+
+
+def back_part(
+    fp_id: str = "R37",
+    nets: tuple[str, str] = ("A", "B"),
+    dx: float = 0.0,
+    dy: float = 0.0,
+    override: float | None = None,
+) -> kbt.FootprintInstance:
+    """`part` on the back: its pads of `nets` at LEFT and RIGHT, shifted by
+    (`dx`, `dy`), on B.Cu, its pad 1 of the clearance `override` where
+    given, its courtyard MARGIN beyond them on B.CrtYd."""
+    (x0, y0), (x1, y1) = yard_corners(dy)
+    yard = kipy_rectangle(
+        (x0 + dx, y0), (x1 + dx, y1), layer=BL.BL_B_CrtYd, shape_id=f"{fp_id}-crtyd"
+    )
+    pads = [
+        kipy_pad(
+            f"{fp_id}-{n}",
+            net,
+            *shifted(at, dx, dy),
+            layers=(BACK,),
+            override=override if n == 1 else None,
+            number=str(n),
+        )
+        for n, (net, at) in enumerate(zip(nets, (LEFT, RIGHT), strict=True), start=1)
+    ]
+    return kipy_footprint(
+        fp_id, fp_id, items=[*pads, yard], position=(5 + dx, OFF + dy), layer=BACK
+    )
+
+
+def shifted(at: Point2, dx: float = 0.0, dy: float = 0.0) -> Point2:
+    return at[0] + dx, at[1] + dy
+
+
+TAIL = (RIGHT[0], J11_PADS[0][1])
+"""Where the track from `back_part`'s pad 2 ends, as far right of J11's pad
+1 as its pad 2 lies from its pad 1: both its tracks would shrink to nothing
+with its pad 1 on J11's."""
+
+
+def fanned_out(
+    *, dy: float = 0.0, joined: bool = True, nets: tuple[str, str] = ("A", "B")
+) -> list[kbt.Track]:
+    """On the back, a track from `back_part` R37's pad 2, shifted down by
+    `dy`, to TAIL, and with `joined` one from J11's pad 1 to its pad 1, of
+    `nets`."""
+    tail = kipy_track("b", nets[1], shifted(RIGHT, dy=dy), TAIL, layer=BACK)
+    if not joined:
+        return [tail]
+    joining = kipy_track("a", nets[0], J11_PADS[0], shifted(LEFT, dy=dy), layer=BACK)
+    return [joining, tail]
+
+
+def poses_of(
+    given: list[Sequence[BodyInput]], result: RunResult
+) -> dict[str, BodyResult]:
+    """Each moving footprint's pose, by its reference."""
+    (bodies,) = given
+    return {b.description: pose for b, pose in zip(bodies, result.bodies, strict=True)}
+
+
+TOUCHING_J11 = J11_PADS[0][1] + 2 * PAD_HALF_SIZE - OFF
+"""How far down `back_part` is shifted for its pad 1's copper to touch the
+bottom of J11's pad 1, mm, negative for up."""
+
+SNAPPED = 1.1 * math.radians(0.5 / STEPS_PER_DEGREE)
+"""mm a committed pad of `back_part` may lie from where the optimizer left
+it: its rotation snapped by up to half a step about its copper's centroid,
+from which its copper reaches under 1.1 mm."""
+
+
+class TestPadsOfOtherFootprints:
+    def test_a_back_part_pulled_to_a_connector_pad_of_its_net_keeps_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Shortening track a to nothing would put R37's pad 1 on J11's pad 1
+        # of its net. J11's courtyard is on F.CrtYd, R37's on B.CrtYd, so no
+        # courtyard holds R37.
+        j11, r37 = connector(), back_part()
+        tracks = fanned_out()
+
+        result = smooth(monkeypatch, board([*tracks, j11, r37], tracks, [j11, r37]))
+
+        (pose,) = result.bodies
+        gap = moved(pose, square(LEFT)).distance(square(J11_PADS[0]))
+        assert CLEARANCE - NM_ROUNDING <= gap < CLEARANCE + COURTYARD_RANGE
+        (joined,) = [e for e in ends(result) if near(e[0], J11_PADS[0])]
+        assert near(joined[1], image(pose, LEFT))
+
+    @pytest.mark.parametrize("locked", [True, False], ids=["fixed", "moving"])
+    @pytest.mark.parametrize("owner", ["J11", "R37"])
+    def test_a_pad_s_larger_clearance_override_keeps_the_pads_apart(
+        self, monkeypatch: pytest.MonkeyPatch, owner: str, locked: bool
+    ) -> None:
+        # As above, with the pad 1 of `owner` alone of a clearance three
+        # times the netclass's: the pair keeps the larger of the two.
+        override = 3 * CLEARANCE
+        j11 = connector(locked=locked, override=override if owner == "J11" else None)
+        r37 = back_part(override=override if owner == "R37" else None)
+        tracks = fanned_out()
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*tracks, j11, r37], tracks, [j11, r37]),
+            bodies=given,
+        )
+
+        poses = poses_of(given, result)
+        assert sorted(poses) == (["R37"] if locked else ["J11", "R37"])
+        gap = moved(poses["R37"], square(LEFT)).distance(
+            moved(poses.get("J11", UNMOVED), square(J11_PADS[0]))
+        )
+        assert override - NM_ROUNDING <= gap < override + COURTYARD_RANGE
+
+    def test_a_part_pulled_to_a_fixed_pad_of_another_net_keeps_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Track a of net E, R37's pad 1's, ends 0.35 mm below J11's pad 1 of
+        # net A, track b as far right of it as R37's pad 2 lies from its pad 1.
+        j11, r37 = connector(), back_part(nets=("E", "B"))
+        end = (LEFT[0], -0.4)
+        tracks = [
+            kipy_track("a", "E", end, LEFT, layer=BACK),
+            kipy_track("b", "B", RIGHT, shifted(end, RIGHT[0] - LEFT[0]), layer=BACK),
+        ]
+
+        result = smooth(monkeypatch, board([*tracks, j11, r37], tracks, [j11, r37]))
+
+        (pose,) = result.bodies
+        assert pose != UNMOVED
+        gap = moved(pose, square(LEFT)).distance(square(J11_PADS[0]))
+        assert gap >= CLEARANCE - NM_ROUNDING
+
+    def test_two_parts_a_track_joins_by_pads_of_its_net_end_clear(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Track s alone joins R1's pad 2 to R2's pad 1, both of net B, their
+        # copper 1.1 mm apart: only the parts drawing together shorten it.
+        dx = 3.2
+        first, second = part(), part(fp_id="R2", nets=("B", "E"), dx=dx)
+        track = kipy_track("s", "B", RIGHT, shifted(LEFT, dx))
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([track, first, second], [track], [first, second]),
+            bodies=given,
+        )
+
+        poses = poses_of(given, result)
+        assert all(pose != UNMOVED for pose in poses.values())
+        gap = moved(poses["R1"], square(RIGHT)).distance(
+            moved(poses["R2"], square(shifted(LEFT, dx)))
+        )
+        assert CLEARANCE - NM_ROUNDING <= gap < CLEARANCE + COURTYARD_RANGE
+
+    @pytest.mark.parametrize("locked", [True, False], ids=["fixed", "moving"])
+    def test_a_pair_drawn_within_the_clearance_moves_and_gets_no_nearer(
+        self, monkeypatch: pytest.MonkeyPatch, locked: bool
+    ) -> None:
+        # R37's pad 1 starts a quarter of the clearance below J11's pad 1 of
+        # its net.
+        drawn = CLEARANCE / 4
+        dy = TOUCHING_J11 + drawn
+        j11, r37 = connector(locked=locked), back_part(dy=dy)
+        tracks = fanned_out(dy=dy)
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*tracks, j11, r37], tracks, [j11, r37]),
+            bodies=given,
+        )
+
+        poses = poses_of(given, result)
+        assert sorted(poses) == (["R37"] if locked else ["J11", "R37"])
+        assert poses["R37"] != UNMOVED
+        still = poses.get("J11", UNMOVED)
+        gap = moved(poses["R37"], square(shifted(LEFT, dy=dy))).distance(
+            moved(still, square(J11_PADS[0]))
+        )
+        assert gap >= drawn - NM_ROUNDING
+
+    @pytest.mark.parametrize("locked", [True, False], ids=["fixed", "moving"])
+    @pytest.mark.parametrize("overlap", [0.1, 0.0], ids=["overlapping", "touching"])
+    def test_a_pair_drawn_overlapping_fixes_the_part_naming_the_pad(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        log: list[str],
+        overlap: float,
+        locked: bool,
+    ) -> None:
+        # R37's pad 1 starts overlapping J11's pad 1 of its net by `overlap`:
+        # touching, KiCad connects the two.
+        dy = TOUCHING_J11 - overlap
+        j11, r37 = connector(locked=locked), back_part(dy=dy)
+        tracks = fanned_out(dy=dy, joined=False)
+
+        result = smooth(monkeypatch, board([*tracks, j11, r37], tracks, [j11, r37]))
+
+        assert result.bodies == ()
+        (line,) = [r for r in fixed_lines(log) if "Footprint R37 " in r]
+        assert "pad J11:1" in line
+
+    def test_a_run_commits_no_two_footprints_pads_within_the_clearance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # As on a board whose parts on the back fan out from a connector:
+        # R37's pad 1 and F3's are joined to J11's pads of their nets, their
+        # pad 2's to tails beside those pads.
+        dx = 3.2
+        j11 = connector()
+        r37, f3 = back_part(), back_part("F3", ("C", "D"), dx=dx)
+        tracks = [
+            *fanned_out(),
+            kipy_track("c", "C", J11_PADS[1], shifted(LEFT, dx), layer=BACK),
+            kipy_track("d", "D", shifted(RIGHT, dx), shifted(TAIL, dx), layer=BACK),
+        ]
+
+        report, _ = placed(
+            monkeypatch, board([*tracks, j11, r37, f3], tracks, [j11, r37, f3])
+        )
+
+        parts = {fp.reference: fp for fp in report.footprints}
+        assert sorted(parts) == ["F3", "R37"]
+        assert all(fp.moved for fp in parts.values())
+        pads = [
+            *(("J11", square(at)) for at in J11_PADS),
+            *(
+                (ref, moved_by(parts[ref], square(shifted(at, offset))))
+                for ref, offset in (("R37", 0.0), ("F3", dx))
+                for at in (LEFT, RIGHT)
+            ),
+        ]
+        for k, (owner, copper) in enumerate(pads):
+            for other, against in pads[k + 1 :]:
+                if owner != other:
+                    assert copper.distance(against) >= CLEARANCE - SNAPPED

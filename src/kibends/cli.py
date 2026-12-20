@@ -601,8 +601,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Experimental: also move each selected footprint, or with --all "
         "every footprint, as a rigid body, carrying the tracks on its pads, "
         "its rotation a multiple of 0.1°, keeping its courtyard apart from "
-        "every other footprint's on its side; one whose courtyard starts "
-        f"overlapping another's stays (default: {_FROM_FILE}off)",
+        "every other footprint's on its side and its pads the clearance from "
+        "every other footprint's, whatever their nets; one whose courtyard "
+        f"starts overlapping another's stays (default: {_FROM_FILE}off)",
     )
     smooth_parser.add_argument(
         "--rotate-footprints",

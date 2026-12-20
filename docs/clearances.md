@@ -20,6 +20,10 @@ KiCad's DRC, which you should run after every run.
   out.
 - Rule areas that keep out pads, for a moving footprint's pads, which may
   touch them but not enter them.
+- Between a moving footprint's pad and another footprint's pad on a copper
+  layer both have copper on, the larger of their clearances, whatever
+  their nets (see
+  [Holes, pads and zones](footprints.md#holes-pads-and-zones)).
 - For a moving via, the outlines and clearances of the zones it connects
   to, the board's or a footprint's (see
   [Vias in zones](selection.md#vias-in-zones)).

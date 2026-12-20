@@ -85,7 +85,15 @@ COURTYARD_GAP from every other footprint's there, the moving ones' and
 those of every footprint that stays, fixed by a judge or never a candidate,
 which are its field (`obstacles.build_courtyard_obstacles`), and pushes
 them only within COURTYARD_RANGE beyond it; a footprint without a courtyard
-moves with its copper alone. After optimizing, each is placed (`place`):
+moves with its copper alone. Each of its pads is an outline on its copper
+layer's pad layer too (`snapshot.pad_layer`, `optimize.pad_outline`),
+which keeps the pad's clearance, or the other pad's where larger, from
+every other footprint's pads on that copper layer, whatever their nets,
+the moving ones' and those of every footprint that stays, which are its
+field (`obstacles.build_pad_obstacles`), and pushes them only within
+COURTYARD_RANGE beyond it; there a pair that starts nearer than that
+clearance starts, and the bursts take it no nearer, as courtyards that
+start within their gap do. After optimizing, each is placed (`place`):
 its rotation snapped to 0.1° about its copper's centroid, the ends it carries
 on that pose, a pose that rounds to the drawn one leaving it and them as
 drawn; simplification sees its copper there, as it sees the moved vias
@@ -181,6 +189,7 @@ from kibends.obstacles import (
     build_courtyard_obstacles,
     build_obstacles,
     build_pad_keepouts,
+    build_pad_obstacles,
     build_pair_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
@@ -198,6 +207,7 @@ from kibends.optimize import (
     StoppedInSetupError,
     courtyard_outline,
     optimize_chains,
+    pad_outline,
     rigid_outlines,
     start_violations,
     wall_outline,
@@ -239,6 +249,7 @@ from kibends.snapshot import (
     Via,
     ViaZone,
     grouped_ids,
+    is_pad_layer,
     pad_copper,
     read_board,
     read_selection,
@@ -1310,7 +1321,10 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
     clearance where it has one, stays in the zones of its net that connect
     it, is stopped by its net's vias standing still and keeps out of the
     rule areas keeping out pads (`obstacles.build_pad_keepouts`); outlines
-    of one layer, net and clearance share a field. Each of its pads'
+    of one layer, net and clearance share a field. Each pad is an outline
+    on its layer's pad layer too (`optimize.pad_outline`), whose field is
+    the pads there of every footprint that does not move, one per layer and
+    clearance. Each of its pads'
     holes is an outline on each layer read too, its wall
     (`optimize.wall_outline`), of its pad's net if plated, else of its own
     (`obstacles.hole_net`), counting the other holes on the first layer
@@ -1345,6 +1359,14 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
                 board=board,
             )
         return fields[key]
+
+    pad_fields: dict[tuple[str, float], Obstacles] = {}
+
+    def pads_field(snapshot: LayerSnapshot, clearance: float) -> Obstacles:
+        key = (snapshot.layer, clearance)
+        if key not in pad_fields:
+            pad_fields[key] = build_pad_obstacles(snapshot, clearance, moving_ids)
+        return pad_fields[key]
 
     def stopping(snapshot: LayerSnapshot, net: str) -> Obstacles | None:
         key = (snapshot.layer, net)
@@ -1409,24 +1431,28 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
                 if pad.owner != fp.id or pad.shape is None:
                     continue
                 own = pad.clearance_override
+                clearance = snapshot.clearance(pad.net) if own is None else own
                 pad_field: ObstacleField = field(snapshot, pad.net, own)
                 kept_out = keepouts[layer]
                 if kept_out is not None:
                     pad_field = CompositeField([pad_field, kept_out])
-                outlines.append(
+                outlines += [
                     Outline(
                         f"pad {pad.name}",
                         pad.net,
                         layer,
                         pad_copper(pad).shape,
-                        snapshot.clearance(pad.net) if own is None else own,
+                        clearance,
                         pad_field,
                         own_clearance=own is not None,
                         zones=read.pad_zones.get(pad.id, ()),
                         own_net=stopping(snapshot, pad.net),
                         pad=True,
-                    )
-                )
+                    ),
+                    pad_outline(
+                        pad, fp.id, layer, clearance, pads_field(snapshot, clearance)
+                    ),
+                ]
             outlines += [
                 Outline(
                     g.description,
@@ -1559,8 +1585,8 @@ def _optimize(
 def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
     """`optimized` with each moving footprint of `read` placed
     (`place.place`), the chain ends it carries on its placement, its rotation
-    snapped about its copper, its courtyard and its holes' walls left
-    out."""
+    snapped about its copper, its courtyard, its pads on their pad layers
+    and its holes' walls left out."""
     built, run = optimized.built, optimized.run
     layout = built.layout
     pads = {p.id: p for snapshot in read.snapshots.values() for p in snapshot.pads}
@@ -1571,7 +1597,9 @@ def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
                 [
                     o.geometry
                     for o in given.outlines
-                    if o.layer not in COURTYARD_LAYERS and o.wall is None
+                    if o.layer not in COURTYARD_LAYERS
+                    and not is_pad_layer(o.layer)
+                    and o.wall is None
                 ]
             ),
             frozenset(_nm(pads[i].position) for i in m.footprint.pad_ids if i in pads),

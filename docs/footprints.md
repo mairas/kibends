@@ -85,8 +85,10 @@ connected.
 
 Its position and rotation are optimized together with the tracks: the
 tracks it carries pull it to shorten them, and the copper of other nets
-pushes its pads and copper shapes away, as it pushes tracks. While
-optimizing, it may rotate by any angle.
+pushes its pads and copper shapes away, as it pushes tracks; other
+footprints' pads push its pads away whatever their nets
+([Holes, pads and zones](#holes-pads-and-zones)). While optimizing, it may
+rotate by any angle.
 
 After optimizing, the rotation is rounded to a whole number of 0.1°
 steps, about the centroid of the footprint's copper, which stays where
@@ -150,7 +152,13 @@ is kept by its real outline.
 
 A moving pad keeps the netclass clearance from other nets' copper on
 every copper layer it has copper on, or its own clearance where the pad
-or the footprint overrides it. The pads of one footprint may stay as
+or the footprint overrides it. From every other footprint's pads on a
+copper layer both have copper on, moving or standing still, it keeps the
+larger of the two pads' clearances whatever their nets, so that a track
+between two parts' pads of one net never pulls one pad onto the other.
+Another footprint's pad of its net pushes it only within 0.25 mm beyond
+that clearance, as courtyards push each other; one of another net pushes
+it as other copper does. The pads of one footprint may stay as
 close to each other as they are drawn. A pad stays inside the zones of
 its net that connect it, so that the refill reconnects it, and out of
 rule areas that keep out pads. Each point of the pad's outline stays
@@ -166,7 +174,11 @@ A run checks the copper as drawn before it changes anything
 ([The start check](clearances.md#the-start-check)). A footprint whose
 copper or hole starts inside a clearance, or whose courtyard starts
 overlapping another's, does not refuse the run: it stays fixed, with the
-place for its reason, and the run goes on without moving it. Selected
+place for its reason, and the run goes on without moving it. A pad drawn
+nearer another footprint's pad of its net than their clearance, but apart
+from it, is no such place: the footprint moves, and the run brings the two
+no nearer. One that touches or overlaps it is connected to it, and stays
+([Why a footprint stays](#why-a-footprint-stays)). Selected
 tracks and vias that start inside a clearance still refuse the run, which
 commits nothing and names each place.
 

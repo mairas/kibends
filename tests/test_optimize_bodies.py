@@ -32,12 +32,14 @@ from kibends.obstacles import (
     EDGE_CLEARANCE,
     HOLE_CLEARANCE,
     HOLE_TO_HOLE,
+    build_pad_obstacles,
 )
 from kibends.optimize import (
     MIN_TRACK_LENGTH,
     BodyInput,
     Progress,
     optimize_chains,
+    pad_outline,
     start_violations,
 )
 from kibends.present import SmoothValues, smooth_options
@@ -50,6 +52,7 @@ from kibends.snapshot import (
     Track,
     Via,
     ViaZone,
+    is_pad_layer,
     zone_unions,
 )
 from kibends.vias import ViaInput
@@ -655,17 +658,21 @@ class TestStartViolations:
         assert found.obstacle == "pad U1-1"
         assert found.bodies == frozenset()
 
-    def test_a_part_s_own_pads_closer_than_their_clearance_start(self) -> None:
+    @pytest.mark.parametrize("on_pad_layer", [False, True], ids=["copper", "pad-layer"])
+    def test_a_part_s_own_pads_closer_than_their_clearance_start(
+        self, on_pad_layer: bool
+    ) -> None:
         # Its pads are 0.1 mm apart, half the netclass clearance; the part
-        # moves them together, so the start check judges them not.
+        # moves them together, so the start check judges them not, on
+        # their copper layer nor, `on_pad_layer`, on its pad layer, and
+        # they hold it nowhere.
         centre = scenarios.PART_AT
-        pads = (
-            scenarios.smd_pad(
-                "R1-1", "A", centre, 0.0, (-0.5, 0.0), box(4.1, 1.1, 4.95, 1.9)
-            ),
-            scenarios.smd_pad(
-                "R1-2", "B", centre, 0.0, (0.5, 0.0), box(5.05, 1.1, 5.9, 1.9)
-            ),
+        pads = tuple(
+            replace(scenarios.smd_pad(pad_id, net, centre, 0.0, at, shape), owner="R1")
+            for pad_id, net, at, shape in (
+                ("R1-1", "A", (-0.5, 0.0), box(4.1, 1.1, 4.95, 1.9)),
+                ("R1-2", "B", (0.5, 0.0), box(5.05, 1.1, 5.9, 1.9)),
+            )
         )
         board = BodyBoard.of(scenarios.body_board(pads), [p.id for p in pads])
         p, q = (pad.position for pad in pads)
@@ -674,8 +681,19 @@ class TestStartViolations:
             board.chain("out", "B", q, (10.0, 0.0)),
         )
         body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+        if on_pad_layer:
+            clearance = scenarios.PAIR_CLEARANCE
+            field = build_pad_obstacles(board.snapshot, clearance, ["R1"])
+            on_pads = [
+                pad_outline(pad, "R1", scenarios.BODY_LAYER, clearance, field)
+                for pad in pads
+            ]
+            body = replace(body, outlines=(*body.outlines, *on_pads))
+        scenario = BodiesScenario("close-pads", chains, (body,))
 
-        assert start_of(BodiesScenario("close-pads", chains, (body,))) == []
+        assert start_of(scenario) == []
+        (pose,) = run(scenario).bodies
+        assert pose != BodyResult(0.0, (0.0, 0.0))
 
 
 class TestHoleStarts:
@@ -1739,3 +1757,72 @@ class TestCourtyards:
             else ("courtyard of R2", "courtyard of R1", frozenset({0, 1}))
         )
         assert {(v.subject, v.obstacle, v.bodies) for v in found} == {expected}
+
+
+def pads_apart(gap: float, *, fixed: bool = False) -> BodiesScenario:
+    """Two parts of one SMALL_PAD pad of net A each, R2's copper `gap` right
+    of R1's, negative where they overlap, R2 standing still if `fixed`, at
+    the default repulsion: only their pads on the pad layer see each
+    other."""
+    width = scenarios.SMALL_PAD[0]
+    pads = [
+        replace(scenarios.big_pad(f"{ref}-1", "A", at, scenarios.SMALL_PAD), owner=ref)
+        for ref, at in (("R1", (5.0, 0.0)), ("R2", (5.0 + width + gap, 0.0)))
+    ]
+    moving = pads[:1] if fixed else pads
+    board = BodyBoard.of(scenarios.body_board(pads), [p.id for p in moving])
+    clearance = scenarios.PAIR_CLEARANCE
+    owners = [p.owner for p in moving if p.owner is not None]
+    field = build_pad_obstacles(board.snapshot, clearance, owners)
+    bodies: list[BodyInput] = []
+    for ref, pad in zip(owners, moving, strict=True):
+        body = board.body(ref, (pad,))
+        on_pads = pad_outline(pad, ref, scenarios.BODY_LAYER, clearance, field)
+        bodies.append(replace(body, outlines=(*body.outlines, on_pads)))
+    params = replace(scenarios.PARAMS, repulsion=1.0)
+    return BodiesScenario("pads-apart", (), tuple(bodies), params=params)
+
+
+def pads_at_end(result: RunResult, scenario: BodiesScenario) -> list[BaseGeometry]:
+    """Each body's pads on their pad layer where the run leaves them, in
+    body order."""
+    return [
+        moved(pose, outline.geometry)
+        for pose, body in zip(result.bodies, scenario.bodies, strict=True)
+        for outline in body.outlines
+        if is_pad_layer(outline.layer)
+    ]
+
+
+class TestPadsOfOtherFootprints:
+    @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "moving"])
+    def test_pads_of_one_net_nearer_than_their_clearance_start(
+        self, fixed: bool
+    ) -> None:
+        assert start_of(pads_apart(scenarios.PAIR_CLEARANCE / 4, fixed=fixed)) == []
+
+    @pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "moving"])
+    def test_pads_of_one_net_overlapping_start_too_close(self, fixed: bool) -> None:
+        found = start_of(pads_apart(-0.05, fixed=fixed))
+
+        assert found
+        assert {v.bodies for v in found} == {frozenset({0} if fixed else {0, 1})}
+        assert {(v.subject, v.obstacle) for v in found} <= {
+            ("pad R1-1", "pad R2-1"),
+            ("pad R2-1", "pad R1-1"),
+        }
+
+    def test_pads_beyond_their_range_push_no_part(self) -> None:
+        result = run(pads_apart(scenarios.PAIR_CLEARANCE + 1.2 * COURTYARD_RANGE))
+
+        assert result.bodies == (BodyResult(0.0, (0.0, 0.0)),) * 2
+
+    def test_pads_within_their_range_push_both_parts_apart(self) -> None:
+        gap = scenarios.PAIR_CLEARANCE + COURTYARD_RANGE / 2
+        scenario = pads_apart(gap)
+
+        result = run(scenario)
+
+        first, second = pads_at_end(result, scenario)
+        assert all(pose != BodyResult(0.0, (0.0, 0.0)) for pose in result.bodies)
+        assert first.distance(second) > gap
