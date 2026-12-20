@@ -24,7 +24,7 @@ of a chain, that the graph of the chains and the selected vias connects to
 it, an edge joining each chain to the owner of each of its ends, to each
 selected via that may not move (`may_move`) of its net, reaching its
 layer, on whose centre it has a vertex, and to each chain of its layer and
-net that shares an end with it (`_Joins`): each edge is a connection the
+net that shares an end with it (`Joins`): each edge is a connection the
 run keeps whatever moves, since a via that moves carries the ends it owns,
 one that stays pins them, one that may not move cuts no chain and pins the
 vertex on its centre, and ends that meet stay one point. Unselected and
@@ -391,7 +391,7 @@ def movable_vias(
     diff pairs.
     """
     owned = owned_ends(vias, chains)
-    joins = _Joins(owned, chains, [v for v in vias if not may_move(v, nets)])
+    joins = Joins(owned, chains, [v for v in vias if not may_move(v, nets)])
     movable: list[MovableVia] = []
     for via in vias:
         ends = owned[via.id]
@@ -431,14 +431,16 @@ def movable_vias(
     return movable
 
 
-class _Joins:
-    """The graph whose nodes are the chains and the selected vias, an edge
-    joining each chain to the via that owns each of its ends, each chain to
-    each selected via that may not move on whose centre it has a vertex, on
-    a layer of the via's net it reaches, and the chains of one layer and net
-    that share an end: connections the run keeps whatever moves, since a via
-    that moves carries the ends it owns, one that stays pins them, a via
-    that may not move cuts no chain and pins the vertex on its centre
+class Joins:
+    """The graph whose nodes are the chains and their owners, the selected
+    vias and the pieces of copper of the footprints that may move
+    (`footprints.movable_footprints`), an edge joining each chain to the
+    owner of each of its ends, each chain to each selected via that may not
+    move on whose centre it has a vertex, on a layer of the via's net it
+    reaches, and the chains of one layer and net that share an end:
+    connections the run keeps whatever moves, since a via or a piece that
+    moves carries the ends it owns, one that stays pins them, a via that may
+    not move cuts no chain and pins the vertex on its centre
     (`chain.AnchoredCopper`), and ends that meet stay one point, pinned
     there, carried together or moving together as a junction's. It answers
     only whether copper is joined; the layers a via keeps are
@@ -450,13 +452,14 @@ class _Joins:
         chains: Sequence[Chain],
         staying: Sequence[Via],
     ) -> None:
-        """The graph of `chains` and the selected vias, by id in `owned`
-        with the ends each owns, of which `staying` may not move."""
+        """The graph of `chains` and their owners, by id in `owned` with
+        the ends each owns, of which `staying` are the selected vias that may
+        not move."""
         links: dict[int | str, list[int | str]] = defaultdict(list)
-        for via_id, ends in owned.items():
+        for owner, ends in owned.items():
             for end in ends:
-                links[via_id].append(end.chain)
-                links[end.chain].append(via_id)
+                links[owner].append(end.chain)
+                links[end.chain].append(owner)
         for k, chain in enumerate(chains):
             for via in _candidates(staying, chain.layer, chain.net):
                 if any(carries(via.ring, p) for p in chain.points):
@@ -470,17 +473,17 @@ class _Joins:
             for a, b in pairwise(at):
                 links[a].append(b)
                 links[b].append(a)
-        # Each node's connected part, named by one of its vias.
+        # Each node's connected part, named by one of its owners.
         self._part: dict[int | str, str] = {}
-        for via_id in owned:
-            if via_id in self._part:
+        for owner in owned:
+            if owner in self._part:
                 continue
-            self._part[via_id] = via_id
-            reached: list[int | str] = [via_id]
+            self._part[owner] = owner
+            reached: list[int | str] = [owner]
             while reached:
                 for node in links[reached.pop()]:
                     if node not in self._part:
-                        self._part[node] = via_id
+                        self._part[node] = owner
                         reached.append(node)
         self._chains_of: dict[str, list[int]] = defaultdict(list)
         for k, chain in enumerate(chains):
@@ -497,6 +500,10 @@ class _Joins:
         return any(
             self._part.get(k) == here for k in self._chains_of.get(contact.track_id, [])
         )
+
+    def joins_chain(self, chain: int, owner: str) -> bool:
+        """Whether the graph joins the chain of index `chain` to `owner`."""
+        return self._part.get(chain) == self._part[owner]
 
 
 def _fixed_reason(

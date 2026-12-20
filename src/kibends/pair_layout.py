@@ -21,6 +21,7 @@ After the run, the pieces and the sections' tracks join back into one
 polyline per selected chain, which the commit takes like any other chain.
 """
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import combinations
@@ -359,6 +360,22 @@ def _line(
     return b[::-1] if stretch.reverse else b
 
 
+def coupled_chains(
+    parts: Sequence[ChainPart], pairs: Sequence[ChainPair]
+) -> frozenset[int]:
+    """The selected chains that hold a coupled section, by index: those of
+    `parts` (`cut_parts`) cut into several, or whose one part pairs among
+    `pairs`. `lay_out` lays out every other chain whole, and only those can
+    a via or a footprint carry an end of (`Layout.ends`)."""
+    paired = {k for p in pairs for k in (p.a, p.b)}
+    count = Counter(part.selected for part in parts)
+    return frozenset(
+        part.selected
+        for i, part in enumerate(parts)
+        if count[part.selected] > 1 or i in paired
+    )
+
+
 def lay_out(
     whole: Sequence[ChainInput],
     parts: Sequence[ChainPart],
@@ -376,9 +393,8 @@ def lay_out(
     of_chain: list[list[int]] = [[] for _ in whole]
     for i, part in enumerate(parts):
         of_chain[part.selected].append(i)
-    kept = [
-        k for k, own in enumerate(of_chain) if len(own) == 1 and own[0] not in paired
-    ]
+    coupled = coupled_chains(parts, pairs)
+    kept = [k for k in range(len(whole)) if k not in coupled]
     inputs = [whole[k] for k in kept]
     slots: list[int | None] = [None] * len(whole)
     for slot, k in enumerate(kept):

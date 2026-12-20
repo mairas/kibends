@@ -72,7 +72,15 @@ carries, or a chain end on a connection point.
 A selected via that may move cuts the chains with a vertex on its centre
 into chains that end there, pinned, and an end on its centre joins no
 track. Neither its copper nor the chain ends it carries (`Cuts.carried`)
-pin, so that they do not tether the chains it carries. A pad or a via
+pin, so that they do not tether the chains it carries. A pad that moves
+with its footprint (`Cuts.pads`) is a stub and connection-point target,
+and keeps the ends its copper reaches from joining a track, as a pad
+that stays does, so that its stubs and connection points are those of a
+pad that stays; it cuts the chains with a vertex on its anchor or a
+connection point, whose copper there reaches its copper, into chains that
+end there, pinned, and its footprint carries those ends
+(`Chain.pad_ends`). Like a moving via's, neither its copper nor those
+ends pin. A pad or a via
 that stays pins a vertex on its anchor or a connection point, where the
 vertex's copper reaches the item's, and holds no chain whose selected
 copper, stubs included, reaches one of them otherwise: they are connected
@@ -197,13 +205,22 @@ SameNetCopper = BaseGeometry | SameNetTrack | AnchoredCopper
 
 
 class Cuts(NamedTuple):
-    """The vias that cut the chains of one layer and net (`split_chains`)."""
+    """The items that move and cut the chains of one layer and net
+    (`split_chains`): vias, and pads moving with their footprints."""
 
     rings: Collection[Disc]
-    """Their copper, mm: a chain with a vertex on one's centre ends there."""
+    """The vias' copper, mm: a chain with a vertex on one's centre ends
+    there."""
     carried: Callable[[Point2], bool]
-    """Whether one of them carries the chain end at a point, mm: such an end
-    pins no other chain."""
+    """Whether one of the vias carries the chain end at a point, mm: such an
+    end pins no other chain."""
+    pads: Collection[AnchoredCopper] = ()
+    """The pads' copper and anchors, which `same_net_copper` leaves out: a
+    stub and connection-point target as a pad that stays is, which pins
+    nothing. A chain with a vertex on one's anchor or on one of its
+    connection points, whose copper there reaches the pad's, ends there,
+    and its footprint carries that end (`Chain.pad_ends`), which pins no
+    other chain."""
 
 
 def _carries_none(_end: Point2) -> bool:
@@ -300,6 +317,10 @@ class Chain:
     wide as the copper allows, but carries the current of the track it
     hangs off, so it weighs as the widest such track among its segments.
     None for `width`."""
+    pad_ends: tuple[Point2, ...] = ()
+    """Its ends on the anchor or a connection point of a pad that moves
+    (`Cuts.pads`), whose copper its copper there reaches: the pad's
+    footprint carries them."""
 
 
 def split_locked(
@@ -888,10 +909,14 @@ def split_chains(
     selected copper joins it to that point (`_CopperIndex`). Where they overlap or
     cross away from their ends, nothing pins either: copper of one net does
     not interact, and the run may move them apart. `cuts(layer, net)` gives
-    the vias that may move or that move (`Cuts`): the pieces are also split
-    at each centre of their copper that is a vertex, into chains that end
-    there, pinned, as at any chain end, unless it is a junction, and the
-    chain ends they carry pin no other chain. Held segments
+    the vias that may move or that move, and the pads that move (`Cuts`):
+    the pieces are also split at each centre of the vias' copper that is a
+    vertex, and at each anchor or connection point of the pads that is a
+    vertex whose copper reaches the pad's, into chains that end there,
+    pinned, as at any chain end, unless it is a junction, and the chain
+    ends they carry pin no other chain. The pads are targets of stubs and
+    connection points as the pads among the copper are, and keep the ends
+    their copper reaches from joining a track, but pin nothing. Held segments
     (`Segment.held`) and the others are split apart in the same way, and a
     chain of held ones is held whole (`Chain.held`). The `locked` segments
     pin the chains they touch on their layer.
@@ -911,9 +936,13 @@ def split_chains(
     chains: list[Chain] = []
     for (layer, net), given in _group(kept, lambda s: (s.layer, s.net)).items():
         fixed = _fixed_copper(same_net_copper(layer, net), locked, layer, net)
-        targets = _targets(vias_of.get(net, []), layer, fixed)
-        at_anchors = _anchor_cuts(given, targets, reach=via_reach)
         cut = cuts(layer, net)
+        # A moving pad keeps an end its copper reaches from joining a track,
+        # as a pad that stays does, so that the stubs and connection points
+        # are those of a pad that stays; it pins nothing.
+        holding = [*fixed, *cut.pads]
+        targets = _targets(vias_of.get(net, []), layer, holding)
+        at_anchors = _anchor_cuts(given, targets, reach=via_reach)
         # An end a moving via carries is its connection to the via: it stays
         # on the centre, as fixed copper keeps one on a via that stays
         # (`_join_point`).
@@ -926,7 +955,7 @@ def split_chains(
         moving = {
             p: best
             for p, best in joins.items()
-            if _join_point(p, best, fixed, widths[p], at_anchors) is not None
+            if _join_point(p, best, holding, widths[p], at_anchors) is not None
         }
         stubs, cut_at, off_anchor = _stubs(
             given,
@@ -938,7 +967,7 @@ def split_chains(
         # Where selected copper connects to each target: its anchor, and the
         # points off it where no stub joins a group to it.
         connections = {a: {a, *off_anchor.get(a, ())} for a in targets}
-        of_net, moved = _join_mid_track_ends(given, fixed, joins, cut_at)
+        of_net, moved = _join_mid_track_ends(given, holding, joins, cut_at)
         of_net += [
             replace(
                 stub.track,
@@ -972,10 +1001,19 @@ def split_chains(
         # `AnchoredCopper.anchor`.
         cut_mm = {ring.centre for ring in cut.rings}
         off_anchors = {p for at in off_anchor.values() for p in at}
+        on_moving_pads = {
+            c
+            for a in dict.fromkeys(_nm(pad.anchor) for pad in cut.pads)
+            for c in connections[a]
+            if c in half_widths and targets[a].joins(c, half_widths[c])
+        }
         cut_vertices = {
             p
             for p, segs in adjacency.items()
-            if _mm(p) in cut_mm or len({s.held for s in segs}) > 1 or p in off_anchors
+            if _mm(p) in cut_mm
+            or len({s.held for s in segs}) > 1
+            or p in off_anchors
+            or p in on_moving_pads
         } - junctions
         pieces: list[tuple[int, Adjacency, list[str]]] = []
         for width, (of_width, edges, dots) in by_width.items():
@@ -1049,7 +1087,10 @@ def split_chains(
             )
             for k, (width, adjacency, _) in enumerate(pieces)
             for p, at in adjacency.items()
-            if len(at) == 1 and not cut.carried(_mm(p)) and p not in loose_inside
+            if len(at) == 1
+            and not cut.carried(_mm(p))
+            and p not in loose_inside
+            and p not in on_moving_pads
         ]
         copper = _CopperIndex(
             [*fixed, *(t for _, t, _ in ends)],
@@ -1078,6 +1119,7 @@ def split_chains(
                     loose_inside=loose_inside,
                     half_widths=half_widths,
                     connections=connections,
+                    on_moving_pads=on_moving_pads,
                 )
             )
             is not None
@@ -1242,11 +1284,13 @@ def _chain(
     loose_inside: Collection[NmPoint],
     half_widths: Mapping[NmPoint, float],
     connections: Mapping[NmPoint, Collection[NmPoint]],
+    on_moving_pads: Collection[NmPoint],
 ) -> Chain | None:
     """The chain of one piece, or None, said to `left_out`, for a piece the
     run leaves out. The piece ends at its `cut_vertices` as at any other
-    end. `part` is every point of the selected copper of its net and layer
-    connected to it, stubs included, which a pad or a via there holds
+    end; an end among `on_moving_pads` is one a moving pad carries. `part`
+    is every point of the selected copper of its net and layer connected
+    to it, stubs included, which a pad or a via there holds
     through it (`AnchoredCopper`) where the selected copper on its anchor
     or a connection point, which `connections` gives by anchor
     (`_anchored_holds`), of the half widths `half_widths`, nm, by point,
@@ -1298,6 +1342,9 @@ def _chain(
             _mm(p) for p in dict.fromkeys((walk[0], walk[-1])) if p in loose_inside
         ),
         weighs_as=max(stubs) / NM_PER_MM if stubs else None,
+        pad_ends=tuple(
+            _mm(p) for p in dict.fromkeys((walk[0], walk[-1])) if p in on_moving_pads
+        ),
     )
 
 
