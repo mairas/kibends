@@ -1,11 +1,12 @@
 """The `kibends` command line.
 
 `smooth` prints the optimizer's outcome line, logs its warnings (an
-iteration cap or time limit), a line on each footprint it moved and each
-footprint it was to move that stays, selected or, with `--all`, any
-(`present.footprint_lines`) and, at debug, the abnormal bursts, all from
-`run_smooth`'s `on_optimized` callback. The per-chain, per-pair and
-per-via figures stay in the reports and are not printed.
+iteration cap or time limit), a line on each footprint it moved and one
+counting the footprints it was to move that stay, selected or, with
+`--all`, any (`present.footprint_lines`), and, at debug, the abnormal
+bursts, all from `run_smooth`'s `on_optimized` callback. The judges log
+each via and footprint that stays, and why, at debug. The per-chain,
+per-pair and per-via figures stay in the reports and are not printed.
 `--move-footprints` and `--no-turn-footprints` are experimental. The
 first Ctrl-C while reading, building the obstacles or optimizing is the
 run's `stop`, so the run commits the best result so far; a second, or one
