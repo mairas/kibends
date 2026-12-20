@@ -160,6 +160,11 @@ class TestSummary:
 
         assert "0 chains, 1 via changed; length 0.00 mm" in text
 
+    def test_a_run_that_moved_only_parts_counts_them_alone(self) -> None:
+        text = present.summary(report(footprints=(part(moved=True),)))
+
+        assert "; 1 footprint changed; length 0.00 mm;" in text
+
 
 class TestNormalised:
     @pytest.mark.parametrize(

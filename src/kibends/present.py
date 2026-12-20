@@ -585,11 +585,11 @@ def changed_counts(f: RunFigures) -> str:
 
 
 def summary(report: RunReport) -> str:
-    """How a run ended, in one line: its ending,
-    iterations and time, the chains and vias it changed, their summed
-    length change, the edge moves it rejected and its scope, with the free
-    vias it added (`scope_counts`); "Nothing to
-    do" or, for a stop, "Stopped; nothing changed" when nothing changed."""
+    """How a run ended, in one line: its ending, iterations and time, what
+    it changed (`changed_counts`), the chains' summed length change, the
+    edge moves it rejected and its scope, with the free vias it added
+    (`scope_counts`); "Nothing to do" or, for a stop, "Stopped; nothing
+    changed" when nothing changed."""
     if not report.changes:
         return (
             "Stopped; nothing changed"
@@ -601,7 +601,7 @@ def summary(report: RunReport) -> str:
     kind = "selection" if f.scope.kind is ScopeKind.SELECTION else "whole board"
     return (
         f"{f.ending} after {counted(f.iterations, 'iteration')} in {f.elapsed:.1f} s; "
-        f"{counted(f.chains, 'chain')}, {counted(f.vias, 'via')} changed; "
+        f"{changed_counts(f)} changed; "
         f"length {change:{'+' if change else ''}.2f} mm; "
         f"{counted(f.rejected, 'rejected edge move')}; "
         f"{kind} of {scope_counts(f.scope)}"
