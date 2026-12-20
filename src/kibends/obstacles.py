@@ -21,7 +21,10 @@ copper, holes, keepouts and the board edge (`build_obstacles`); no copper
 of the chain's net is an obstacle. A rigid outline of a moving body's
 copper gets a chain's field of its net and no width, without track
 keepouts (`build_rigid_obstacles`); a pad's keeps out of the rule areas
-that keep out pads (`build_pad_keepouts`). What only stops it is held apart, as
+that keep out pads (`build_pad_keepouts`). A moving footprint's courtyard
+is a rigid outline too, on its courtyard layer, which no copper is on: its
+field is the courtyards of the footprints standing still there
+(`build_courtyard_obstacles`). What only stops it is held apart, as
 a via's is: on its layer the outside of where the zones of its net
 connect it (`containment`). Unless Allow via in pad, a pad's outline
 never newly covers the rings of its net's vias standing still, nor covers
@@ -77,6 +80,7 @@ from kibends.energy import (
 )
 from kibends.snapshot import (
     NO_EDGE_ARCS,
+    Courtyard,
     EdgeArcs,
     LayerSnapshot,
     PadKind,
@@ -99,6 +103,20 @@ ObjectArray = NDArray[np.object_]
 EDGE_CLEARANCE = 0.3
 HOLE_CLEARANCE = 0.25
 HOLE_TO_HOLE = 0.25
+
+# How far apart a moving footprint's courtyard is kept from another's, mm.
+# KiCad's DRC reports courtyards that overlap, and a courtyard is a ring of
+# no width, so two that cross are 0 apart, which the burst checks pass; a
+# positive gap makes the crossing a depth they see. The start check judges
+# courtyards by overlap instead (`inside`). 0.01 mm is the grid the KiCad
+# library draws courtyards on.
+COURTYARD_GAP = 0.01
+
+# How far beyond COURTYARD_GAP a courtyard's repulsion reaches, mm, at the
+# run's weight, in place of the run's range: courtyards push parts apart
+# over a much shorter range than tracks and vias push each other. Beyond
+# the standoff, at or below which the barrier is 0.
+COURTYARD_RANGE = 0.25
 
 # Closer than this to the nearest feature, the direction to it is noise; the
 # boundary's normal is used instead. Far below KiCad's 1 nm resolution.
@@ -903,6 +921,32 @@ def build_pad_keepouts(snapshot: LayerSnapshot) -> Obstacles | None:
         [
             Obstacle("pad keepout", area, 0.0, kind=ObstacleKind.KEEPOUT)
             for area in snapshot.pad_keepouts
+        ]
+    )
+
+
+def courtyard_net(footprint: str) -> str:
+    """The net the courtyard of the footprint of id `footprint` keeps apart
+    as: its own, which no copper and no other courtyard shares, and which
+    ends in no diff-pair suffix (`pairs.complementary_net`)."""
+    return f"<courtyard {footprint}>"
+
+
+def build_courtyard_obstacles(courtyards: Iterable[Courtyard]) -> Obstacles:
+    """`courtyards`, those of footprints standing still on one courtyard
+    layer, as the static field of a moving courtyard there: each its
+    outline, filled, kept COURTYARD_GAP from, with no board edge, hole or
+    via."""
+    return Obstacles(
+        [
+            Obstacle(
+                c.description,
+                c.outline,
+                COURTYARD_GAP,
+                net=courtyard_net(c.footprint),
+                layer=c.layer,
+            )
+            for c in courtyards
         ]
     )
 

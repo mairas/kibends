@@ -374,6 +374,9 @@ in another order."""
 POSITION_ROUND_OFF = 1e-9
 """Float rounding between a position or a distance (mm), or a unit
 direction, and the same one computed another way."""
+PRESSED = 0.05
+"""How far beyond their clearance a part's copper or courtyard and what is
+pressed against it end, at most, mm."""
 NM_ROUNDING = math.sqrt(2) / NM_PER_MM
 """mm a distance between committed copper may differ from the drawn one:
 KiCad rounds each end to whole nanometres, which moves it by at most

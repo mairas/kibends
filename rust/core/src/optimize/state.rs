@@ -2252,6 +2252,7 @@ mod tests {
                     clearance: 0.2,
                 };
                 Member {
+                    falloff_range: None,
                     layer: format!("L{k}"),
                     viewer: trace.clone(),
                     ignored: vec![trace.net.clone()],
@@ -2727,6 +2728,7 @@ mod tests {
             clearance: 0.2,
         };
         let member = Member {
+            falloff_range: None,
             layer: "L0".into(),
             viewer: trace.clone(),
             ignored: vec![trace.net.clone()],
@@ -3984,6 +3986,7 @@ mod tests {
                 .collect()
         };
         let chain = |net: &str| Member {
+            falloff_range: None,
             layer: "L".to_string(),
             viewer: trace(net),
             ignored: vec![net.to_string()],
@@ -3996,6 +3999,7 @@ mod tests {
             rigid: None,
         };
         let section = Member {
+            falloff_range: None,
             layer: "L".to_string(),
             viewer: trace("A"),
             ignored: vec!["A".to_string(), "B".to_string()],
@@ -4207,6 +4211,7 @@ mod tests {
             clearance: 0.2,
         };
         let member = Member {
+            falloff_range: None,
             layer: format!("L{k}"),
             viewer: trace.clone(),
             ignored: vec![trace.net.clone()],
@@ -4676,6 +4681,7 @@ mod tests {
             clearance: 0.2,
         };
         Member {
+            falloff_range: None,
             layer: "F".into(),
             viewer: trace.clone(),
             ignored: vec![trace.net.clone()],

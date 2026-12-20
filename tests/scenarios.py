@@ -22,16 +22,18 @@ from kibends.obstacles import (
     Board,
     ChainCentreline,
     board_items,
+    build_courtyard_obstacles,
     build_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
     own_net_stops,
 )
-from kibends.optimize import BodyInput, Outline
+from kibends.optimize import BodyInput, Outline, courtyard_outline
 from kibends.pair_blocks import PairInput
 from kibends.pair_layout import split_pair
 from kibends.pairs import find_pair, offset_pair
 from kibends.snapshot import (
+    Courtyard,
     Graphic,
     LayerSnapshot,
     Pad,
@@ -1190,10 +1192,13 @@ class BodyBoard:
         graphics: Sequence[Graphic] = (),
         turns: bool = True,
         zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
+        courtyard: Courtyard | None = None,
+        fixed: Sequence[Courtyard] = (),
     ) -> BodyInput:
         """A body of `pads` and `graphics` carrying `ends`, each outline
         held by the `zones` of its net and each pad's stopped by its net's
-        vias."""
+        vias, and of `courtyard`, kept apart from the `fixed` courtyards on
+        its layer."""
         copper = [
             *((f"pad {p.name}", p.net, p.shape, True) for p in pads if p.shape),
             *((g.description, g.net, g.geometry, False) for g in graphics),
@@ -1202,6 +1207,10 @@ class BodyBoard:
             self.outline(name, net, geometry, zones=zones.get(net, ()), pad=pad)
             for name, net, geometry, pad in copper
         ]
+        if courtyard is not None:
+            others = [c for c in fixed if c.layer == courtyard.layer]
+            field = build_courtyard_obstacles(others)
+            outlines.append(courtyard_outline(courtyard, field))
         return BodyInput(description, tuple(outlines), tuple(ends), turns)
 
 
@@ -1219,6 +1228,8 @@ class BodiesScenario:
     vias: tuple[ViaInput, ...] = ()
     allow_via_in_pad: bool = False
     """Whether a pad and a via of its net may overlap."""
+    fixed: tuple[Courtyard, ...] = ()
+    """The courtyards of the footprints that stay."""
 
 
 OTHER_PAD = (2.0, 1.9)
@@ -1430,6 +1441,81 @@ def two_parts_with_text() -> BodiesScenario:
         )
     return BodiesScenario(
         "two-parts-with-text", tuple(chains), tuple(bodies), drawn=(first, second)
+    )
+
+
+COURTYARD_MARGIN = 0.25
+"""mm a 0603 part's courtyard reaches beyond its pads, as KiCad's library
+draws it."""
+COURTYARD_0603 = (
+    PITCH_0603 + PAD_0603[0] + 2 * COURTYARD_MARGIN,
+    PAD_0603[1] + 2 * COURTYARD_MARGIN,
+)
+"""mm, a 0603 part's courtyard along and across its axis: wider than
+ROUTE_APART, so two parts lined up on their routes overlap courtyards while
+their pads keep their clearance."""
+
+
+def courtyard(
+    ref: str,
+    centre: Point2,
+    angle: float,
+    size: Point2 = COURTYARD_0603,
+    layer: str = "F.CrtYd",
+) -> Courtyard:
+    """A `size` rectangle courtyard of part `ref`, centred on the part at
+    `centre` turned `angle` degrees."""
+    return Courtyard(ref, ref, layer, rect(centre, angle, (0.0, 0.0), size))
+
+
+def courtyard_parts(*, fixed: bool = False, back: bool = False) -> BodiesScenario:
+    """`two_parts_with_text`'s parts, with no text and each with a 0603
+    courtyard: lined up on their routes, their courtyards would overlap and
+    their pads not. With `fixed`, R2 stands lined up on its route at
+    (5, ROUTE_APART), its pads static copper and its courtyard fixed,
+    with no chain; with `back`, R2's courtyard is on the back."""
+    first_at, first_turn = (5.0, -PART_OFFSET), -PART_TURN
+    second_at, second_turn = (
+        ((5.0, ROUTE_APART), 0.0)
+        if fixed
+        else ((5.0, ROUTE_APART + PART_OFFSET), PART_TURN)
+    )
+    first = part_0603("R1", ("A", "B"), first_at, first_turn)
+    second = part_0603("R2", ("E", "F"), second_at, second_turn)
+    yards = (
+        courtyard("R1", first_at, first_turn),
+        courtyard("R2", second_at, second_turn, layer="B.CrtYd" if back else "F.CrtYd"),
+    )
+    moving = [p.id for p in (*first, *(() if fixed else second))]
+    board = BodyBoard.of(body_board((*first, *second)), moving)
+    still = (yards[1],) if fixed else ()
+    chains: list[ChainInput] = []
+    bodies: list[BodyInput] = []
+    parts = (
+        (first, 0.0, yards[0]),
+        *(() if fixed else ((second, ROUTE_APART, yards[1]),)),
+    )
+    for k, (pads, y, yard) in enumerate(parts):
+        (p, q), (a, b) = (pad.position for pad in pads), (pad.net for pad in pads)
+        chains += [
+            board.chain(f"{a} in", a, (0.0, y), p),
+            board.chain(f"{b} out", b, q, (10.0, y)),
+        ]
+        bodies.append(
+            board.body(
+                f"R{k + 1}",
+                pads,
+                (ChainEnd(2 * k, True), ChainEnd(2 * k + 1, False)),
+                courtyard=yard,
+                fixed=still,
+            )
+        )
+    return BodiesScenario(
+        "courtyard-parts",
+        tuple(chains),
+        tuple(bodies),
+        drawn=tuple(pads for pads, _, _ in parts),
+        fixed=still,
     )
 
 

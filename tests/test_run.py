@@ -20,6 +20,7 @@ from conftest import (
     kipy_pad,
     kipy_polygon,
     kipy_rect,
+    kipy_rectangle,
     kipy_segment,
     kipy_track,
     kipy_via,
@@ -28,7 +29,7 @@ from conftest import (
 from kipy.geometry import Angle, PolygonWithHoles, Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.wrapper import Wrapper
-from shapely import affinity
+from shapely import affinity, relate_pattern
 from shapely.geometry import LineString, box
 from shapely.geometry.base import BaseGeometry
 
@@ -38,6 +39,7 @@ from kibends.chain import NM_PER_MM, Point2
 from kibends.energy import FloatArray
 from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
+from kibends.obstacles import COURTYARD_GAP, Obstacles
 from kibends.optimize import BodyInput
 from kibends.pair_blocks import PairBlock
 from kibends.present import SmoothValues, smooth_options
@@ -92,10 +94,12 @@ def smooth(
     move: bool = True,
     turn: bool = True,
     repulsion: float | None = None,
+    bodies: list[Sequence[BodyInput]] | None = None,
 ) -> RunResult:
     """The optimizer's result of a dry run on `fake`, moving the selected
     footprints with `move`, turning them with `turn`, with the weight of
-    `repulsion` where given."""
+    `repulsion` where given; the bodies the optimizer was given go into
+    `bodies` where given."""
     results: list[RunResult] = []
 
     def kicad(**_options: object) -> FakeKiCad:
@@ -103,7 +107,9 @@ def smooth(
 
     monkeypatch.setattr(pipeline.kipy, "KiCad", kicad)
     monkeypatch.setattr(
-        pipeline, "optimize_chains", spying(pipeline.optimize_chains, results)
+        pipeline,
+        "optimize_chains",
+        spying(pipeline.optimize_chains, results, [] if bodies is None else bodies),
     )
     options = replace(
         smooth_options(SmoothValues(dry_run=True)),
@@ -121,13 +127,17 @@ def smooth(
 
 
 def spying[**P](
-    real: Callable[P, RunResult], results: list[RunResult]
+    real: Callable[P, RunResult],
+    results: list[RunResult],
+    bodies: list[Sequence[BodyInput]],
 ) -> Callable[P, RunResult]:
-    """`real`, keeping each result in `results`."""
+    """`real`, keeping each result in `results` and the bodies it was given
+    in `bodies`."""
 
     def spy(*args: P.args, **kwargs: P.kwargs) -> RunResult:
         result = real(*args, **kwargs)
         results.append(result)
+        bodies.append(cast(Sequence[BodyInput], kwargs.get("bodies", ())))
         return result
 
     return spy
@@ -845,3 +855,213 @@ def moved_by(fp: pipeline.FootprintReport, geometry: BaseGeometry) -> BaseGeomet
     return affinity.affine_transform(
         geometry, [c, s, -s, c, px - c * ox - s * oy, py + s * ox - c * oy]
     )
+
+
+MARGIN = 0.25
+"""mm `yarded`'s courtyard reaches beyond its part's pads."""
+
+
+def yard_corners(dy: float = 0.0) -> tuple[Point2, Point2]:
+    """The corners of `yarded`'s courtyard, shifted down by `dy`."""
+    h = PAD_HALF_SIZE + MARGIN
+    return (LEFT[0] - h, LEFT[1] + dy - h), (RIGHT[0] + h, RIGHT[1] + dy + h)
+
+
+def yarded(
+    fp_id: str = "R1", nets: tuple[str, str] = ("A", "B"), dy: float = 0.0
+) -> kbt.FootprintInstance:
+    """`part` with a courtyard MARGIN beyond its pads."""
+    yard = kipy_rectangle(
+        *yard_corners(dy), layer=BL.BL_F_CrtYd, shape_id=f"{fp_id}-crtyd"
+    )
+    return part(yard, fp_id=fp_id, nets=nets, dy=dy)
+
+
+def below(gap: float) -> float:
+    """How far below `yarded`'s pads a neighbour's lie, mm, for their
+    courtyards to lie `gap` apart, negative where they overlap."""
+    return 2 * (PAD_HALF_SIZE + MARGIN) + gap
+
+
+CROWDING = below(-0.1)
+"""How far below `part`'s pads a neighbour's lie, mm: their copper 0.4 mm
+apart, clear of the clearance, their courtyards overlapping by 0.1 mm."""
+
+OVERLAPS = [CROWDING, below(-0.001)]
+"""A neighbour's courtyards overlapping `yarded`'s by 0.1 mm and by 1 µm."""
+OVERLAP_IDS = ["0.1 mm", "1 um"]
+
+APART = [below(0.0), below(0.005)]
+"""A neighbour's courtyard touching `yarded`'s and 5 µm from it."""
+APART_IDS = ["touching", "5 um"]
+
+
+def yard_box(dy: float) -> BaseGeometry:
+    """`yarded`'s courtyard shifted down by `dy`, as a polygon."""
+    (x0, y0), (x1, y1) = yard_corners(dy)
+    return box(x0, y0, x1, y1)
+
+
+def courtyards(
+    bodies: Sequence[BodyInput], poses: Sequence[BodyResult] | None = None
+) -> list[BaseGeometry]:
+    """The courtyard of each of `bodies` at its pose of `poses`, else as
+    drawn."""
+    yards = [[o.geometry for o in b.outlines if o.layer == "F.CrtYd"] for b in bodies]
+    if poses is None:
+        return [y for ys in yards for y in ys]
+    return [moved(pose, y) for pose, ys in zip(poses, yards, strict=True) for y in ys]
+
+
+OVERLAPPING = "its courtyard starts overlapping another's at"
+
+UNMOVED = BodyResult(0.0, (0.0, 0.0))
+"""The pose of a body the optimizer leaves as drawn."""
+
+
+def overlapping(a: BaseGeometry, b: BaseGeometry) -> bool:
+    """Whether the interiors of `a` and `b` meet, as KiCad's courtyard DRC
+    judges two courtyards."""
+    return bool(relate_pattern(a, b, "T********"))
+
+
+class TestCourtyards:
+    @pytest.mark.parametrize("dy", OVERLAPS, ids=OVERLAP_IDS)
+    def test_two_parts_whose_courtyards_start_overlapping_both_stay(
+        self, monkeypatch: pytest.MonkeyPatch, log: list[str], dy: float
+    ) -> None:
+        first, second = yarded(), yarded("R2", ("C", "D"), dy)
+
+        result = smooth(
+            monkeypatch, board([*route(), first, second], route(), [first, second])
+        )
+
+        assert result.bodies == ()
+        reasons = fixed_lines(log)
+        for reference in ("R1", "R2"):
+            (line,) = [r for r in reasons if f"Footprint {reference} " in r]
+            assert OVERLAPPING in line
+            assert "courtyard of R1" in line and "courtyard of R2" in line
+
+    @pytest.mark.parametrize("dy", OVERLAPS, ids=OVERLAP_IDS)
+    def test_a_part_whose_courtyard_starts_overlapping_a_fixed_one_stays(
+        self, monkeypatch: pytest.MonkeyPatch, log: list[str], dy: float
+    ) -> None:
+        first, still = yarded(), yarded("R2", ("C", "D"), dy)
+
+        result = smooth(monkeypatch, board([*route(), first], route(), [first, still]))
+
+        assert result.bodies == ()
+        (line,) = fixed_lines(log)
+        assert line.startswith(f"DEBUG Footprint R1 stays fixed: {OVERLAPPING}")
+        assert "courtyard of R2" in line
+
+    @pytest.mark.parametrize("dy", APART, ids=APART_IDS)
+    def test_two_parts_whose_courtyards_start_touching_both_move(
+        self, monkeypatch: pytest.MonkeyPatch, dy: float
+    ) -> None:
+        first, second = yarded(), yarded("R2", ("C", "D"), dy)
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), first, second], route(), [first, second]),
+            bodies=given,
+        )
+
+        (bodies,) = given
+        assert [b.description for b in bodies] == ["R1", "R2"]
+        assert all(pose != UNMOVED for pose in result.bodies)
+        drawn, ended = courtyards(bodies), courtyards(bodies, result.bodies)
+        assert drawn[0].distance(drawn[1]) == pytest.approx(dy - below(0.0))
+        assert ended[0].distance(ended[1]) >= drawn[0].distance(drawn[1]) - NM_ROUNDING
+        assert not overlapping(*ended)
+
+    def test_two_parts_pulled_together_from_touching_courtyards_end_apart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # R2's pads are of R1's nets, joined to them by straight tracks
+        # across the courtyards, which only the parts drawing nearer would
+        # shorten.
+        dy = below(0.0)
+        first, second = yarded(), yarded("R2", ("A", "B"), dy)
+        tracks = [
+            kipy_track("a", "A", LEFT, (LEFT[0], LEFT[1] + dy)),
+            kipy_track("b", "B", RIGHT, (RIGHT[0], RIGHT[1] + dy)),
+        ]
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*tracks, first, second], tracks, [first, second]),
+            bodies=given,
+        )
+
+        (bodies,) = given
+        assert [b.description for b in bodies] == ["R1", "R2"]
+        assert all(pose != UNMOVED for pose in result.bodies)
+        ended = courtyards(bodies, result.bodies)
+        assert ended[0].distance(ended[1]) >= COURTYARD_GAP - NM_ROUNDING
+        assert not overlapping(*ended)
+
+    @pytest.mark.parametrize("dy", APART, ids=APART_IDS)
+    def test_a_part_whose_courtyard_starts_touching_a_fixed_one_moves(
+        self, monkeypatch: pytest.MonkeyPatch, dy: float
+    ) -> None:
+        first, still = yarded(), yarded("R2", ("C", "D"), dy)
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), first], route(), [first, still]),
+            bodies=given,
+        )
+
+        (bodies,) = given
+        assert [b.description for b in bodies] == ["R1"]
+        other = yard_box(dy)
+        (drawn,), (ended,) = courtyards(bodies), courtyards(bodies, result.bodies)
+        (pose,) = result.bodies
+        assert pose != UNMOVED
+        assert drawn.distance(other) == pytest.approx(dy - below(0.0))
+        assert ended.distance(other) >= drawn.distance(other) - NM_ROUNDING
+        assert not overlapping(ended, other)
+
+    def test_a_part_fixed_for_its_courtyard_stands_in_the_others_field(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # R1 starts overlapping the courtyard of R2, which is not selected;
+        # R3, selected alone well above, moves and sees both standing still.
+        first, still = yarded(), yarded("R2", ("C", "D"), CROWDING)
+        third = yarded("R3", ("E", "F"), -4.0)
+        given: list[Sequence[BodyInput]] = []
+
+        smooth(
+            monkeypatch,
+            board([*route(), first, third], route(), [first, still, third]),
+            bodies=given,
+        )
+
+        (bodies,) = given
+        (body,) = bodies
+        (yard,) = [o for o in body.outlines if o.layer == "F.CrtYd"]
+        assert body.description == "R3"
+        assert isinstance(yard.field, Obstacles)
+        assert sorted(i.description for i in yard.field.items) == [
+            "courtyard of R1",
+            "courtyard of R2",
+        ]
+
+    def test_a_courtyard_leaves_the_turn_snapped_about_the_copper_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # As `TestPlaced`'s pose below the grid, with a courtyard reaching
+        # far to one side: the snap still turns about the copper's centroid.
+        posed(monkeypatch, about_centroid(0.04, (5.0, OFF), (5.0000004, OFF)))
+        yard = kipy_rectangle((3.7, 0.5), (20.0, 1.5), layer=BL.BL_F_CrtYd)
+        fp = part(yard)
+
+        report, _ = placed(monkeypatch, board([*route(), fp], route(), [fp]))
+
+        (still,) = report.footprints
+        assert not still.moved

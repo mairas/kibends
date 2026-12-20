@@ -61,6 +61,7 @@ mod tests {
             clearance: 0.2,
         };
         Member {
+            falloff_range: None,
             layer: "F.Cu".into(),
             viewer: trace.clone(),
             ignored: vec![net],

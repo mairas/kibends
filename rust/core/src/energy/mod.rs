@@ -94,7 +94,8 @@ pub const MAX_SMOOTH_TURN: f64 = 0.95 * std::f64::consts::PI;
 pub struct EnergyParams {
     pub repulsion: f64,
     /// Distance beyond the clearance boundary at which repulsion reaches 0,
-    /// mm.
+    /// mm, for every member that sets no range of its own
+    /// (`members::Member::falloff_range`).
     pub falloff_range: f64,
     pub clearance_weight: f64,
     /// Distance from the clearance boundary at which the hinge starts, and
@@ -111,7 +112,9 @@ pub struct EnergyParams {
 
 impl EnergyParams {
     /// Distance from an obstacle beyond which both obstacle terms of the
-    /// energy are zero, mm, so farther copper need not be looked up.
+    /// energy are zero, mm, so farther copper need not be looked up; a
+    /// member with a longer range of its own reaches farther
+    /// (`members::Members::reach`).
     pub fn obstacle_reach(&self) -> f64 {
         let falloff = if self.repulsion != 0.0 {
             self.falloff_range

@@ -47,7 +47,21 @@
 //! it (`Rigid::stops`), as a moving via's stops term is, both integrated
 //! along its edges: its length, which its body's motion keeps, would only
 //! push the body by round-off, so a body nothing pushes keeps its pose
-//! exactly.
+//! exactly. A footprint's courtyard is a rigid member too, on its
+//! courtyard layer, which no copper is on and no via reaches, of a net of
+//! its footprint's own, so that it sees only the other footprints'
+//! courtyards there.
+//!
+//! On a rigid member's edge, where the direction to it is noise, the
+//! others' distance to it takes the edge's normal out of its copper
+//! (`field::pairs::unit_gradient`), so that two outlines that start
+//! touching, as two courtyards may, push each other apart.
+//!
+//! A member may set its own repulsion range (`Member::falloff_range`),
+//! which its obstacle term takes at the run's weight, against its static
+//! field and the others alike: a courtyard's is far shorter than the
+//! run's. The members' searches reach as far as the farthest of them needs
+//! (`Members::reach`).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -178,6 +192,10 @@ pub struct Member {
     /// For an outline of a footprint's copper, a zero-width ring, the body
     /// that carries it; None for a chain or a section.
     pub rigid: Option<Rigid>,
+    /// The range its repulsion falls off over where it sets its own, mm,
+    /// at the run's weight, against its static field and the others alike;
+    /// None for the run's (`EnergyParams::falloff_range`).
+    pub falloff_range: Option<f64>,
 }
 
 impl Member {
@@ -185,6 +203,14 @@ impl Member {
     /// tracks', not the pair's outer extent.
     pub fn track_width(&self) -> f64 {
         self.section.as_ref().map_or(self.width, |s| s.offset.width)
+    }
+
+    /// The run's `params` with its own repulsion range where it sets one.
+    pub fn params(&self, params: &EnergyParams) -> EnergyParams {
+        EnergyParams {
+            falloff_range: self.falloff_range.unwrap_or(params.falloff_range),
+            ..*params
+        }
     }
 
     /// The width it weighs as by width: `weighs_as`, else its track width.
@@ -489,6 +515,17 @@ impl Members {
         Seen::new(&tracks, &viewers, table, &exceptions)
     }
 
+    /// Distance beyond which no member's obstacle term is nonzero, mm, at
+    /// the run's `params`: the farthest any member's own range reaches
+    /// (`Member::params`, `EnergyParams::obstacle_reach`), so that farther
+    /// copper need not be looked up.
+    pub fn reach(&self, params: &EnergyParams) -> f64 {
+        self.members
+            .iter()
+            .map(|m| m.params(params).obstacle_reach())
+            .fold(params.obstacle_reach(), f64::max)
+    }
+
     /// The members' static fields as a `StaticList` with the energy's
     /// `reach`.
     pub fn static_list(&self, reach: f64, listed: bool) -> StaticList {
@@ -510,7 +547,7 @@ impl Members {
         listed: Option<&mut NeighbourList>,
         statics: Option<&mut StaticList>,
     ) -> Fields {
-        let reach = params.obstacle_reach();
+        let reach = self.reach(params);
         let k = params.points_per_edge;
         let queries: Vec<Vec<V2>> = polylines
             .iter()
@@ -578,7 +615,6 @@ impl Members {
         listed: Option<&mut NeighbourList>,
         statics: Option<&mut StaticList>,
     ) -> Result<Energy, f64> {
-        let integrand = Integrand::obstacle(params);
         let hinge = Integrand::hinge(params);
         let k = params.points_per_edge;
         let flat = self.shown_flat(polylines, positions);
@@ -596,7 +632,7 @@ impl Members {
                     points,
                     &fields.distance[mine.clone()],
                     &fields.direction[mine],
-                    &integrand,
+                    &Integrand::obstacle(&member.params(params)),
                     k,
                 );
                 let barrier = member.layout_limits().map(|limits| limits.shortest);
@@ -754,20 +790,19 @@ impl Members {
     ) -> Vec<Vec<f64>> {
         let flat = self.shown_flat(polylines, positions);
         let fields = self.fields(polylines, params, seen, &flat, listed, statics);
-        let integrand = Integrand::obstacle(params);
-        let curvature = Curvature::obstacle(params);
         polylines
             .par_iter()
             .zip(&self.members)
             .enumerate()
             .map(|(i, (points, member))| {
                 let mine = fields.bounds[i]..fields.bounds[i + 1];
+                let own = member.params(params);
                 edge_curvature(
                     points,
                     &fields.distance[mine.clone()],
                     &fields.direction[mine],
-                    &integrand,
-                    &curvature,
+                    &Integrand::obstacle(&own),
+                    &Curvature::obstacle(&own),
                     params.points_per_edge,
                 )
                 .into_iter()
@@ -832,6 +867,7 @@ mod tests {
 
     fn chain(net: &str, layer: &str) -> Member {
         Member {
+            falloff_range: None,
             layer: layer.into(),
             viewer: Trace {
                 net: net.into(),
@@ -895,6 +931,66 @@ mod tests {
         assert!(energy.gradients[0][2].y > 0.0);
         assert!(energy.gradients[1][2].y < 0.0);
         assert_eq!(energy.gradients[0][0], V2::default());
+    }
+
+    #[test]
+    fn a_member_s_own_range_ends_its_repulsion_there() {
+        // 0.1 mm past their 0.4 mm clearance: within the run's range, beyond
+        // their own, which still lies beyond the standoff.
+        let energy = |range: Option<f64>| {
+            let [mut a, mut b] = [chain("A", "F"), chain("B", "F")];
+            (a.falloff_range, b.falloff_range) = (range, range);
+            let members = Members::new(vec![a, b]);
+            let (a, b) = (line(0.0), line(0.5));
+            let polylines: [&[V2]; 2] = [&a, &b];
+            let mask = [true, false, false, false, true];
+            let masks: [&[bool]; 2] = [&mask, &mask];
+            let seen = members.seen(&polylines, &[]);
+            members
+                .energy(&polylines, &masks, &params(), &seen, &[], None, None)
+                .expect("finite")
+        };
+        // Their lengths alone, which do not pull a straight line's vertices.
+        let length = 4.0;
+        let own = energy(Some(0.08));
+        assert_eq!(own.value, length);
+        assert!(own.gradients.iter().flatten().all(|&g| g == V2::default()));
+        assert!(energy(None).value > length);
+    }
+
+    #[test]
+    fn the_members_reach_covers_a_longer_own_range() {
+        let mut long = chain("A", "F");
+        long.falloff_range = Some(2.5);
+        let mut short = chain("B", "F");
+        short.falloff_range = Some(0.25);
+        assert_eq!(Members::new(vec![short.clone()]).reach(&params()), 1.0);
+        assert_eq!(Members::new(vec![long, short]).reach(&params()), 2.5);
+    }
+
+    #[test]
+    fn a_longer_own_range_sees_copper_beyond_the_run_s_reach() {
+        // 0.5 mm past their 0.4 mm clearance: beyond the run's 0.3 mm range
+        // and the searches' skin, within A's own 1 mm.
+        let run = EnergyParams {
+            falloff_range: 0.3,
+            ..params()
+        };
+        let mut a = chain("A", "F");
+        a.falloff_range = Some(1.0);
+        let members = Members::new(vec![a, chain("B", "F")]);
+        let (a, b) = (line(0.0), line(0.9));
+        let polylines: [&[V2]; 2] = [&a, &b];
+        let mask = [true, false, false, false, true];
+        let masks: [&[bool]; 2] = [&mask, &mask];
+        let seen = members.seen(&polylines, &[]);
+        let energy = members
+            .energy(&polylines, &masks, &run, &seen, &[], None, None)
+            .expect("finite");
+        let length = 4.0;
+        assert!(energy.value > length, "{}", energy.value);
+        // A's free vertices are pushed down, away from B.
+        assert!(energy.gradients[0][2].y > 0.0);
     }
 
     #[test]
@@ -1003,6 +1099,35 @@ mod tests {
             &[0.0, 0.1, 0.6],
         );
         assert_near(&chain_b, &[0.3, 0.2, 0.2]);
+    }
+
+    /// The closed counterclockwise ring of the unit square from `corner`,
+    /// wound with its inside on its left as a rigid member's rings are.
+    fn unit_square(corner: V2) -> Vec<V2> {
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
+            .iter()
+            .map(|&(x, y)| corner + V2::new(x, y))
+            .collect()
+    }
+
+    #[test]
+    fn two_rigid_rings_that_touch_push_each_other_apart() {
+        let members = Members::new(vec![rigid("A", 0, None), rigid("B", 1, None)]);
+        // B's ring stands on A's, sharing its edge.
+        let (a, b) = (
+            unit_square(V2::new(0.0, 0.0)),
+            unit_square(V2::new(0.0, 1.0)),
+        );
+        let polylines: [&[V2]; 2] = [&a, &b];
+        let mask = [false; 5];
+        let masks: [&[bool]; 2] = [&mask, &mask];
+        let seen = members.seen(&polylines, &[]);
+        let energy = members
+            .energy(&polylines, &masks, &params(), &seen, &[], None, None)
+            .expect("finite");
+        let up = |gradient: &[V2]| -gradient.iter().map(|g| g.y).sum::<f64>();
+        assert!(up(&energy.gradients[0]) < 0.0);
+        assert!(up(&energy.gradients[1]) > 0.0);
     }
 
     #[test]

@@ -6,8 +6,8 @@ selected footprint that stays (`present.footprint_lines`) and, at debug,
 the abnormal bursts, all from `run_smooth`'s `on_optimized` callback. The
 per-chain, per-pair and per-via figures stay in the reports and are not
 printed. `--move-footprints` and `--no-turn-footprints` are experimental:
-until courtyards are kept apart `--move-footprints` needs a selection,
-refused with `--all` before anything is read. The first
+until whole-board runs move footprints, `--move-footprints` needs a
+selection, refused with `--all` before anything is read. The first
 Ctrl-C while reading, building the obstacles or optimizing is the run's
 `stop`, so the run commits the best
 result so far; a second, or one from simplifying on, raises
@@ -598,8 +598,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Experimental: also move and turn each selected footprint as a "
         "rigid body, carrying the selected tracks on its pads, its turn a "
-        "multiple of 0.1°. Courtyards are not kept apart, so parts may move "
-        "into each other; KiCad's DRC reports it. Not with --all",
+        "multiple of 0.1°, keeping its courtyard apart from every other "
+        "footprint's on its side; one whose courtyard starts overlapping "
+        "another's stays. Not with --all",
     )
     smooth_parser.add_argument(
         "--no-turn-footprints",
@@ -622,9 +623,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command == "smooth" and args.move_footprints and args.all:
         smooth_parser.error(
-            "--move-footprints needs a selection: kibends does not keep "
-            "footprints' courtyards apart yet, so a whole-board run would move "
-            "parts into each other (https://github.com/mairas/kibends/issues/334)"
+            "--move-footprints needs a selection: a whole-board run does not "
+            "move footprints yet (https://github.com/mairas/kibends/issues/334)"
         )
     return args
 

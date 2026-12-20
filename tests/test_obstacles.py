@@ -1120,11 +1120,11 @@ class TestChainObstacles:
             points((5, 0)), points((5, 0))
         ).tolist() == [False]
 
-    def test_a_point_on_a_centreline_gets_its_normal(self) -> None:
+    def test_a_point_on_a_centreline_gets_its_normal_on_its_right(self) -> None:
         d, g = neighbours(BELOW).signed_distance(points((5, 0)))
 
         assert d[0] == pytest.approx(-OTHER_NET_INFLATION, abs=NM_TOLERANCE)
-        assert g[0] == pytest.approx((0, 1), abs=POSITION_ROUND_OFF)
+        assert g[0] == pytest.approx((0, -1), abs=POSITION_ROUND_OFF)
 
 
 def random_chains(rng: np.random.Generator) -> list[ChainCentreline]:

@@ -177,7 +177,7 @@ impl Problem {
 
     /// The lists for the evaluations of one objective, made for `seen`.
     pub fn lookups(&self, seen: &Seen) -> Lookups {
-        let reach = self.params.obstacle_reach();
+        let reach = self.members.reach(&self.params);
         Lookups {
             neighbours: NeighbourList::new(seen, reach),
             members: self.members.static_list(reach, true),
@@ -694,6 +694,7 @@ mod tests {
 
     fn chain(net: &str, width: f64, field: Arc<dyn Field>) -> Member {
         Member {
+            falloff_range: None,
             layer: "F.Cu".into(),
             viewer: trace(net, width),
             ignored: vec![net.into()],
@@ -716,6 +717,7 @@ mod tests {
             b: vec![],
         };
         Member {
+            falloff_range: None,
             layer: "F.Cu".into(),
             viewer: trace("D_P & D_N", EXTENT),
             ignored: vec!["D_P".into(), "D_N".into()],
@@ -993,6 +995,39 @@ mod tests {
             bits.extend([g.x.to_bits(), g.y.to_bits()]);
         }
         bits
+    }
+
+    #[test]
+    fn the_lookups_list_copper_out_to_a_member_s_longer_own_range() {
+        // 0.5 mm past their 0.4 mm clearance: beyond the run's 0.3 mm range
+        // and the list's skin, within P's own 1 mm.
+        let mut own = chain("P", THIN, Arc::new(FreeSpace));
+        own.falloff_range = Some(1.0);
+        let none: Vec<Vec<(usize, f64)>> = vec![];
+        let problem = Problem {
+            members: Members::new(vec![own, chain("S", THIN, Arc::new(FreeSpace))]),
+            rings: vec![],
+            vias: vec![],
+            repel: ViaSight::new(&none, &none, 2),
+            stop: ViaSight::new(&none, &none, 2),
+            own_pads: vec![],
+            pairs: None,
+            params: EnergyParams {
+                falloff_range: 0.3,
+                ..params()
+            },
+        };
+        let line = |y: f64| -> Vec<V2> { (0..5).map(|x| V2::new(f64::from(x) * 0.5, y)).collect() };
+        let polylines = [line(0.0), line(0.9)];
+        let mask = [true, false, false, false, true];
+        let masks: [&[bool]; 2] = [&mask, &mask];
+        let seen = problem.seen(&refs(&polylines));
+        let mut lookups = problem.lookups(&seen);
+        let energy = problem
+            .total(&refs(&polylines), &[], &masks, &seen, Some(&mut lookups))
+            .expect("finite");
+        let length = 4.0;
+        assert!(energy.value > length, "{}", energy.value);
     }
 
     #[test]

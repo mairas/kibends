@@ -36,6 +36,7 @@ from conftest import (
     HOLDERS,
     NM_ROUNDING,
     PAD_HALF_SIZE,
+    PRESSED,
     REPORTED,
     RETURN_SIGNAL_VIA,
     RETURN_VIAS_APART,
@@ -55,6 +56,7 @@ from conftest import (
     kipy_group,
     kipy_pad,
     kipy_rect,
+    kipy_rectangle,
     kipy_text,
     kipy_track,
     kipy_via,
@@ -101,6 +103,7 @@ from kibends.energy import (
 from kibends.inside import INSIDE_MESSAGE
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
+    COURTYARD_GAP,
     EDGE_CLEARANCE,
     HOLE_CLEARANCE,
     HOLE_TO_HOLE,
@@ -9274,6 +9277,48 @@ def committed(board: CommitBoard) -> CommitBoard:
     )
 
 
+def yarded_part(ref: str, nets: tuple[str, str], y: float) -> kbt.FootprintInstance:
+    """A part like `part_board`'s, its pads at height `y`, with a courtyard
+    0.25 mm beyond them."""
+    h = PAD_HALF_SIZE + 0.25
+    return kipy_footprint(
+        ref,
+        ref,
+        items=[
+            kipy_pad(f"{ref}-1", nets[0], 4.2, y, number="1"),
+            kipy_pad(f"{ref}-2", nets[1], 5.8, y, number="2"),
+            kipy_rectangle(
+                (4.2 - h, y - h), (5.8 + h, y + h), layer=BL.BL_F_CrtYd, shape_id=ref
+            ),
+        ],
+        position=(5.0, y),
+    )
+
+
+YARDS_APART = 0.9
+"""mm between the routes of `courtyard_board`: the parts' pads lined up on
+them keep their clearance, and their courtyards overlap."""
+
+
+def courtyard_board() -> CommitBoard:
+    """Two parts with courtyards, each 1 mm off its straight route, R1's at
+    y = 0 below it and R2's at y = YARDS_APART above it, selected with
+    their tracks."""
+    first = yarded_part("R1", ("A", "B"), -1.0)
+    second = yarded_part("R2", ("C", "D"), YARDS_APART + 1.0)
+    tracks = [
+        kipy_track("a", "A", (0.0, 0.0), (4.2, -1.0), width=WIDTH),
+        kipy_track("b", "B", (5.8, -1.0), (10.0, 0.0), width=WIDTH),
+        kipy_track("c", "C", (0.0, YARDS_APART), (4.2, YARDS_APART + 1), width=WIDTH),
+        kipy_track("d", "D", (5.8, YARDS_APART + 1), (10.0, YARDS_APART), width=WIDTH),
+    ]
+    return CommitBoard(
+        selection=[*tracks, first, second],
+        tracks=list(tracks),
+        footprints=[first, second],
+    )
+
+
 FOOTPRINT_LINE = re.compile(
     r"INFO Footprint R1 moved by \((-?\d+\.\d{3}), (-?\d+\.\d{3})\) mm to "
     r"\((-?\d+\.\d{3}), (-?\d+\.\d{3})\), at (-?[\d.]+)°"
@@ -9501,7 +9546,26 @@ class TestMoveFootprints:
             nm(moved.end[1]),
         )
 
-    def test_a_whole_board_run_is_refused_before_reading_naming_courtyards(
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_two_parts_pulled_together_commit_with_courtyards_apart(
+        self, connect: Connector
+    ) -> None:
+        board = connect.to(courtyard_board())
+
+        # Without repulsion only the courtyards hold the parts off their
+        # routes.
+        run("--move-footprints", "--repulsion", "0")
+
+        assert sorted(f.id.value for f in board.updated) == ["R1", "R2"]
+        after = committed(board)
+        first, second = BoardSnapshot.read(
+            cast(kipy.board.Board, after), ["F.Cu"], selected_footprints=board.updated
+        ).courtyards
+        assert not first.outline.intersects(second.outline)
+        # Lined up on their routes they would overlap: they rest pressed.
+        assert first.outline.distance(second.outline) < COURTYARD_GAP + PRESSED
+
+    def test_a_whole_board_run_is_refused_before_reading(
         self, connect: Connector, capsys: pytest.CaptureFixture[str]
     ) -> None:
         connect.to(part_board())
@@ -9513,7 +9577,6 @@ class TestMoveFootprints:
         assert connect.connections == []
         error = capsys.readouterr().err
         assert "--move-footprints needs a selection" in error
-        assert "courtyards" in error
 
     def test_help_marks_both_switches_experimental(
         self, capsys: pytest.CaptureFixture[str]
@@ -9525,4 +9588,4 @@ class TestMoveFootprints:
         for flag in ("--move-footprints", "--no-turn-footprints"):
             (after,) = re.findall(rf"{flag}\s+(.*?)(?= --|$)", text)
             assert after.startswith("Experimental:")
-        assert "Courtyards are not kept apart" in text
+        assert "keeping its courtyard apart" in text
