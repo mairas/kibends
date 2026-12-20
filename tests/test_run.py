@@ -26,6 +26,7 @@ from conftest import (
     kipy_track,
     kipy_via,
     kipy_zone,
+    rotate_field,
 )
 from kipy.geometry import Angle, PolygonWithHoles, Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
@@ -221,6 +222,61 @@ def track_copper(track: kbt.Track) -> BaseGeometry:
 
 def fixed_lines(log: Sequence[str]) -> list[str]:
     return [line.strip() for line in log if "stays fixed" in line]
+
+
+def slanted_route() -> list[kbt.Track]:
+    """`route` with its second track ending 3 mm up the board: the part is
+    pulled round as well as toward it."""
+    return [
+        kipy_track("a", "A", (0, 0), LEFT),
+        kipy_track("b", "B", RIGHT, (10, -3)),
+    ]
+
+
+def rotating_run(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, *, rotate: bool = True
+) -> tuple[BodyInput, BodyResult]:
+    """The body `part` gives on `slanted_route` with its `Kibends.Rotate`
+    field giving `value`, none for None, and where the run leaves it."""
+    fp = part(*([] if value is None else [rotate_field(value)]))
+    given: list[Sequence[BodyInput]] = []
+    result = smooth(
+        monkeypatch,
+        board([*slanted_route(), fp], slanted_route(), [fp]),
+        rotate=rotate,
+        bodies=given,
+    )
+    ((body,),) = given
+    (pose,) = result.bodies
+    return body, pose
+
+
+class TestRotateField:
+    def test_false_keeps_the_part_s_orientation_as_it_translates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body, pose = rotating_run(monkeypatch, "false")
+
+        assert not body.rotates
+        assert pose.angle == 0.0
+        assert math.hypot(*pose.translation) > 0.3
+
+    @pytest.mark.parametrize("value", [None, "true", "no"])
+    def test_true_none_or_another_value_lets_it_rotate(
+        self, monkeypatch: pytest.MonkeyPatch, value: str | None
+    ) -> None:
+        body, pose = rotating_run(monkeypatch, value)
+
+        assert body.rotates
+        assert pose.angle != 0.0
+
+    def test_true_cannot_rotate_it_against_the_switch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body, pose = rotating_run(monkeypatch, "true", rotate=False)
+
+        assert not body.rotates
+        assert pose.angle == 0.0
 
 
 class TestPartInRoute:

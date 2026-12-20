@@ -607,7 +607,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--rotate-footprints",
         action=argparse.BooleanOptionalAction,
         help="Experimental: with --move-footprints, let the footprints rotate "
-        "as they move; with --no-rotate-footprints they only translate "
+        "as they move; with --no-rotate-footprints they only translate, as a "
+        "footprint whose Kibends.Rotate field is false does either way "
         f"(default: {_FROM_FILE}on)",
     )
     _add_verbose(smooth_parser)

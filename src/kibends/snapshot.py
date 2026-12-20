@@ -24,10 +24,14 @@ Given the footprints a run may move, selected or every one of a
 whole-board run, the read records each (`Footprint`): its pose, lock and
 groups, the group of its own that only the board file's text shows
 (`_own_groups`), the type of each child of its definition, its copper
-text, and the copper layers its pads and shapes lie on, which it reads
-besides those asked for. Every pad and copper graphic names the footprint
-holding it (`Pad.owner`, `Graphic.owner`). Which footprints may move is
-not the snapshot's to judge.
+text, the copper layers its pads and shapes lie on, which it reads
+besides those asked for, and whether its `ROTATE_FIELD` holds its rotation
+(`Footprint.rotation_held`): a value of false, in any case and trimmed,
+does; true or no such field leaves the run's switch in charge, and any
+other value is ignored with a warning naming the footprint. Every pad and
+copper graphic names the footprint holding it (`Pad.owner`,
+`Graphic.owner`). Which footprints may move is not the snapshot's to
+judge.
 
 For the vias it is asked for, the read keeps the same-net copper that may
 touch them (`ViaCopper`), so that what touches each, its ring and the
@@ -496,6 +500,11 @@ class Graphic:
     """The id of the footprint holding it, None for the board."""
 
 
+ROTATE_FIELD = "Kibends.Rotate"
+"""The custom footprint field that holds a footprint's rotation, in KiCad's
+dotted style of namespaced fields (`Sim.Device`)."""
+
+
 @dataclass(frozen=True, eq=False)
 class Footprint:
     """A footprint a run may move, as read: its pose, what it holds and its
@@ -532,6 +541,9 @@ class Footprint:
     drilled: bool
     """Whether a pad of it is drilled: its hole runs through every copper
     layer."""
+    rotation_held: bool
+    """Whether its `ROTATE_FIELD` is false, which keeps its orientation as
+    it moves whatever the run's switch says (`_rotation_held`)."""
     message: FootprintProto
     """As KiCad sent it; never changed."""
 
@@ -1103,9 +1115,10 @@ def _footprint_record(
         *(L for p in pads for L in p.padstack.layers),
         *(s.layer for s in shapes),
     }
+    reference = kbt.Field(proto_ref=message.reference_field).text.value
     return Footprint(
         id=message.id.value,
-        reference=kbt.Field(proto_ref=message.reference_field).text.value,
+        reference=reference,
         position=(message.position.x_nm, message.position.y_nm),
         angle=message.orientation.value_degrees,
         layer=canonical_name(message.layer),
@@ -1124,8 +1137,30 @@ def _footprint_record(
             canonical_name(L) for L in copper if is_copper_layer(L) and L in enabled
         ),
         drilled=any(_drill(p.padstack)[0] > 0 for p in pads),
+        rotation_held=_rotation_held(reference, children),
         message=message,
     )
+
+
+def _rotation_held(reference: str, children: Iterable[Wrapper]) -> bool:
+    """Whether the `ROTATE_FIELD` among the `children` of the footprint
+    `reference` is false, in any case and trimmed; a value neither true nor
+    false is ignored and logged."""
+    for c in children:
+        if isinstance(c, kbt.Field) and c.name == ROTATE_FIELD:
+            value = c.text.value
+            match value.strip().lower():
+                case "false":
+                    return True
+                case "true":
+                    return False
+                case _:
+                    logger.warning(
+                        f"Footprint {reference} gives {ROTATE_FIELD} as "
+                        f"{value!r}, which is not true or false; it is ignored"
+                    )
+                    return False
+    return False
 
 
 _FOOTPRINT_UUID = '(uuid "{}")'

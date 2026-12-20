@@ -66,6 +66,7 @@ from conftest import (
     neutral_distance,
     nm,
     return_via_board,
+    rotate_field,
     vec,
     via_ids,
 )
@@ -9266,12 +9267,14 @@ def part_board(
     end: Point2 = (10.0, 0.0),
     bent: bool = False,
     drilled: bool = False,
+    rotate: str | None = None,
     push_error: BaseException | None = None,
 ) -> CommitBoard:
     """A part, its pads of nets A and B 1 mm below a straight route from
     (0, 0) to `end` that runs through them, or `bent` through BEND on its
     way to the part, selected with its tracks. A `drilled` part's pads are
-    plated through-hole pads of DRILL, and the track of B runs on B.Cu."""
+    plated through-hole pads of DRILL, and the track of B runs on B.Cu.
+    With `rotate`, the part has a `Kibends.Rotate` field giving it."""
     fp = kipy_footprint(
         "R1",
         "R1",
@@ -9290,6 +9293,7 @@ def part_board(
                 )
                 for n, (net, x) in enumerate((("A", 4.2), ("B", 5.8)), start=1)
             ),
+            *([] if rotate is None else [rotate_field(rotate)]),
         ],
         position=(5.0, 1.0),
         angle=angle,
@@ -9454,6 +9458,50 @@ class TestMoveFootprints:
         assert (moved.rotation, moved.angle) == (0.0, 90.0)
         (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
         assert line.group(5) == "90"
+        assert line.string.endswith("°, without rotating\n")
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_its_field_holds_moves_without_rotating(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        connect.to(part_board(angle=90.0, end=SLANTED, rotate="false"))
+
+        run("--dry-run", "--move-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.moved
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
+        (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
+        assert line.string.endswith(", at 90°, without rotating\n")
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_field_of_another_value_rotates_the_part_and_is_named_once(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        connect.to(part_board(end=SLANTED, rotate="no"))
+
+        run("--dry-run", "--move-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.rotation != 0
+        assert [m for m in log if "Kibends.Rotate" in m] == [
+            "WARNING Footprint R1 gives Kibends.Rotate as 'no', which is not "
+            "true or false; it is ignored\n"
+        ]
+        (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
+        assert "without rotating" not in line.string
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_field_of_true_cannot_rotate_a_part_the_switch_holds(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        connect.to(part_board(angle=90.0, end=SLANTED, rotate="true"))
+
+        run("--dry-run", "--move-footprints", "--no-rotate-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.moved
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
 
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_the_settings_file_moves_the_part_and_holds_its_angle_without_flags(

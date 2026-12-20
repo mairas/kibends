@@ -71,7 +71,8 @@ judges and builds again (`_crowded`), so that the start check that may
 refuse the run names no footprint's copper. Each footprint that moves is a
 body (`optimize.BodyInput`) of its pads, copper shapes, holes and
 courtyards (`snapshot.Courtyard`), rotating unless
-`SmoothOptions.rotate_footprints` is off, and carries the chain ends on
+`SmoothOptions.rotate_footprints` is off or its field holds its rotation
+(`snapshot.Footprint.rotation_held`), and carries the chain ends on
 its pads' anchors and connection points, pinned, a junction's all
 together, as a moving via carries those on its centre. A pad's outline
 keeps its own clearance where it has one, stays in the zones of its net
@@ -349,7 +350,8 @@ class SmoothOptions:
     chain ends on its pads (`footprints.movable_footprints`)."""
     rotate_footprints: bool = True
     """With `move_footprints`, let the footprints rotate as they move; else
-    they only translate."""
+    they only translate. A footprint whose field holds its rotation
+    (`snapshot.Footprint.rotation_held`) only translates either way."""
 
 
 class Stage(Enum):
@@ -441,6 +443,9 @@ class FootprintReport:
     0.1°."""
     angle: float
     """Its orientation after the run, degrees as KiCad gives it."""
+    rotates: bool
+    """Whether it was let rotate: not where `SmoothOptions.rotate_footprints`
+    is off or its field holds its rotation (`snapshot.Footprint.rotation_held`)."""
 
     @property
     def moved(self) -> bool:
@@ -1446,11 +1451,8 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
             for c in courtyards
             if c.footprint == fp.id
         ]
-        bodies.append(
-            BodyInput(
-                fp.reference, tuple(outlines), moving.ends, options.rotate_footprints
-            )
-        )
+        rotates = options.rotate_footprints and not fp.rotation_held
+        bodies.append(BodyInput(fp.reference, tuple(outlines), moving.ends, rotates))
     return bodies
 
 
@@ -1658,13 +1660,14 @@ def _simplify_and_report(
         reports,
         via_reports,
         pair_reports,
-        _footprint_reports(optimized.placements),
+        _footprint_reports(optimized.placements, optimized.built.bodies),
     )
 
 
 def _footprint_reports(
-    placements: Sequence[Placement],
+    placements: Sequence[Placement], bodies: Sequence[BodyInput]
 ) -> tuple[FootprintReport, ...]:
+    """A report on each of `placements`, of the `bodies` in their order."""
     return tuple(
         FootprintReport(
             p.footprint.reference,
@@ -1672,8 +1675,9 @@ def _footprint_reports(
             _mm(p.position),
             p.rotation,
             p.angle,
+            b.rotates,
         )
-        for p in placements
+        for p, b in zip(placements, bodies, strict=True)
     )
 
 

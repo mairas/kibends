@@ -60,7 +60,7 @@ def via(*, moved: bool) -> ViaReport:
 def part(reference: str = "R1", *, moved: bool) -> FootprintReport:
     """A candidate footprint at (10, 5), moved 1 mm up if `moved`."""
     end = (10.0, 4.0) if moved else (10.0, 5.0)
-    return FootprintReport(reference, (10.0, 5.0), end, 0.0, 0.0)
+    return FootprintReport(reference, (10.0, 5.0), end, 0.0, 0.0, True)
 
 
 def report(
@@ -711,19 +711,29 @@ def footprints(
 class TestFootprintLines:
     def test_names_a_moved_footprint_without_a_negative_zero(self) -> None:
         start = (10.0004, 6.0)
-        moved = FootprintReport("R1", start, (10.0, 5.0), 0.0, 0.0)
+        moved = FootprintReport("R1", start, (10.0, 5.0), 0.0, 0.0, True)
 
         assert present.footprint_lines(footprints(moved)) == [
             "Footprint R1 moved by (0.000, -1.000) mm to (9.000, 3.000), at 0°"
         ]
 
+    def test_a_footprint_that_does_not_rotate_moved_without_rotating(
+        self,
+    ) -> None:
+        held = FootprintReport("J1", (10.0, 5.0), (10.0, 4.0), 0.0, 90.0, False)
+
+        assert present.footprint_lines(footprints(held)) == [
+            "Footprint J1 moved by (0.000, -1.000) mm to (9.000, 2.000), at 90°, "
+            "without rotating"
+        ]
+
     def test_an_unmoved_footprint_gets_no_line(self) -> None:
-        held = FootprintReport("R2", (10.0, 5.0), (10.0, 5.0), 0.0, 90.0)
+        held = FootprintReport("R2", (10.0, 5.0), (10.0, 5.0), 0.0, 90.0, True)
 
         assert present.footprint_lines(footprints(held)) == []
 
     def test_counts_the_fixed_footprints_after_the_moved_ones(self) -> None:
-        moved = FootprintReport("R1", (10.0, 5.0), (10.0, 4.0), 0.0, 0.0)
+        moved = FootprintReport("R1", (10.0, 5.0), (10.0, 4.0), 0.0, 0.0, True)
         fixed = (
             FixedFootprintReport("R2", "it is locked"),
             FixedFootprintReport("J1", "pad J1:1 is drilled"),

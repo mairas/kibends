@@ -611,7 +611,9 @@ def summary(report: RunReport) -> str:
 def footprint_lines(report: OptimizerReport, named_by: str = "-v") -> list[str]:
     """The lines on a run's footprints: one for each footprint the run
     moved, by reference, saying how far its origin moved, where to in the
-    report's frame and its angle as KiCad gives it; then, if any candidate
+    report's frame and its angle as KiCad gives it, and that it moved
+    without rotating where it was not let rotate, by the run's switch or
+    its field alike; then, if any candidate
     footprint stays (selected or, in a whole-board run, any), one counting
     them and saying that `named_by`, the command line's switch or the
     panel's run log, names each and why. A whole-board run can fix
@@ -622,6 +624,7 @@ def footprint_lines(report: OptimizerReport, named_by: str = "-v") -> list[str]:
         f"Footprint {f.reference} moved by "
         f"{_vector(f.end[0] - f.start[0], f.end[1] - f.start[1])} mm to "
         f"{frame.point(f.end)}, at {_degrees(f.angle)}"
+        f"{'' if f.rotates else ', without rotating'}"
         for f in report.footprints
         if f.moved
     ]

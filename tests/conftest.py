@@ -133,7 +133,7 @@ from kibends.obstacles import (
 )
 from kibends.polylines import count_violations
 from kibends.seen import Seen
-from kibends.snapshot import BoardSnapshot, LayerSnapshot, Via, ViaZone
+from kibends.snapshot import ROTATE_FIELD, BoardSnapshot, LayerSnapshot, Via, ViaZone
 
 PAD_HALF_SIZE = 0.25
 BOARD_FILE = "board.kicad_pcb"
@@ -955,14 +955,21 @@ def kipy_field(
     y: float,
     layer: BL.ValueType = BL.BL_F_Cu,
     visible: bool = True,
+    name: str = "Reference",
 ) -> kbt.Field:
     f = kbt.Field()
-    f.name = "Reference"
+    f.name = name
     f.text.value = value
     f.text.position = vec(x, y)
     f.layer = layer
     f.visible = visible
     return f
+
+
+def rotate_field(value: str) -> kbt.Field:
+    """A footprint's `Kibends.Rotate` field giving `value`, hidden on F.Fab
+    as KiCad adds a field."""
+    return kipy_field(value, 0, 0, layer=BL.BL_F_Fab, visible=False, name=ROTATE_FIELD)
 
 
 def kipy_zone(

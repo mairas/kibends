@@ -40,6 +40,7 @@ def footprint(position: Point2, angle: float = 0.0, reference: str = "R1") -> Fo
         copper_texts=(),
         copper_layers=frozenset({"F.Cu"}),
         drilled=False,
+        rotation_held=False,
         message=FootprintProto(),
     )
 

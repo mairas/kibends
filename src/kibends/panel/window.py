@@ -264,7 +264,8 @@ MOVE_FOOTPRINTS_TIP = (
 )
 ROTATE_FOOTPRINTS_TIP = (
     "Let moving footprints rotate as well as move, in steps of 0.1°. Off, "
-    "every footprint keeps its orientation."
+    "every footprint keeps its orientation. A footprint whose Kibends.Rotate "
+    "field is false keeps it either way."
 )
 ICONS = {
     Icon.SUCCESS: QStyle.StandardPixmap.SP_DialogApplyButton,
