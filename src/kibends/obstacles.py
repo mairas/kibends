@@ -20,7 +20,8 @@ A chain's static field is one per (layer, net, width), from other nets'
 copper, holes, keepouts and the board edge (`build_obstacles`); no copper
 of the chain's net is an obstacle. A rigid outline of a moving body's
 copper gets a chain's field of its net and no width, without track
-keepouts (`build_rigid_obstacles`). What only stops it is held apart, as
+keepouts (`build_rigid_obstacles`); a pad's keeps out of the rule areas
+that keep out pads (`build_pad_keepouts`). What only stops it is held apart, as
 a via's is: on its layer the outside of where the zones of its net
 connect it (`containment`). Unless Allow via in pad, a pad's outline
 never newly covers the rings of its net's vias standing still, nor covers
@@ -888,6 +889,22 @@ def build_rigid_obstacles(
         board.core, layer, net, clearance, edge_clearance, hole_clearance
     )
     return _named(core, board, layer)
+
+
+def build_pad_keepouts(snapshot: LayerSnapshot) -> Obstacles | None:
+    """The rule areas on the snapshot's layer that keep out pads, as
+    obstacles to a moving pad's outline, which may touch them but not
+    enter them, or None for none. A pad's field adds them to its outline's
+    (`build_rigid_obstacles`), which holds no keepout: a copper shape may
+    lie in one."""
+    if not snapshot.pad_keepouts:
+        return None
+    return Obstacles(
+        [
+            Obstacle("pad keepout", area, 0.0, kind=ObstacleKind.KEEPOUT)
+            for area in snapshot.pad_keepouts
+        ]
+    )
 
 
 def build_rigid_stops(

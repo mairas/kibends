@@ -72,7 +72,7 @@ places name as added by the option that added them
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import pairwise
 from types import MappingProxyType
@@ -149,6 +149,9 @@ class Violation:
     """The clearance required there, between copper of two nets, mm; None
     where no single clearance applies, as for a hole, the board edge or
     two vias of one net."""
+    bodies: frozenset[int] = frozenset()
+    """The moving bodies whose copper is inside or too close, by their
+    index among the problem's (`optimize.BodyInput`)."""
 
     @property
     def distance(self) -> float | None:
@@ -443,19 +446,39 @@ def violations(
     asks. A place on an arc's concave side is allowed the arc's offset
     from the chord it lies along (`Chord.allowance`), and one inside by no
     more than START_TOLERANCE is left out. A point a moving outline holds
-    whole is judged by the outline's copper (`_in_outline`, `_covered`)."""
+    whole is judged by the outline's copper (`_in_outline`, `_covered`).
+    Each place names the bodies whose copper it involves
+    (`Violation.bodies`)."""
     clearance_of = {v.via.net: v.clearance for v in vias}
     named = (
-        _violation(i, members, vias, rules, clearance_of.__getitem__) for i in insides
+        (_violation(i, members, vias, rules, clearance_of.__getitem__), i)
+        for i in insides
     )
     # Two members, or a via and a member, are judged by their whole copper,
     # which gives the same place for each place the optimizer finds between
     # them.
     unique: dict[tuple[str, str, Point2], Violation] = {}
-    for v in named:
+    for v, inside in named:
         if v is not None:
-            unique.setdefault((v.subject, v.obstacle, v.at), v)
+            unique.setdefault(
+                (v.subject, v.obstacle, v.at),
+                replace(v, bodies=_bodies(inside, members)),
+            )
     return list(unique.values())
+
+
+def _bodies(inside: _core.Inside, members: Sequence[Member]) -> frozenset[int]:
+    """The bodies whose rigid outlines among `members` `inside` names."""
+    other = (
+        inside.other
+        if inside.against in (_core.InsideOf.MEMBER, _core.InsideOf.OUTLINE)
+        else None
+    )
+    return frozenset(
+        m.body
+        for i in (inside.member, other)
+        if i is not None and isinstance(m := members[i], RigidOutline)
+    )
 
 
 def _violation(
@@ -525,16 +548,19 @@ def _held_depth(
     return depth if depth > START_TOLERANCE else None
 
 
-def _rigid_keep(ring: RigidOutline, member: Member, track: ChainCentreline) -> float:
-    """The clearance between `ring`'s copper and `track`, one of `member`'s:
-    the diff-pair gap where either names the other's net as its pair's
-    (`RigidOutline.pair`), else the larger netclass clearance."""
-    for rigid, net in ((ring, track.net), (member, ring.centreline.net)):
+def _keep(
+    member: Member, track: ChainCentreline, other: Member, against: ChainCentreline
+) -> float:
+    """The clearance between `track`, one of `member`'s, and `against`, one
+    of `other`'s: the diff-pair gap where a rigid outline of the two names
+    the other's net as its pair's (`RigidOutline.pair`), else the larger
+    netclass clearance."""
+    for rigid, net in ((member, against.net), (other, track.net)):
         if isinstance(rigid, RigidOutline) and rigid.pair is not None:
-            other, gap = rigid.pair
-            if other == net:
+            paired, gap = rigid.pair
+            if paired == net:
                 return gap
-    return max(track.clearance, ring.centreline.clearance)
+    return max(track.clearance, against.clearance)
 
 
 def _in_outline(
@@ -574,7 +600,7 @@ def _in_outline(
     track = min(
         _tracks(member), key=lambda t: float(LineString(t.points).distance(Point(at)))
     )
-    keep = _rigid_keep(ring, member, track)
+    keep = _keep(ring, ring.centreline, member, track)
     return Violation(
         _member_name(member),
         _member_name(ring),
@@ -884,7 +910,8 @@ def _two_members(
     member: Member, other: Member, run: Sequence[Point2], rules: Rules
 ) -> Violation | None:
     """Two members inside each other's clearance, judged by their drawn
-    tracks and the larger netclass clearance: the member's along `run`, at
+    tracks and the clearance the two keep (`_keep`): the member's along
+    `run`, at
     each of its samples and its nearest point to the other, each by its
     depth less its own allowance (`_edge_allowance`) and the other's there:
     the worst."""
@@ -894,7 +921,7 @@ def _two_members(
         copper = _along(track, run)
         for against in _tracks(other):
             far = LineString(against.points)
-            keep = max(track.clearance, against.clearance)
+            keep = _keep(member, track, other, against)
             for a, b, start, end in _sub_edges(track, copper):
                 nearest = _point(
                     shapely.ops.nearest_points(_segment(start, end), far)[0]

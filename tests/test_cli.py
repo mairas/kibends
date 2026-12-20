@@ -71,6 +71,7 @@ from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.geometry import Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
 from kipy.proto.board.board_types_pb2 import DrillShape, PadType, ViaType
+from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.util.board_layer import iter_copper_layers
 from loguru import logger
@@ -5814,6 +5815,7 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         board_vias: Sequence[Via] | None = None,
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
+        selected_footprints: Sequence[FootprintProto] = (),
     ) -> BoardSnapshot:
         asked.append(with_pad_connections)
         return real(
@@ -5823,6 +5825,7 @@ def pad_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             board_vias=board_vias,
             every_copper_layer=every_copper_layer,
             with_pad_connections=with_pad_connections,
+            selected_footprints=selected_footprints,
         )
 
     monkeypatch.setattr(BoardSnapshot, "read", spy)

@@ -1114,6 +1114,11 @@ class FakeBoard:
     netclasses: dict[str, NetClass] = field(default_factory=dict[str, NetClass])
     default_clearance: float | None = 0.2
     drops_pads: bool = False
+    pad_shapes: dict[str, PolygonWithHoles] = field(
+        default_factory=dict[str, PolygonWithHoles]
+    )
+    """By pad id, its copper on the layers its padstack lists, instead of a
+    square of PAD_HALF_SIZE around its position."""
     enabled_layers: list[BL.ValueType] = field(
         default_factory=lambda: [BL.BL_F_Cu, BL.BL_B_Cu]
     )
@@ -1267,12 +1272,16 @@ class FakeBoard:
     def get_pad_shapes_as_polygons(
         self, pads: kbt.Pad | Sequence[kbt.Pad], layer: int
     ) -> PolygonWithHoles | list[PolygonWithHoles] | None:
-        """A square around each pad on the layers its padstack lists."""
+        """A square around each pad on the layers its padstack lists, or
+        its shape in `pad_shapes`."""
         self.reads["get_pad_shapes_as_polygons"] += 1
 
         def shape(p: kbt.Pad) -> PolygonWithHoles | None:
             if layer not in p.padstack.layers:
                 return None
+            custom = self.pad_shapes.get(p.id.value)
+            if custom is not None:
+                return custom
             x, y = p.position.x / NM_PER_MM, p.position.y / NM_PER_MM
             h = PAD_HALF_SIZE
             return kipy_rect(x - h, y - h, x + h, y + h)

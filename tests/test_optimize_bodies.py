@@ -24,12 +24,14 @@ from shapely.geometry.base import BaseGeometry
 from kibends.bursts import OptimizerSettings
 from kibends.chain import NM_PER_MM
 from kibends.energy import EnergyParams
+from kibends.inside import Violation
 from kibends.obstacles import EDGE_CLEARANCE, HOLE_CLEARANCE
 from kibends.optimize import (
     MIN_TRACK_LENGTH,
     BodyInput,
     Progress,
     optimize_chains,
+    start_violations,
 )
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, RunResult, Termination
@@ -448,6 +450,92 @@ def test_a_part_leaves_weighting_by_width_on() -> None:
     with_part = junction(True, (lone_part(),))
     assert np.array_equal(with_part, junction(True, ()))
     assert not np.allclose(with_part, junction(False, ()))
+
+
+def start_of(scenario: BodiesScenario) -> list[Violation]:
+    return start_violations(
+        scenario.chains,
+        scenario.params,
+        COARSE,
+        scenario.vias,
+        bodies=scenario.bodies,
+        pair_gaps=scenario.pair_gaps,
+    )
+
+
+def crowded_parts(apart: float) -> BodiesScenario:
+    """`part_in_route`'s part, unturned, carrying its route, and a part of
+    nets C and D with no chain beside it, their pads' copper `apart` mm
+    apart."""
+    first = scenarios.part_0603("R1", ("A", "B"), angle=0.0)
+    x, y = scenarios.PART_AT
+    second = scenarios.part_0603(
+        "R2", ("C", "D"), (x, y + scenarios.PAD_0603[1] + apart), 0.0
+    )
+    board = BodyBoard.of(
+        scenarios.body_board([*first, *second]), [p.id for p in (*first, *second)]
+    )
+    p, q = (pad.position for pad in first)
+    chains = (
+        board.chain("in", "A", (0.0, 0.0), p),
+        board.chain("out", "B", q, (10.0, 0.0)),
+    )
+    bodies = (
+        board.body("R1", first, (ChainEnd(0, True), ChainEnd(1, False))),
+        board.body("R2", second),
+    )
+    return BodiesScenario("crowded-parts", chains, bodies, drawn=(first, second))
+
+
+class TestStartViolations:
+    def test_two_parts_starting_too_close_name_both_bodies(self) -> None:
+        found = start_of(crowded_parts(scenarios.PAIR_CLEARANCE / 2))
+
+        assert found
+        assert {v.bodies for v in found} == {frozenset({0, 1})}
+
+    def test_parts_apart_start(self) -> None:
+        assert start_of(crowded_parts(2 * scenarios.PAIR_CLEARANCE)) == []
+
+    def test_a_chain_too_close_to_static_copper_names_no_body(self) -> None:
+        scenario = scenarios.part_in_route()
+        pads = scenario.drawn[0]
+        crowding = scenarios.smd_pad(
+            "U1-1", "E", (0.5, 0.15), 0.0, (0.0, 0.0), box(0.3, 0.12, 0.7, 0.5)
+        )
+        board = BodyBoard.of(
+            scenarios.body_board([*pads, crowding]), [p.id for p in pads]
+        )
+        crowded = replace(
+            scenario.chains[0], field=board.chain("in", "A", (0.0, 0.0)).field
+        )
+
+        (found,) = start_of(replace(scenario, chains=(crowded, *scenario.chains[1:])))
+
+        assert found.obstacle == "pad U1-1"
+        assert found.bodies == frozenset()
+
+    def test_a_part_s_own_pads_closer_than_their_clearance_start(self) -> None:
+        # Its pads are 0.1 mm apart, half the netclass clearance; the part
+        # moves them together, so the start check judges them not.
+        centre = scenarios.PART_AT
+        pads = (
+            scenarios.smd_pad(
+                "R1-1", "A", centre, 0.0, (-0.5, 0.0), box(4.1, 1.1, 4.95, 1.9)
+            ),
+            scenarios.smd_pad(
+                "R1-2", "B", centre, 0.0, (0.5, 0.0), box(5.05, 1.1, 5.9, 1.9)
+            ),
+        )
+        board = BodyBoard.of(scenarios.body_board(pads), [p.id for p in pads])
+        p, q = (pad.position for pad in pads)
+        chains = (
+            board.chain("in", "A", (0.0, 0.0), p),
+            board.chain("out", "B", q, (10.0, 0.0)),
+        )
+        body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
+
+        assert start_of(BodiesScenario("close-pads", chains, (body,))) == []
 
 
 class TestBoundary:

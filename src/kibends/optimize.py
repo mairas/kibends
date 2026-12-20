@@ -62,7 +62,7 @@ import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import cast
+from typing import NamedTuple, cast
 
 import numpy as np
 import shapely
@@ -442,6 +442,87 @@ def _pose(drawn: FloatArray, final: FloatArray, turns: bool) -> BodyResult:
     )
 
 
+class _SetUp(NamedTuple):
+    """What a problem is built of besides its chains."""
+
+    blocks: list[PairBlock]
+    rigid: list[RigidOutline]
+    vias: MovingVias
+
+
+def _set_up(
+    chains: Sequence[ChainInput],
+    settings: OptimizerSettings,
+    vias: Sequence[ViaInput],
+    pairs: Sequence[PairInput],
+    bodies: Sequence[BodyInput],
+    *,
+    hole_clearance: float,
+    hole_to_hole: float,
+    pair_gaps: Mapping[str, float],
+    allow_via_in_pad: bool,
+) -> _SetUp:
+    """The sections, the bodies' rigid outlines and the moving vias of a
+    problem of `chains`, checked as `optimize_chains` checks its inputs."""
+    junctions(chains)
+    blocks = [pair_block(pair, settings.spacing) for pair in pairs]
+    rigid = _rigid_outlines(bodies, settings.spacing, pair_gaps, allow_via_in_pad)
+    everything = [*chains, *(block.chain for block in blocks), *rigid]
+    moving_vias = MovingVias(
+        everything, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps
+    )
+    _check_carried(chains, vias, moving_vias, bodies)
+    return _SetUp(blocks, rigid, moving_vias)
+
+
+def start_violations(
+    chains: Sequence[ChainInput],
+    params: EnergyParams,
+    settings: OptimizerSettings = DEFAULT_SETTINGS,
+    vias: Sequence[ViaInput] = (),
+    *,
+    hole_clearance: float = HOLE_CLEARANCE,
+    hole_to_hole: float = HOLE_TO_HOLE,
+    pair_gaps: Mapping[str, float],
+    pairs: Sequence[PairInput] = (),
+    bodies: Sequence[BodyInput] = (),
+    allow_via_in_pad: bool = False,
+    static_vias: Sequence[StaticVia] = (),
+    static_pads: Sequence[StaticPad] = (),
+    arc_chords: ArcChords = NO_CHORDS,
+) -> list[Violation]:
+    """The places `optimize_chains`, given the same inputs, would refuse to
+    start from (`inside.InsideClearanceError`), each with the bodies whose
+    copper it involves (`inside.Violation.bodies`), without optimizing;
+    none for a problem that does not move."""
+    blocks, rigid, moving_vias = _set_up(
+        chains,
+        settings,
+        vias,
+        pairs,
+        bodies,
+        hole_clearance=hole_clearance,
+        hole_to_hole=hole_to_hole,
+        pair_gaps=pair_gaps,
+        allow_via_in_pad=allow_via_in_pad,
+    )
+    if not _layers(moving_vias):
+        return []
+    problem = _problem_of(
+        chains,
+        blocks,
+        moving_vias,
+        params,
+        settings,
+        static_vias,
+        static_pads,
+        rigid=rigid,
+        bodies=bodies,
+        allow_via_in_pad=allow_via_in_pad,
+    )
+    return problem.start_violations(arc_chords) if problem.moving else []
+
+
 class StoppedInSetupError(Exception):
     """`stop` answered true while the optimizer set its problem up:
     nothing optimized."""
@@ -609,14 +690,17 @@ def optimize_chains(
     """
     logger.info("Setting up the optimizer")
     set_up = clock()
-    junctions(chains)
-    blocks = [pair_block(pair, settings.spacing) for pair in pairs]
-    rigid = _rigid_outlines(bodies, settings.spacing, pair_gaps, allow_via_in_pad)
-    everything = [*chains, *(block.chain for block in blocks), *rigid]
-    moving_vias = MovingVias(
-        everything, vias, hole_clearance, hole_to_hole, pair_gaps=pair_gaps
+    blocks, rigid, moving_vias = _set_up(
+        chains,
+        settings,
+        vias,
+        pairs,
+        bodies,
+        hole_clearance=hole_clearance,
+        hole_to_hole=hole_to_hole,
+        pair_gaps=pair_gaps,
+        allow_via_in_pad=allow_via_in_pad,
     )
-    _check_carried(chains, vias, moving_vias, bodies)
 
     def stopped_in_setup() -> None:
         if stop is not None and stop():

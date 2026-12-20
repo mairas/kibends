@@ -54,6 +54,28 @@ clearance refuses the run as selected copper does, named as added
 KiCad's selection, so a second run measures the range from what the user
 selected. A whole-board run adds none.
 
+With `SmoothOptions.move_footprints`, the selected footprints are
+candidates to move as rigid bodies, as the selected vias are
+(`footprints`). The chains are extracted cut at the candidates' pads,
+whose copper and copper shapes pin nothing, and the vias' judge and the
+footprints' take them; a candidate the footprints' judge fixes pins the
+chains at its pads again, so they are extracted and judged again until it
+fixes none (`_judged`). The bodies' start is judged by the optimizer's own
+start check on the problem built from them (`optimize.start_violations`):
+each footprint whose copper a place names, against anything but its own
+copper, stays fixed with that place for its reason, both where two start
+too close, and the run judges and builds again (`_crowded`), so that the
+start check that may refuse the run names no footprint's copper. Each
+footprint that moves is a body (`optimize.BodyInput`) of its pads and
+copper shapes, turning unless `SmoothOptions.turn_footprints` is off, and
+carries the chain ends on its pads' anchors and connection points,
+pinned, a junction's all together, as a moving via carries those on its
+centre. A pad's outline keeps its own clearance where it has one, stays
+in the zones of its net that connect it, and keeps out of the rule areas
+that keep out pads. The commit does not write footprints yet: the switch
+is for dry runs. Without the switch no footprint is read as a
+candidate, and a run is as it would be without footprints selected.
+
 Before optimizing, the optimizer refuses a selection whose drawn copper
 starts inside a clearance (`inside`), which raises with nothing committed.
 The run checks no clearance of its own after optimizing: what the
@@ -96,7 +118,7 @@ from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from loguru import logger
 from shapely.geometry import LineString, Point
 
-from kibends.bursts import DEFAULT_SETTINGS, OptimizerSettings
+from kibends.bursts import DEFAULT_CHORD_TOLERANCE, DEFAULT_SETTINGS, OptimizerSettings
 from kibends.chain import (
     NM_PER_MM,
     Chain,
@@ -115,6 +137,15 @@ from kibends.energy import (
     ObstacleField,
     arc_lengths,
 )
+from kibends.footprints import (
+    FixedFootprint,
+    Judged,
+    MovableFootprint,
+    movable_footprints,
+    pad_cuts,
+    stays,
+)
+from kibends.footprints import owned_ends as footprint_ends
 from kibends.inside import START_TOLERANCE, InsideClearanceError, arc_chords
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
@@ -124,20 +155,32 @@ from kibends.obstacles import (
     Obstacles,
     board_items,
     build_obstacles,
+    build_pad_keepouts,
     build_pair_obstacles,
+    build_rigid_obstacles,
+    build_rigid_stops,
     own_net_stops,
     own_net_vias,
     split_via_obstacles,
 )
-from kibends.optimize import Progress, StoppedInSetupError, optimize_chains
+from kibends.optimize import (
+    BodyInput,
+    Outline,
+    Progress,
+    StoppedInSetupError,
+    optimize_chains,
+    start_violations,
+)
 from kibends.pair_blocks import Hold, PairInput
 from kibends.pair_layout import (
     ChainPair,
     ChainPart,
     Layout,
+    Pairing,
+    coupled_chains,
     cut_parts,
-    find_pairs,
     lay_out,
+    pair_up,
 )
 from kibends.polylines import measure
 from kibends.results import (
@@ -154,6 +197,7 @@ from kibends.snapshot import (
     FALLBACK_GROUND,
     Arc,
     BoardSnapshot,
+    Footprint,
     GroundSource,
     LayerSnapshot,
     PadKind,
@@ -265,6 +309,12 @@ class SmoothOptions:
     """The ground nets, overriding their detection when not empty
     (`BoardSnapshot.ground_nets`)."""
     scope: ScopeOption = ScopeOption.SELECTION
+    move_footprints: bool = False
+    """Move each selected footprint the judge lets move as a rigid body,
+    carrying the chain ends on its pads (`footprints.movable_footprints`)."""
+    turn_footprints: bool = True
+    """With `move_footprints`, let the footprints turn as they move; else
+    they only translate."""
 
 
 class Stage(Enum):
@@ -438,6 +488,55 @@ class _Read:
     (`BoardSnapshot.pair_gaps`)."""
     added: frozenset[str]
     """The ids of the free vias the run added (`_free_vias`)."""
+    footprints: list[MovableFootprint]
+    """The selected footprints that move, in selection order, each with the
+    chain ends it carries."""
+    fixed_footprints: tuple[FixedFootprint, ...]
+    """The selected footprints that stay, each with its reason, in the
+    order the judges fixed them."""
+    pad_zones: Mapping[str, tuple[ViaZone, ...]]
+    """By id of each pad of the selected footprints, the zones of its net
+    that connect it (`BoardSnapshot.pad_zones`)."""
+    parts: list[ChainPart]
+    """The chains' parts (`pair_layout.cut_parts`), which `pairing` pairs."""
+    pairing: Pairing
+    """The differential pairs among `parts`, and what to say of those that
+    do not pair, said once a run's chains are final (`Pairing.log`)."""
+    sources: _Sources
+    """What the chains and the judges were taken from, to judge again."""
+
+
+@dataclass(frozen=True)
+class _Sources:
+    """What a run extracts its chains from and judges its vias and
+    footprints by, read once: the selection split into `kept` and `locked`,
+    the board as read, the ids of the tracks the run replaces, the selected
+    vias, free vias added included, those of them that may move, every via
+    of the board, the board's nets, whether the selection forms chains, the
+    frame and the chord tolerance."""
+
+    kept: Sequence[Segment]
+    locked: Sequence[Segment]
+    whole: BoardSnapshot
+    replaced: frozenset[str]
+    vias: tuple[Via, ...]
+    may: Sequence[Via]
+    board_vias: Sequence[Via]
+    nets: frozenset[str]
+    chained: bool
+    frame: UserFrame
+    chord_tolerance: float
+
+
+class _Judged(NamedTuple):
+    """The final chains, the layers they are extracted over, and which
+    vias and footprints move."""
+
+    chains: list[Chain]
+    snapshots: dict[str, LayerSnapshot]
+    movable: list[MovableVia]
+    footprints: list[MovableFootprint]
+    fixed: tuple[FixedFootprint, ...]
 
 
 @dataclass(frozen=True)
@@ -457,6 +556,8 @@ class _Built:
     pads: tuple[StaticPad, ...]
     """The plated through-hole pads the pairwise term takes
     (`_static_pads`)."""
+    bodies: list[BodyInput]
+    """One per moving footprint, with the selected chains' ends."""
 
 
 @dataclass(frozen=True)
@@ -553,11 +654,17 @@ def run_smooth(
         free_within=(
             options.params.attraction_range if options.add_free_vias else None
         ),
+        move_footprints=options.move_footprints,
+        chord_tolerance=options.chord_tolerance,
     )
     if stop is not None and stop():
         return _stopped(read, settings)
     on_stage(Stage.OBSTACLES)
     built = _build(read, options)
+    while crowded := _crowded(read, built, options):
+        read = _rejudged(read, crowded)
+        built = _build(read, options)
+    read.pairing.log()
     if stop is not None and stop():
         return _stopped(read, settings)
     on_stage(Stage.OPTIMIZING)
@@ -616,114 +723,81 @@ def _read(
     ground_nets: Collection[str] = (),
     paired: bool = True,
     free_within: float | None = None,
+    move_footprints: bool = False,
+    chord_tolerance: float = DEFAULT_CHORD_TOLERANCE,
 ) -> _Read:
     """Read the selection, or the whole board as `scope` asks, and the
     copper it needs, split it into chains, its tracks split at the vias on
-    their centrelines, and judge which of its vias move, giving positions in
-    `frame`. When such a via may move and vias are `paired`, find the ground
-    nets, `ground_nets` if given, and name them. With `free_within` and
-    `paired`, a selection's run adds the free vias within that distance of
-    it, mm, to its vias (`_free_vias`)."""
+    their centrelines, and judge which of its vias, and with
+    `move_footprints` which of its footprints, move (`_judged`), giving
+    positions in `frame`. When such a via may move and vias are `paired`,
+    find the ground nets, `ground_nets` if given, and name them. With
+    `free_within` and `paired`, a selection's run adds the free vias within
+    that distance of it, mm, to its vias (`_free_vias`). `chord_tolerance`
+    cuts the chains into the parts that pair (`pair_layout.cut_parts`)."""
     match scope:
         case ScopeOption.SELECTION:
-            selection = read_selection(board)
+            selection = read_selection(board, footprints_alone=move_footprints)
         case ScopeOption.BOARD:
             selection = read_board(board)
         case ScopeOption.SELECTION_ELSE_BOARD:
-            selection = read_selection(board, else_board=True)
+            selection = read_selection(
+                board, else_board=True, footprints_alone=move_footprints
+            )
     selected = selection.segments
     # Locked tracks stay on the board, so they are obstacles or pins like any
     # unselected track.
     replaced = {s.id for s in selected if not s.locked}
     may = [v for v in selection.vias if may_move(v, selection.nets)]
     kept, locked = split_locked(selected)
+    candidates = selection.footprints if move_footprints else ()
     # Unselected vias split tracks too, and every extraction below must split
     # the same tracks, so the board's vias are read here, ahead of the rest of
     # the board, and handed to its read.
     board_vias = read_vias(board)
-    candidates, nets = (
+    free_candidates, nets = (
         _free_candidates(board, selection, board_vias, free_within)
         if free_within is not None and paired and not selection.whole_board
         else ([], selection.nets)
     )
-    # Selected vias without tracks that can be modified leave no chains: only
-    # the stitching vias among them move.
-    chained = bool(kept) or not selection.vias
+    # Selected vias and footprints without tracks that can be modified leave
+    # no chains: only the stitching vias among them and the footprints move.
+    chained = bool(kept) or not (selection.vias or candidates)
     # A moving via meets the copper of every layer it spans, so a selection
     # holding one, or a candidate that may be added, reads them all. The
     # candidates' contacts and zones come from the same read.
-    moves = bool(may or candidates)
+    moves = bool(may or free_candidates)
     whole = BoardSnapshot.read(
         board,
         {s.layer for s in selected if not s.locked},
-        [*may, *candidates],
+        [*may, *free_candidates],
         board_vias=board_vias,
         every_copper_layer=moves,
         with_pad_connections=moves and paired,
+        selected_footprints=candidates,
     )
-    free = _free_vias(candidates, whole, frame)
+    free = _free_vias(free_candidates, whole, frame)
     # A free via touches no track, so adding it changes no chain.
     selection = replace(selection, vias=(*selection.vias, *free), nets=nets)
     may += free
-    snapshots = _slices(whole, replaced)
     grounded = bool(may) and paired
     ground = _ground_nets(whole, ground_nets) if grounded else frozenset[str]()
     spreading = ground.union(whole.zone_layers) if ground else ground
-    # A moving via's copper must not hold the chains it carries where they
-    # leave it, and the chains through it end there. Only the last extraction
-    # before the copper is final says what it leaves out.
-    notes: list[str] = []
-    chains = (
-        _extract_chains(
-            kept,
-            locked,
-            snapshots,
-            may,
-            selection.vias,
-            board_vias,
-            frame,
-            notes.append,
-        )
-        if chained
-        else []
-    )
-    # The chain ends a via would carry are known only now: the copper that
-    # pins, read above, decides where loops are cut and which ends join a
-    # track, though an end on a via's centre stays there in every extraction
-    # (`chain.split_chains`).
-    movable = movable_vias(
-        selection.vias,
-        whole.via_copper.contacts(carried_copper(selection.vias, chains)),
-        chains,
-        frame=frame,
-        zones=whole.via_zones,
-        nets=selection.nets,
-    )
-    moving = [m.via for m in movable]
-    if chained and {v.id for v in moving} != {v.id for v in may}:
-        notes = []
-        chains = _extract_chains(
-            kept,
-            locked,
-            snapshots,
-            moving,
-            selection.vias,
-            board_vias,
-            frame,
-            notes.append,
-        )
-    chains, snapshots = _leave_out(
-        _Extracted(kept, locked, snapshots, chains, notes),
+    sources = _Sources(
+        kept,
+        locked,
         whole,
-        replaced,
-        moving,
+        frozenset(replaced),
         selection.vias,
+        may,
+        board_vias,
+        selection.nets,
+        chained,
         frame,
+        chord_tolerance,
     )
-    # Extracting again may order the chains differently, and leaves the
-    # chains through a via that stays whole; an end it owns stays pinned.
-    owned = owned_ends(selection.vias, chains)
-    movable = [replace(m, ends=owned[m.via.id]) for m in movable]
+    judged = _judged(sources, list(whole.footprints.values()))
+    parts = cut_parts(judged.chains, chord_tolerance)
     read_scope = Scope(
         ScopeKind.BOARD if selection.whole_board else ScopeKind.SELECTION,
         len({s.id for s in selected}),
@@ -732,9 +806,9 @@ def _read(
     )
     return _Read(
         selected,
-        chains,
-        snapshots,
-        movable,
+        judged.chains,
+        judged.snapshots,
+        judged.movable,
         frame,
         ground,
         spreading,
@@ -744,6 +818,175 @@ def _read(
         clearances,
         whole.pair_gaps,
         frozenset(v.id for v in free),
+        footprints=judged.footprints,
+        fixed_footprints=judged.fixed,
+        pad_zones=whole.pad_zones,
+        parts=parts,
+        pairing=pair_up([p.chain for p in parts], chord_tolerance),
+        sources=sources,
+    )
+
+
+def _judged(
+    sources: _Sources,
+    candidates: Sequence[Footprint],
+    fixed: Sequence[FixedFootprint] = (),
+) -> _Judged:
+    """The chains of `sources` and which of its vias and of the footprint
+    `candidates` move, the judges brought to one fixed point; `fixed` are
+    the footprints fixed already, which lead the result's.
+
+    The chains are extracted cut at every via that may move and at the
+    candidates' pads, and each judge takes them: the vias' (`movable_vias`)
+    and the footprints' (`footprints.movable_footprints`). A candidate it
+    fixes pins the chains at its pads again, so they are extracted and
+    judged again until no candidate is fixed; the candidates only shrink.
+    The vias are judged on the last extraction. Only then is the copper
+    final: a moving via's copper must not hold the chains it carries where
+    they leave it, nor a moving footprint's, and the chains through a via
+    that stays end there no more, so they are extracted once more, cut at
+    the moving vias' copper and the moving footprints' pads alone, when a
+    via stays; the selected tracks no chain takes then pin them as
+    unselected copper (`_leave_out`). The ends each mover carries are taken
+    from those chains, and each end a footprint carries is pinned, as the
+    optimizer takes it (`optimize.BodyInput.ends`): a junction's on a
+    moving pad too, all its branches carried together, as a moving via
+    carries a junction's ends on its centre."""
+    s = sources
+    snapshots = _slices(s.whole, s.replaced)
+    staying = list(fixed)
+    moving_footprints = list(candidates)
+    while True:
+        ids = {f.id for f in moving_footprints}
+        notes: list[str] = []
+        chains = (
+            _extract_chains(
+                s.kept,
+                s.locked,
+                snapshots,
+                s.may,
+                ids,
+                s.vias,
+                s.board_vias,
+                s.frame,
+                notes.append,
+            )
+            if s.chained
+            else []
+        )
+        # The chain ends a via would carry are known only now: the copper
+        # that pins, read above, decides where loops are cut and which ends
+        # join a track, though an end on a via's centre stays there in every
+        # extraction (`chain.split_chains`).
+        movable = movable_vias(
+            s.vias,
+            s.whole.via_copper.contacts(carried_copper(s.vias, chains)),
+            chains,
+            frame=s.frame,
+            zones=s.whole.via_zones,
+            nets=s.nets,
+        )
+        judged = (
+            movable_footprints(
+                moving_footprints,
+                chains,
+                snapshots,
+                vias=s.vias,
+                nets=s.nets,
+                coupled=_coupled(chains, s.chord_tolerance),
+            )
+            if moving_footprints
+            else Judged([], [])
+        )
+        staying += judged.fixed
+        if not judged.fixed:
+            break
+        moving_footprints = [m.footprint for m in judged.movable]
+    moving = [m.via for m in movable]
+    if s.chained and {v.id for v in moving} != {v.id for v in s.may}:
+        notes = []
+        chains = _extract_chains(
+            s.kept,
+            s.locked,
+            snapshots,
+            moving,
+            ids,
+            s.vias,
+            s.board_vias,
+            s.frame,
+            notes.append,
+        )
+    chains, snapshots = _leave_out(
+        _Extracted(s.kept, s.locked, snapshots, chains, notes),
+        s.whole,
+        s.replaced,
+        moving,
+        ids,
+        s.vias,
+        s.frame,
+    )
+    # Extracting again may order the chains differently, and leaves the
+    # chains through a via that stays whole; an end it owns stays pinned.
+    owned = owned_ends(s.vias, chains)
+    movable = [replace(m, ends=owned[m.via.id]) for m in movable]
+    carried = footprint_ends(ids, chains, snapshots)
+    footprints = [MovableFootprint(f, carried[f.id]) for f in moving_footprints]
+    return _Judged(
+        _carried_pinned(chains, footprints),
+        snapshots,
+        movable,
+        footprints,
+        tuple(staying),
+    )
+
+
+def _coupled(chains: Sequence[Chain], chord_tolerance: float) -> frozenset[int]:
+    """The `chains` that hold a coupled section
+    (`pair_layout.coupled_chains`), found without a word (`Pairing.log`)."""
+    parts = cut_parts(chains, chord_tolerance)
+    pairing = pair_up([p.chain for p in parts], chord_tolerance)
+    return coupled_chains(parts, pairing.found)
+
+
+def _carried_pinned(
+    chains: Sequence[Chain], footprints: Sequence[MovableFootprint]
+) -> list[Chain]:
+    """`chains` with each end one of `footprints` carries pinned."""
+    ends: dict[int, set[int]] = {}
+    for f in footprints:
+        for end in f.ends:
+            ends.setdefault(end.chain, set()).add(-1 if end.last else 0)
+    pinned: list[Chain] = []
+    for k, chain in enumerate(chains):
+        if k not in ends:
+            pinned.append(chain)
+            continue
+        pins = list(chain.pinned)
+        for end in ends[k]:
+            pins[end] = True
+        pinned.append(replace(chain, pinned=tuple(pins)))
+    return pinned
+
+
+def _rejudged(read: _Read, crowded: Sequence[FixedFootprint]) -> _Read:
+    """`read` judged again with the footprints `crowded` fixed too."""
+    gone = {f.footprint.id for f in crowded}
+    judged = _judged(
+        read.sources,
+        [m.footprint for m in read.footprints if m.footprint.id not in gone],
+        [*read.fixed_footprints, *crowded],
+    )
+    tolerance = read.sources.chord_tolerance
+    parts = cut_parts(judged.chains, tolerance)
+    return replace(
+        read,
+        chains=judged.chains,
+        snapshots=judged.snapshots,
+        movable=judged.movable,
+        footprints=judged.footprints,
+        fixed_footprints=judged.fixed,
+        parts=parts,
+        pairing=pair_up([p.chain for p in parts], tolerance),
     )
 
 
@@ -844,6 +1087,7 @@ def _leave_out(
     whole: BoardSnapshot,
     replaced: Collection[str],
     moving: Sequence[Via],
+    footprints: Collection[str],
     selected: Sequence[Via],
     frame: UserFrame,
 ) -> tuple[list[Chain], dict[str, LayerSnapshot]]:
@@ -851,8 +1095,9 @@ def _leave_out(
     tracks no chain of `extracted` took are taken out of the `replaced`
     ones and stay on the board as unselected copper, which pins and blocks
     the chains as any other does, and the chains are extracted again, cut
-    at the vias `moving` among the `selected` ones; the extraction's notes
-    on them are logged."""
+    at the vias `moving` among the `selected` ones and at the pads of the
+    footprints `footprints`, by id; the extraction's notes on them are
+    logged."""
     kept, locked, snapshots, chains, notes = extracted
     left_out = {s.id for s in kept} - {i for c in chains for i in c.segment_ids}
     if not left_out:
@@ -869,6 +1114,7 @@ def _leave_out(
             locked,
             snapshots,
             moving,
+            footprints,
             selected,
             whole.vias,
             frame,
@@ -907,14 +1153,15 @@ def _ground_nets(whole: BoardSnapshot, given: Collection[str]) -> frozenset[str]
 
 
 def _build(read: _Read, options: SmoothOptions) -> _Built:
-    """The optimizer's inputs for the chains and vias of `read`."""
+    """The optimizer's inputs for the chains, vias and footprints of
+    `read`."""
     moving = {m.via.id for m in read.movable}
     clearances = read.clearances
-    # Every field of the run shares the board's items, read once.
-    board = board_items(read.snapshots.values(), moving)
+    # Every field of the run shares the board's items, read once, without
+    # the copper that moves.
+    board = board_items(read.snapshots.values(), moving | _footprint_copper(read))
     whole = _chain_inputs(read.chains, read.snapshots, clearances, board, read.frame)
-    parts = cut_parts(read.chains, options.chord_tolerance)
-    pairs = find_pairs([part.chain for part in parts], options.chord_tolerance)
+    parts, pairs = read.parts, read.pairing.found
 
     def section_field(
         layer: str, a: ChainCentreline, b: ChainCentreline, gap: float
@@ -943,7 +1190,140 @@ def _build(read: _Read, options: SmoothOptions) -> _Built:
         static,
     )
     pads = _static_pads(read.snapshots, read.pad_connections, read.ground_nets)
-    return _Built(whole, parts, pairs, layout, via_inputs, static, pads)
+    bodies = _bodies(read, board, options)
+    return _Built(whole, parts, pairs, layout, via_inputs, static, pads, bodies)
+
+
+def _footprint_copper(read: _Read) -> set[str]:
+    """The ids of the pads and copper shapes of `read`'s moving
+    footprints."""
+    return {
+        i
+        for m in read.footprints
+        for i in (*m.footprint.pad_ids, *m.footprint.shape_ids)
+    }
+
+
+def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput]:
+    """One optimizer input per moving footprint of `read`, carrying the
+    chain ends it carries, turning as `options` say: an outline of each of
+    its pads and copper shapes on each layer read, in its field over
+    `board`'s items, which hold no moving copper. A pad's keeps its own
+    clearance where it has one, stays in the zones of its net that connect
+    it, is stopped by its net's vias standing still and keeps out of the
+    rule areas keeping out pads (`obstacles.build_pad_keepouts`); outlines
+    of one layer, net and clearance share a field."""
+    clearances = read.clearances
+    fields: dict[tuple[str, str, float | None], Obstacles] = {}
+    stops: dict[tuple[str, str], Obstacles | None] = {}
+    keepouts = {
+        layer: build_pad_keepouts(snapshot)
+        for layer, snapshot in read.snapshots.items()
+    }
+
+    def field(snapshot: LayerSnapshot, net: str, own: float | None) -> Obstacles:
+        key = (snapshot.layer, net, own)
+        if key not in fields:
+            fields[key] = build_rigid_obstacles(
+                snapshot,
+                net,
+                clearance=own,
+                edge_clearance=clearances.edge,
+                hole_clearance=clearances.hole,
+                board=board,
+            )
+        return fields[key]
+
+    def stopping(snapshot: LayerSnapshot, net: str) -> Obstacles | None:
+        key = (snapshot.layer, net)
+        if key not in stops:
+            stops[key] = build_rigid_stops(snapshot, net, board=board)
+        return stops[key]
+
+    bodies: list[BodyInput] = []
+    for moving in read.footprints:
+        fp = moving.footprint
+        outlines: list[Outline] = []
+        for layer, snapshot in read.snapshots.items():
+            for pad in snapshot.pads:
+                if pad.owner != fp.id or pad.shape is None:
+                    continue
+                own = pad.clearance_override
+                pad_field: ObstacleField = field(snapshot, pad.net, own)
+                kept_out = keepouts[layer]
+                if kept_out is not None:
+                    pad_field = CompositeField([pad_field, kept_out])
+                outlines.append(
+                    Outline(
+                        f"pad {pad.name}",
+                        pad.net,
+                        layer,
+                        pad.shape,
+                        snapshot.clearance(pad.net) if own is None else own,
+                        pad_field,
+                        own_clearance=own is not None,
+                        zones=read.pad_zones.get(pad.id, ()),
+                        own_net=stopping(snapshot, pad.net),
+                        pad=True,
+                    )
+                )
+            outlines += [
+                Outline(
+                    g.description,
+                    g.net,
+                    layer,
+                    g.geometry,
+                    snapshot.clearance(g.net),
+                    field(snapshot, g.net, None),
+                )
+                for g in snapshot.graphics
+                if g.owner == fp.id
+            ]
+        bodies.append(
+            BodyInput(
+                fp.reference, tuple(outlines), moving.ends, options.turn_footprints
+            )
+        )
+    return bodies
+
+
+def _crowded(
+    read: _Read, built: _Built, options: SmoothOptions
+) -> list[FixedFootprint]:
+    """The moving footprints of `read` whose copper starts inside a
+    clearance, by the start check of the problem `built` makes
+    (`optimize.start_violations`), each fixed for the first place it names
+    in its copper, against anything but its own: both, where two start too
+    close."""
+    if not built.bodies:
+        return []
+    layout = built.layout
+    found = start_violations(
+        layout.inputs,
+        options.params,
+        options.settings,
+        _laid_out_vias(layout, built.via_inputs),
+        hole_clearance=read.clearances.hole,
+        hole_to_hole=read.clearances.hole_to_hole,
+        pair_gaps=read.pair_gaps,
+        pairs=layout.sections,
+        bodies=_laid_out_bodies(layout, built.bodies),
+        allow_via_in_pad=options.allow_via_in_pad,
+        static_vias=tuple(built.static.values()),
+        static_pads=built.pads,
+        arc_chords=arc_chords(read.arcs),
+    )
+    first: dict[int, str] = {}
+    for violation in found:
+        for b in violation.bodies:
+            first.setdefault(b, violation.describe(read.frame))
+    return [
+        stays(
+            read.footprints[b].footprint,
+            f"its copper starts inside a clearance {place}",
+        )
+        for b, place in sorted(first.items())
+    ]
 
 
 def _optimize(
@@ -958,7 +1338,12 @@ def _optimize(
     if `stop` ended the optimizer's setup."""
     layout = built.layout
     logger.info(
-        _optimizing(len(read.chains), len(layout.diff_pairs), len(read.movable))
+        _optimizing(
+            len(read.chains),
+            len(layout.diff_pairs),
+            len(read.movable),
+            len(read.footprints),
+        )
     )
     started = monotonic()
     try:
@@ -971,6 +1356,8 @@ def _optimize(
             hole_to_hole=read.clearances.hole_to_hole,
             pair_gaps=read.pair_gaps,
             pairs=layout.sections,
+            bodies=_laid_out_bodies(layout, built.bodies),
+            allow_via_in_pad=options.allow_via_in_pad,
             clock=monotonic,
             started=started,
             static_vias=tuple(built.static.values()),
@@ -1110,13 +1497,19 @@ def _commit(
     return report(committed=True)
 
 
-def _optimizing(chains: int, pairs: int, vias: int) -> str:
+def _optimizing(chains: int, pairs: int, vias: int, footprints: int = 0) -> str:
     message = f"Optimizing {chains} chain{'' if chains == 1 else 's'}"
     if pairs:
         message += f", {pairs} differential pair{'' if pairs == 1 else 's'} among them"
-    if not vias:
+    movers = [
+        f"{count} moving {noun}{'' if count == 1 else 's'}"
+        for count, noun in ((vias, "via"), (footprints, "footprint"))
+        if count
+    ]
+    if not movers:
         return message
-    return f"{message} and {vias} moving via{'' if vias == 1 else 's'}"
+    *first, last = [message, *movers]
+    return f"{', '.join(first)} and {last}"
 
 
 def _extract_chains(
@@ -1124,26 +1517,37 @@ def _extract_chains(
     locked: Sequence[Segment],
     snapshots: Mapping[str, LayerSnapshot],
     moving: Sequence[Via],
+    footprints: Collection[str],
     selected: Sequence[Via],
     board_vias: Sequence[Via],
     frame: UserFrame,
     left_out: Callable[[str], None],
 ) -> list[Chain]:
     """The chains of the selection split into `kept` and `locked`, held by
-    the same-net copper of their layers but the vias `moving`: pinned where
+    the same-net copper of their layers but the vias `moving` and the pads
+    and copper shapes of the footprints `footprints`, by id: pinned where
     it touches them, or, for a pad or a via, pinned on its anchor. Its
     tracks are split at the anchors of the `board_vias` and the pads on
     their centrelines, and get stubs to those whose copper their copper
-    overlaps off the anchor (`chain.split_chains`). The vias `moving` cut the chains
-    through their centres instead, and carry the ends they own among the
-    `selected` ones. Each piece that forms no chain is said to `left_out`."""
+    overlaps off the anchor (`chain.split_chains`). The vias `moving` cut
+    the chains through their centres instead, and carry the ends they own
+    among the `selected` ones; the footprints' pads cut them at their
+    anchors and connection points, and the footprints carry the ends there
+    (`footprints.pad_cuts`). Each piece that forms no chain is said to
+    `left_out`."""
     ids = {v.id for v in moving}
 
     def copper(layer: str, net: str) -> list[SameNetCopper]:
         snapshot = snapshots[layer]
-        if ids:
-            staying = tuple(v for v in snapshot.vias if v.id not in ids)
-            snapshot = replace(snapshot, vias=staying)
+        if ids or footprints:
+            snapshot = replace(
+                snapshot,
+                vias=tuple(v for v in snapshot.vias if v.id not in ids),
+                pads=tuple(p for p in snapshot.pads if p.owner not in footprints),
+                graphics=tuple(
+                    g for g in snapshot.graphics if g.owner not in footprints
+                ),
+            )
         return snapshot.same_net_copper(net)
 
     return split_chains(
@@ -1152,7 +1556,7 @@ def _extract_chains(
         copper,
         frame=frame,
         left_out=left_out,
-        cuts=chain_cuts(moving, selected),
+        cuts=pad_cuts(footprints, snapshots, chain_cuts(moving, selected)),
         vias=board_vias,
         via_tolerance=START_TOLERANCE,
     )
@@ -1347,6 +1751,11 @@ def _static_pads(
 def _laid_out_vias(layout: Layout, via_inputs: Sequence[ViaInput]) -> list[ViaInput]:
     """`via_inputs` with their ends among the optimizer's chains."""
     return [replace(v, ends=layout.ends(v.ends)) for v in via_inputs]
+
+
+def _laid_out_bodies(layout: Layout, bodies: Sequence[BodyInput]) -> list[BodyInput]:
+    """`bodies` with their ends among the optimizer's chains."""
+    return [replace(b, ends=layout.ends(b.ends)) for b in bodies]
 
 
 def _section_tracks(
