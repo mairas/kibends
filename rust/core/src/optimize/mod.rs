@@ -55,7 +55,7 @@
 //! their distance only where their spans overlap.
 //!
 //! A rigid body, a footprint's copper, moves by its pose, a translation
-//! and a turn, its variables (`layout`). Its copper is rigid members,
+//! and a rotation, its variables (`layout`). Its copper is rigid members,
 //! zero-width closed rings that its pose moves whole, and the chain ends
 //! on its pads move with it as a via's do with the via; the rigid members
 //! of one body do not see each other (`members::Members::seen`). Being of

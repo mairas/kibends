@@ -2,18 +2,18 @@
 (`Placement`), from the optimizer's (`results.BodyResult`), and the chain
 ends it carries on that pose (`place`). It makes no KiCad call.
 
-The optimizer turns a body by any angle; the committed turn is that angle
-snapped to `STEPS_PER_DEGREE`. The turn is snapped, not the angle KiCad
+The optimizer rotates a body by any angle; the committed rotation is that angle
+snapped to `STEPS_PER_DEGREE`. The rotation is snapped, not the angle KiCad
 gives, so a footprint drawn on the 0.1° grid stays on it, one drawn off it
-keeps its offset, and a held turn, exactly 0, leaves its angle as drawn.
-The snapped turn is taken about the centroid of the body's copper, and the
+keeps its offset, and a held rotation, exactly 0, leaves its angle as drawn.
+The snapped rotation is taken about the centroid of the body's copper, and the
 translation chosen so that the centroid lands where the optimizer put it:
 the snap then moves each point of the copper by no more than the snapped
 angle at that point's distance from the centroid, however far the
 footprint's origin lies from its copper. The committed position is the
 origin's image, on KiCad's 1 nm grid.
 
-Every child of the footprint turns about that position as kipy turns a
+Every child of the footprint rotates about that position as kipy rotates a
 footprint's children (`Placement.point`: `kipy.geometry.Vector2.rotate`,
 which truncates toward zero), so a chain end on a pad's anchor takes the
 anchor as the commit writes it; an end at a connection point off the
@@ -49,53 +49,55 @@ from kibends.snapshot import Footprint
 from kibends.vias import ChainEnd
 
 STEPS_PER_DEGREE = 10
-"""The committed turn is a whole number of these steps: 0.1°."""
+"""The committed rotation is a whole number of these steps: 0.1°."""
 
 
 @dataclass(frozen=True)
 class Placement:
-    """Where a run leaves a moving footprint: its origin and its turn."""
+    """Where a run leaves a moving footprint: its origin and its rotation."""
 
     footprint: Footprint
     position: NmPoint
     """Its origin, nm."""
-    turn: float
+    rotation: float
     """Degrees, counterclockwise as KiCad gives angles, a multiple of
     1 / STEPS_PER_DEGREE; 0 where it keeps its angle."""
 
     @property
     def moved(self) -> bool:
-        return self.position != self.footprint.position or self.turn != 0
+        return self.position != self.footprint.position or self.rotation != 0
 
     @property
     def angle(self) -> float:
         """Its orientation, degrees as KiCad gives it, in (-180, 180] as
         kipy's setter normalises it."""
         return (
-            Angle.from_degrees(self.footprint.angle + self.turn).normalize180().degrees
+            Angle.from_degrees(self.footprint.angle + self.rotation)
+            .normalize180()
+            .degrees
         )
 
     def point(self, drawn: NmPoint) -> NmPoint:
         """Where a child of the footprint at `drawn` goes, nm: moved with
-        its origin, then turned about it, as kipy's position and
+        its origin, then rotated about it, as kipy's position and
         orientation setters move it."""
         (x, y), (ox, oy) = drawn, self.footprint.position
         px, py = self.position
-        turned = Vector2.from_xy(x - ox + px, y - oy + py).rotate(
-            Angle.from_degrees(self.turn), Vector2.from_xy(px, py)
+        rotated = Vector2.from_xy(x - ox + px, y - oy + py).rotate(
+            Angle.from_degrees(self.rotation), Vector2.from_xy(px, py)
         )
-        return turned.x, turned.y
+        return rotated.x, rotated.y
 
     def image(self, drawn: Point2) -> Point2:
         """Where a point at `drawn` goes, mm, unrounded."""
         ox, oy = _mm(self.footprint.position)
         px, py = _mm(self.position)
-        dx, dy = _turned(drawn[0] - ox, drawn[1] - oy, self.turn)
+        dx, dy = _rotated(drawn[0] - ox, drawn[1] - oy, self.rotation)
         return px + dx, py + dy
 
     def geometry(self, drawn: BaseGeometry) -> BaseGeometry:
         """`drawn`, mm, where the footprint takes it (`image`)."""
-        a = normalize_angle_radians(math.radians(self.turn))
+        a = normalize_angle_radians(math.radians(self.rotation))
         c, s = math.cos(a), math.sin(a)
         ox, oy = _mm(self.footprint.position)
         px, py = _mm(self.position)
@@ -109,7 +111,7 @@ class Body(NamedTuple):
 
     footprint: Footprint
     copper: BaseGeometry
-    """Its copper, whose centroid the snapped turn is about, mm."""
+    """Its copper, whose centroid the snapped rotation is about, mm."""
     anchors: frozenset[NmPoint]
     """Its pads' anchors, nm."""
     ends: tuple[ChainEnd, ...]
@@ -146,17 +148,17 @@ def place(
 
 
 def _snapped(body: Body) -> Placement:
-    """`body`'s placement with its turn snapped about its copper's
+    """`body`'s placement with its rotation snapped about its copper's
     centroid, before any chain is lengthened."""
     fp = body.footprint
     clockwise = math.degrees(body.pose.angle)
-    # Adding 0.0 turns the -0.0 of a turn that snaps to none into 0.0.
-    turn = -round(clockwise * STEPS_PER_DEGREE) / STEPS_PER_DEGREE + 0.0
+    # Adding 0.0 turns the -0.0 of a rotation that snaps to none into 0.0.
+    rotation = -round(clockwise * STEPS_PER_DEGREE) / STEPS_PER_DEGREE + 0.0
     centroid = body.copper.centroid
     (cx, cy), *_ = body.pose.apply(np.array([[centroid.x, centroid.y]]))
     ox, oy = _mm(fp.position)
-    dx, dy = _turned(ox - centroid.x, oy - centroid.y, turn)
-    return Placement(fp, _nm((float(cx) + dx, float(cy) + dy)), turn)
+    dx, dy = _rotated(ox - centroid.x, oy - centroid.y, rotation)
+    return Placement(fp, _nm((float(cx) + dx, float(cy) + dy)), rotation)
 
 
 def _carry(
@@ -214,10 +216,10 @@ def _lengthening(
     return None
 
 
-def _turned(dx: float, dy: float, turn: float) -> Point2:
-    """(dx, dy) turned by `turn` degrees counterclockwise as KiCad shows the
+def _rotated(dx: float, dy: float, rotation: float) -> Point2:
+    """(dx, dy) rotated by `rotation` degrees counterclockwise as KiCad shows the
     board, by kipy's formula (`kipy.geometry.Vector2.rotate`), unrounded."""
-    a = normalize_angle_radians(math.radians(turn))
+    a = normalize_angle_radians(math.radians(rotation))
     s, c = math.sin(a), math.cos(a)
     return dy * s + dx * c, dy * c - dx * s
 

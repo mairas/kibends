@@ -18,6 +18,8 @@ KiCad's DRC, which you should run after every run.
   out of those that keep out vias; a via may stand in an area that keeps
   out tracks only, as in KiCad's DRC, while the tracks it carries stay
   out.
+- Rule areas that keep out pads, for a moving footprint's pads, which may
+  touch them but not enter them.
 - For a moving via, the outlines and clearances of the zones it connects
   to, the board's or a footprint's (see
   [Vias in zones](selection.md#vias-in-zones)).
@@ -81,7 +83,7 @@ that starts clean ends clean by these rules.
   than the netclass clearances, such as a larger clearance for vias, can
   be broken by the smoothed tracks.
 - Board minimums from Board Setup other than the three above.
-- Rule areas' keepouts of pads, copper pours and footprints.
+- Rule areas' keepouts of copper pours and footprints.
 - Stricter rules for blind, buried or micro vias.
 - Zones: kibends does not refill them. Thermal reliefs, island removal,
   hatched fills and minimum width through narrow necks are not modelled.

@@ -1099,8 +1099,8 @@ FP_AT = (5.0, 1.0)
 """Where `part` puts its footprint's origin, mm."""
 PADS = {"R1-1": (4.2, 1.0), "R1-2": (5.8, 1.0)}
 """`part`'s pads by id, at their anchors, mm."""
-TURN = -12.3
-"""The turn `placed` gives, degrees counterclockwise: 12.3° clockwise."""
+ROTATION = -12.3
+"""The rotation `placed` gives, degrees counterclockwise: 12.3° clockwise."""
 UNKNOWN_FIELD = 127
 """A field number neither a footprint's message nor a pad's knows."""
 
@@ -1144,11 +1144,11 @@ def read_footprint(board: CommitBoard) -> Footprint:
     return snapshot.footprints["R1"]
 
 
-def placed(board: CommitBoard, turn: float = TURN) -> Placement:
-    """R1 moved by (1, -0.5) mm and turned by `turn`."""
+def placed(board: CommitBoard, rotation: float = ROTATION) -> Placement:
+    """R1 moved by (1, -0.5) mm and rotated by `rotation`."""
     fp = read_footprint(board)
     x, y = fp.position
-    return Placement(fp, (x + nm(1.0), y - nm(0.5)), turn)
+    return Placement(fp, (x + nm(1.0), y - nm(0.5)), rotation)
 
 
 def commit_footprints(
@@ -1206,7 +1206,7 @@ def shifted(footprint: FootprintProto) -> None:
     footprint.position.x_nm += 1
 
 
-def turned_back(footprint: FootprintProto) -> None:
+def rotated_back(footprint: FootprintProto) -> None:
     footprint.orientation.value_degrees = 0.0
 
 
@@ -1230,17 +1230,17 @@ class TestMovedFootprints:
         (sent,) = board.updated
         assert sent.id.value == "R1"
         assert at(sent.position) == placement.position
-        assert sent.orientation.value_degrees == placement.angle == TURN
+        assert sent.orientation.value_degrees == placement.angle == ROTATION
         pads = children(sent, PadProto)
         assert [p.id.value for p in pads] == list(PADS)
         assert [at(p.position) for p in pads] == [
             placement.point(nm_at(a)) for a in PADS.values()
         ]
-        assert [p.pad_stack.angle.value_degrees for p in pads] == [TURN, TURN]
+        assert [p.pad_stack.angle.value_degrees for p in pads] == [ROTATION, ROTATION]
 
-    def test_a_held_turn_keeps_the_angle_as_drawn(self) -> None:
+    def test_a_held_rotation_keeps_the_angle_as_drawn(self) -> None:
         board = footprint_board(part(angle=360 / 7))
-        placement = placed(board, turn=0.0)
+        placement = placed(board, rotation=0.0)
 
         commit_footprints(board, [placement])
 
@@ -1290,11 +1290,11 @@ class TestMovedFootprints:
             (user_field, (5.0, 2.5), 45.0),
         ):
             assert at(field.text.text.position) == placement.point(nm_at(was))
-            assert field.text.text.attributes.angle.value_degrees == angle + TURN
+            assert field.text.text.attributes.angle.value_degrees == angle + ROTATION
         assert user_field.name == "MPN"
         (text,) = children(sent, BoardTextProto)
         assert at(text.text.position) == placement.point(nm_at((5.0, 1.5)))
-        assert text.text.attributes.angle.value_degrees == 90.0 + TURN
+        assert text.text.attributes.angle.value_degrees == 90.0 + ROTATION
         (shape,) = children(sent, BoardGraphicShape)
         assert shape.id.value == "rect"
         assert shape.shape.WhichOneof("geometry") == "polygon"
@@ -1336,11 +1336,11 @@ class TestMovedFootprints:
     def test_moves_each_point_of_a_shape(
         self, shape: kbt.BoardShape, points: list[str]
     ) -> None:
-        """A rectangle turned by a multiple of 90° stays a rectangle."""
+        """A rectangle rotated by a multiple of 90° stays a rectangle."""
         shape.layer = BL.BL_F_SilkS
         board = footprint_board(part(shape))
         (drawn,) = children(read_footprint(board).message, BoardGraphicShape)
-        placement = placed(board, turn=90.0)
+        placement = placed(board, rotation=90.0)
 
         commit_footprints(board, [placement])
 
@@ -1414,7 +1414,7 @@ class TestMovedFootprints:
             kipy_footprint("R1", "R1", position=FP_AT),
             None,
         ],
-        ids=["turned", "a child added", "its pads gone", "deleted"],
+        ids=["rotated", "a child added", "its pads gone", "deleted"],
     )
     def test_a_footprint_changed_since_reading_refuses_the_commit(
         self, now: kbt.FootprintInstance | None
@@ -1430,7 +1430,7 @@ class TestMovedFootprints:
 
     @pytest.mark.parametrize(
         "elsewhere",
-        [shifted, turned_back, moved_pad],
+        [shifted, rotated_back, moved_pad],
         ids=["position", "angle", "a pad"],
     )
     def test_a_footprint_kicad_places_otherwise_drops_the_commit(

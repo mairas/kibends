@@ -60,7 +60,7 @@
 //!
 //! A rigid member is judged as any member, edge by edge, and the chain
 //! ends a body carries as any chain's; what moves back of a body's points
-//! moves the whole body back, its translation and its turn
+//! moves the whole body back, its translation and its rotation
 //! (`problem::Layout::variables_back`). What only stops a rigid member
 //! (`members::Rigid::stops`), the outside of where the zones of its net
 //! connect it, is judged both ways: an edge as its static copper is, and

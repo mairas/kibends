@@ -60,7 +60,7 @@
 //! diameter times the moving via's weight, or the pad's for a via standing
 //! still, and its gradient reaches the via's centre where it moves, and the
 //! ends of the pad's edge nearest the centre, and through them the body's
-//! pose. So a body pulled onto a via of its net slides or turns along it,
+//! pose. So a body pulled onto a via of its net slides or rotates along it,
 //! and a moving via steps aside. Judged pad by pad, a via across the
 //! shared edge of two touching pads, or in the overlap of two, goes deeper
 //! into one of them whichever way it crosses their edges, so it stays

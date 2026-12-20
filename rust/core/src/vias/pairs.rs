@@ -54,8 +54,8 @@
 //!
 //! A pad that moves with its footprint is carried by the rigid member of
 //! its hole's wall on one layer (`Carrier`): its centre follows the mean
-//! of the ring's vertices and its slot turns as the ring's first vertex
-//! turns about that mean, so the term is a function of the ring's points,
+//! of the ring's vertices and its slot rotates as the ring's first vertex
+//! rotates about that mean, so the term is a function of the ring's points,
 //! and the push it gives the via goes back onto them, whence to the body's
 //! pose. Its copper and hole are kept clear of by the members, not by the
 //! moving via's static field, which holds no moving copper.
@@ -169,7 +169,7 @@ pub struct PairPad {
 
 /// The rigid member of the wall of a moving pad's hole, whose points carry
 /// the pad: the mean of the ring's vertices and its first vertex, as
-/// drawn, give where the pad lies and how far it turned. The ring is
+/// drawn, give where the pad lies and how far it rotated. The ring is
 /// closed, its last point its first.
 #[derive(Clone, Debug)]
 pub struct Carrier {
@@ -191,7 +191,7 @@ impl Carrier {
 
     /// Where `pad`, drawn as it is, lies with its carrier's ring at `ring`:
     /// its centre, its slot, the ring's mean, and the cosine and sine of
-    /// the turn from the drawn ring.
+    /// the rotation from the drawn ring.
     fn carried(&self, pad: &PairPad, ring: &[V2]) -> Carried {
         let centre = mean(vertices(ring));
         let spoke = ring[0] - centre;
@@ -200,11 +200,11 @@ impl Carrier {
             self.spoke.dot(spoke) / scale,
             self.spoke.cross(spoke) / scale,
         );
-        let turn = |v: V2| V2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y);
-        let offset = turn(pad.position - self.centre);
+        let rotate = |v: V2| V2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y);
+        let offset = rotate(pad.position - self.centre);
         Carried {
             position: centre + offset,
-            slot: turn(pad.slot),
+            slot: rotate(pad.slot),
             offset,
             spoke,
             count: vertices(ring).len(),
@@ -228,7 +228,7 @@ impl Carried {
     /// The gradient on each point of the ring of a pad term whose
     /// gradient at the via's centre is `push`, with the via's nearest
     /// point on the hole's segment `along` its slot, -1 to 1: the pad's
-    /// centre moves with the ring's mean and turns with the ring's first
+    /// centre moves with the ring's mean and rotates with the ring's first
     /// vertex about it. The closing point gets none.
     fn gradient(&self, push: V2, along: f64, points: usize) -> Vec<V2> {
         let perp = |v: V2| V2::new(-v.y, v.x);
@@ -236,11 +236,11 @@ impl Carried {
         let on_slot = -(along * push);
         let torque = on_centre.dot(perp(self.offset)) + on_slot.dot(perp(self.slot));
         let squared = self.spoke.dot(self.spoke);
-        let turning = (torque / squared) * perp(self.spoke);
+        let rotating = (torque / squared) * perp(self.spoke);
         let n = self.count as f64;
-        let shared = (1.0 / n) * (on_centre - turning);
+        let shared = (1.0 / n) * (on_centre - rotating);
         let mut gradient = vec![shared; self.count];
-        gradient[0] = gradient[0] + turning;
+        gradient[0] = gradient[0] + rotating;
         gradient.resize(points, V2::default());
         gradient
     }
@@ -1525,7 +1525,7 @@ mod tests {
         }
     }
 
-    /// A closed square ring of side 1.2 about `at`, turned `angle`.
+    /// A closed square ring of side 1.2 about `at`, rotated `angle`.
     fn ring(at: V2, angle: f64) -> Vec<V2> {
         let (sin, cos) = (libm::sin(angle), libm::cos(angle));
         [
@@ -1555,12 +1555,12 @@ mod tests {
     fn a_carried_pad_gives_what_a_still_pad_gives_where_its_ring_puts_it() {
         let (angle, shift) = (0.4, V2::new(-0.3, 0.5));
         let (sin, cos) = (libm::sin(angle), libm::cos(angle));
-        let turn = |v: V2| V2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y);
+        let rotate = |v: V2| V2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y);
         let centre = V2::new(2.0, 0.0);
         let moved = ring(centre + shift, angle);
         let still = PairPad {
-            position: centre + shift + turn(V2::new(0.0, 0.1)),
-            slot: turn(V2::new(0.3, 0.0)),
+            position: centre + shift + rotate(V2::new(0.0, 0.1)),
+            slot: rotate(V2::new(0.3, 0.0)),
             ..carried_pad(false)
         };
         let at = [V2::new(0.6, 0.9)];

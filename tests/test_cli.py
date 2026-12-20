@@ -66,6 +66,7 @@ from conftest import (
     neutral_distance,
     nm,
     return_via_board,
+    rotate_field,
     vec,
     via_ids,
 )
@@ -1525,12 +1526,13 @@ def settings_board(
     return path
 
 
-VIA_SWITCHES: Mapping[str, Callable[[pipeline.SmoothOptions], bool]] = {
+OFF_SWITCHES: Mapping[str, Callable[[pipeline.SmoothOptions], bool]] = {
     "add_free_vias": lambda options: options.add_free_vias,
     "allow_via_in_pad": lambda options: options.allow_via_in_pad,
+    "move_footprints": lambda options: options.move_footprints,
 }
-"""The via switches the settings file may turn on, by key, and what each
-sets."""
+"""The switches, off by default, that the settings file may turn on, by
+key, and what each sets."""
 
 
 def above_debug(log: list[str], text: str) -> list[str]:
@@ -1577,6 +1579,8 @@ class TestSettingsFile:
             "weight_by_width = false\n"
             "add_free_vias = true\n"
             "allow_via_in_pad = true\n"
+            "move_footprints = true\n"
+            "rotate_footprints = false\n"
             "repulsion = 0.7\n"
             "range = 1.5\n"
             "attraction = 0.5\n"
@@ -1593,6 +1597,7 @@ class TestSettingsFile:
         assert options.settings.max_iterations == 40
         assert not options.settings.weight_by_width
         assert options.add_free_vias and options.allow_via_in_pad
+        assert options.move_footprints and not options.rotate_footprints
         assert (options.params.repulsion, options.params.falloff_range) == (0.7, 1.5)
         assert (options.params.attraction, options.params.attraction_range) == (
             0.5,
@@ -1601,8 +1606,8 @@ class TestSettingsFile:
         assert options.settings.coarse_spacings == (0.4,)
         assert options.settings.spacing == 0.05
 
-    @pytest.mark.parametrize("key", VIA_SWITCHES)
-    def test_a_via_switch_it_turns_on_is_on_and_logged_unless_a_flag_turns_it_off(
+    @pytest.mark.parametrize("key", OFF_SWITCHES)
+    def test_a_switch_it_turns_on_is_on_and_logged_unless_a_flag_turns_it_off(
         self,
         key: str,
         connect: Connector,
@@ -1610,7 +1615,7 @@ class TestSettingsFile:
         started: Started,
         log: list[str],
     ) -> None:
-        switched = VIA_SWITCHES[key]
+        switched = OFF_SWITCHES[key]
         label = key.replace("_", " ")
         flag = f"--no-{key.replace('_', '-')}"
         settings_board(connect, tmp_path, f"{key} = true\n")
@@ -1623,11 +1628,40 @@ class TestSettingsFile:
         (line,) = [m for m in log if f"turns on {label}" in m]
         assert line == f"INFO {SETTINGS_FILE} turns on {label}; {flag} turns it off\n"
 
-    @pytest.mark.parametrize("key", VIA_SWITCHES)
-    def test_a_via_switch_is_off_without_a_file_or_a_flag_and_on_with_its_flag(
+    def test_rotation_it_turns_off_is_off_and_logged_unless_a_flag_turns_it_on(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(connect, tmp_path, "rotate_footprints = false\n")
+
+        run()
+        run("--rotate-footprints")
+
+        off, on = started.options
+        assert not off.rotate_footprints and on.rotate_footprints
+        (line,) = [m for m in log if "rotate footprints;" in m]
+        assert line == (
+            f"INFO {SETTINGS_FILE} turns off rotate footprints; "
+            "--rotate-footprints turns it on\n"
+        )
+
+    def test_a_file_without_the_footprint_keys_moves_none_and_lets_them_rotate(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(connect, tmp_path, "repulsion = 2\n")
+
+        run()
+
+        assert not started.only.move_footprints
+        assert started.only.rotate_footprints
+        (line,) = above_debug(log, SETTINGS_FILE)
+        assert "move footprints off by default" in line
+        assert "rotate footprints on by default" in line
+
+    @pytest.mark.parametrize("key", OFF_SWITCHES)
+    def test_a_switch_is_off_without_a_file_or_a_flag_and_on_with_its_flag(
         self, key: str, connect: Connector, tmp_path: Path, started: Started
     ) -> None:
-        switched = VIA_SWITCHES[key]
+        switched = OFF_SWITCHES[key]
         settings_board(connect, tmp_path, f"{key} = false\n")
 
         run(f"--{key.replace('_', '-')}")
@@ -1694,6 +1728,24 @@ class TestSettingsFile:
         assert len(warnings) == 2
         assert "repulsion" in warnings[0] and "colour" in warnings[1]
         assert all(m.rstrip().endswith("it is ignored") for m in warnings)
+
+    def test_a_footprint_switch_that_is_not_a_boolean_warns_and_is_its_default(
+        self, connect: Connector, tmp_path: Path, started: Started, log: list[str]
+    ) -> None:
+        settings_board(
+            connect, tmp_path, 'move_footprints = "yes"\nrotate_footprints = 0\n'
+        )
+
+        run()
+
+        assert not started.only.move_footprints
+        assert started.only.rotate_footprints
+        assert [m for m in log if m.startswith("WARNING")] == [
+            f"WARNING {SETTINGS_FILE} gives move_footprints as 'yes', which is "
+            "not true or false; it is ignored\n",
+            f"WARNING {SETTINGS_FILE} gives rotate_footprints as 0, which is "
+            "not true or false; it is ignored\n",
+        ]
 
     @pytest.mark.parametrize(
         ("text", "message"),
@@ -1773,8 +1825,14 @@ class TestSettingsFile:
                 "add free vias off where the file has on, "
                 f"repulsion {present.DEFAULT_REPULSION:g} where the file has 2",
             ),
+            (
+                "move_footprints = true\nrotate_footprints = false\n",
+                ("--no-move-footprints", "--rotate-footprints"),
+                "move footprints off where the file has on, "
+                "rotate footprints on where the file has off",
+            ),
         ],
-        ids=["flag", "time limit", "ignored"],
+        ids=["flag", "time limit", "ignored", "footprints"],
     )
     def test_a_committed_run_with_other_values_warns_it_no_longer_matches(
         self,
@@ -1894,7 +1952,13 @@ class TestSettingsFile:
             cli.parse_args(["smooth", "--help"])
 
         out = capsys.readouterr().out
-        for switch in ("add-free-vias", "allow-via-in-pad", "equal-weight"):
+        for switch in (
+            "add-free-vias",
+            "allow-via-in-pad",
+            "equal-weight",
+            "move-footprints",
+            "rotate-footprints",
+        ):
             assert re.search(rf"--{switch},\s+--no-{switch}\b", out)
         assert "--ignore-settings" in out
         assert "the board's settings file" in out
@@ -9203,12 +9267,14 @@ def part_board(
     end: Point2 = (10.0, 0.0),
     bent: bool = False,
     drilled: bool = False,
+    rotate: str | None = None,
     push_error: BaseException | None = None,
 ) -> CommitBoard:
     """A part, its pads of nets A and B 1 mm below a straight route from
     (0, 0) to `end` that runs through them, or `bent` through BEND on its
     way to the part, selected with its tracks. A `drilled` part's pads are
-    plated through-hole pads of DRILL, and the track of B runs on B.Cu."""
+    plated through-hole pads of DRILL, and the track of B runs on B.Cu.
+    With `rotate`, the part has a `Kibends.Rotate` field giving it."""
     fp = kipy_footprint(
         "R1",
         "R1",
@@ -9227,6 +9293,7 @@ def part_board(
                 )
                 for n, (net, x) in enumerate((("A", 4.2), ("B", 5.8)), start=1)
             ),
+            *([] if rotate is None else [rotate_field(rotate)]),
         ],
         position=(5.0, 1.0),
         angle=angle,
@@ -9258,7 +9325,7 @@ def part_board(
 DRILL = 0.3
 """mm, the drill of a drilled `part_board`'s pads."""
 SLANTED = (10.0, -3.0)
-"""An end of `part_board`'s route that turns the part."""
+"""An end of `part_board`'s route that rotates the part."""
 BEND = (2.0, 2.5)
 """Where a bent `part_board` route bends."""
 
@@ -9379,18 +9446,87 @@ class TestMoveFootprints:
         assert "INFO Dry run: nothing committed" in "".join(log)
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_held_from_turning_the_part_keeps_its_angle(
+    def test_held_from_rotating_the_part_keeps_its_angle(
         self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
     ) -> None:
         connect.to(part_board(angle=90.0))
 
-        run("--dry-run", "--move-footprints", "--no-turn-footprints")
+        run("--dry-run", "--move-footprints", "--no-rotate-footprints")
 
         (report,) = reports
         (moved,) = report.footprints
-        assert (moved.turn, moved.angle) == (0.0, 90.0)
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
         (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
         assert line.group(5) == "90"
+        assert line.string.endswith("°, without rotating\n")
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_part_its_field_holds_moves_without_rotating(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        connect.to(part_board(angle=90.0, end=SLANTED, rotate="false"))
+
+        run("--dry-run", "--move-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.moved
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
+        (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
+        assert line.string.endswith(", at 90°, without rotating\n")
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_field_of_another_value_rotates_the_part_and_is_named_once(
+        self, connect: Connector, reports: list[pipeline.RunReport], log: list[str]
+    ) -> None:
+        connect.to(part_board(end=SLANTED, rotate="no"))
+
+        run("--dry-run", "--move-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.rotation != 0
+        assert [m for m in log if "Kibends.Rotate" in m] == [
+            "WARNING Footprint R1 gives Kibends.Rotate as 'no', which is not "
+            "true or false; it is ignored\n"
+        ]
+        (line,) = [m for line in log if (m := FOOTPRINT_LINE.match(line))]
+        assert "without rotating" not in line.string
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_a_field_of_true_cannot_rotate_a_part_the_switch_holds(
+        self, connect: Connector, reports: list[pipeline.RunReport]
+    ) -> None:
+        connect.to(part_board(angle=90.0, end=SLANTED, rotate="true"))
+
+        run("--dry-run", "--move-footprints", "--no-rotate-footprints")
+
+        (moved,) = reports[0].footprints
+        assert moved.moved
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
+
+    @pytest.mark.usefixtures("coarse_optimizer")
+    def test_the_settings_file_moves_the_part_and_holds_its_angle_without_flags(
+        self, connect: Connector, tmp_path: Path, reports: list[pipeline.RunReport]
+    ) -> None:
+        board = connect.to(part_board(angle=90.0))
+        board.project_path = str(tmp_path)
+        (tmp_path / SETTINGS_FILE).write_text(
+            "move_footprints = true\nrotate_footprints = false\n"
+        )
+
+        run("--dry-run")
+
+        (report,) = reports
+        (moved,) = report.footprints
+        assert moved.moved
+        assert (moved.rotation, moved.angle) == (0.0, 90.0)
+
+    def test_the_old_turn_switch_is_refused(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit):
+            cli.parse_args(["smooth", "--move-footprints", "--no-turn-footprints"])
+
+        assert "unrecognized arguments: --no-turn-footprints" in capsys.readouterr().err
 
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_a_locked_part_is_counted_and_its_reason_logged_at_debug(
@@ -9444,7 +9580,7 @@ class TestMoveFootprints:
         assert any(FOOTPRINT_LINE.match(line) for line in log)
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_a_run_commits_the_moved_and_turned_part_with_its_tracks(
+    def test_a_run_commits_the_moved_and_rotated_part_with_its_tracks(
         self, connect: Connector, reports: list[pipeline.RunReport]
     ) -> None:
         board = connect.to(part_board(end=SLANTED))
@@ -9460,7 +9596,7 @@ class TestMoveFootprints:
             "select",
         ]
         (moved,) = reports[0].footprints
-        assert moved.turn != 0
+        assert moved.rotation != 0
         (sent,) = board.updated
         assert sent.id.value == "R1"
         assert sent.orientation.value_degrees == moved.angle
@@ -9469,7 +9605,7 @@ class TestMoveFootprints:
         ends = track_ends(board)
         for pad in pads.values():
             assert (pad.position.x, pad.position.y) in ends
-            assert pad.padstack.angle.degrees == moved.turn
+            assert pad.padstack.angle.degrees == moved.rotation
 
     @pytest.mark.usefixtures("coarse_optimizer")
     def test_a_run_commits_a_moved_through_hole_part_with_its_holes(
@@ -9494,12 +9630,12 @@ class TestMoveFootprints:
         assert {t.net.name for t in b_tracks} == {"B"}
 
     @pytest.mark.usefixtures("coarse_optimizer")
-    def test_held_from_turning_the_part_commits_it_translated(
+    def test_held_from_rotating_the_part_commits_it_translated(
         self, connect: Connector
     ) -> None:
         board = connect.to(part_board(angle=90.0, end=SLANTED))
 
-        run("--move-footprints", "--no-turn-footprints")
+        run("--move-footprints", "--no-rotate-footprints")
 
         (sent,) = board.updated
         assert sent.orientation.value_degrees == 90.0
@@ -9565,7 +9701,7 @@ class TestMoveFootprints:
         _, again = reports
         (moved,) = again.footprints
         assert moved.end == pytest.approx(moved.start, abs=REPORTED)
-        assert abs(moved.turn) <= 0.1
+        assert abs(moved.rotation) <= 0.1
         assert [c.after.length for c in again.chains] == pytest.approx(
             [c.before.length for c in again.chains], abs=REPORTED
         )
@@ -9779,7 +9915,7 @@ class TestMoveFootprints:
             run("--help")
 
         text = " ".join(capsys.readouterr().out.split())
-        for flag in ("--move-footprints", "--no-turn-footprints"):
+        for flag in ("--no-move-footprints", "--no-rotate-footprints"):
             (after,) = re.findall(rf"{flag}\s+(.*?)(?= --|$)", text)
             assert after.startswith("Experimental:")
         assert "keeping its courtyard apart" in text

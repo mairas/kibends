@@ -56,11 +56,12 @@ names the file and where each value came from: `as given`, `from the
 file` or `by default`. A board with no project, or without a file, runs
 with the flags and the built-in defaults.
 
-The command follows the file's `add_free_vias` and `allow_via_in_pad`.
-The panel's Add free vias is on by default and the panel writes every
-value, so nearly every file the panel wrote turns free vias on for the
-command line too. When the file turns either switch on and no flag was
-given, the command says so at info:
+The command follows the file's switches too: `add_free_vias`,
+`allow_via_in_pad`, `move_footprints` and `rotate_footprints`. The panel's
+Add free vias is on by default and the panel writes every value, so nearly
+every file the panel wrote turns free vias on for the command line too.
+When the file turns a switch from its default and no flag was given, the
+command says so at info, naming the flag that turns it back:
 
 ```
 halmet.kibends.toml turns on add free vias; --no-add-free-vias turns it off
@@ -68,7 +69,8 @@ halmet.kibends.toml turns on add free vias; --no-add-free-vias turns it off
 
 The switches come in pairs, `--add-free-vias` and `--no-add-free-vias`,
 `--allow-via-in-pad` and `--no-allow-via-in-pad`, `--equal-weight` and
-`--no-equal-weight`, so that a flag overrides the file either way. No
+`--no-equal-weight`, `--move-footprints` and `--no-move-footprints`,
+`--rotate-footprints` and `--no-rotate-footprints`, so that a flag overrides the file either way. No
 flag asks for no time limit, or for detected ground nets, over a file
 that sets them; `--ignore-settings` reads no file and opens no extra
 connection, so that every option the file would set takes its built-in
@@ -134,7 +136,7 @@ gives one warning, and the run goes on without it.
 | `--all` | Smooth every track, arc and via on the board, whatever is selected, shown or filtered in KiCad. Group members stay as drawn. The run adds nothing to KiCad's selection. |
 | `--dry-run`, `-n` | Optimize and report without changing the board. |
 | `--plot FILE` | Draw each original and smoothed chain over the area it must avoid, one subplot per chain titled with its length before and after; the format follows the extension. Needs the `plot` extra: `uv tool install --python 3.14 'kibends[gui,plot]'`. |
-| `--verbose`, `-v` | Show progress after every iteration and the debug lines, such as why a selected via stays where it is. Overrides the `LOGURU_LEVEL` environment variable. |
+| `--verbose`, `-v` | Show progress after every iteration and the debug lines, such as why a selected via or footprint stays where it is. Overrides the `LOGURU_LEVEL` environment variable. |
 | `--ignore-settings` | Do not read the board's settings file: the options it would set take their built-in defaults ([The board's settings file](#the-boards-settings-file)). |
 
 ### Shape
@@ -155,6 +157,11 @@ gives under its key, else the default below.
 | `--equal-weight`, `--no-equal-weight` | off: tracks weigh by width | Weight by width, unchecked | `weight_by_width = false` |
 | `--allow-via-in-pad`, `--no-allow-via-in-pad` | off | Allow via in pad | `allow_via_in_pad` |
 | `--add-free-vias`, `--no-add-free-vias` | off (on in the panel) | Add free vias | `add_free_vias` |
+| `--move-footprints`, `--no-move-footprints` | off | Move footprints | `move_footprints` |
+| `--rotate-footprints`, `--no-rotate-footprints` | on | Rotate footprints | `rotate_footprints` |
+
+[Moving footprints](footprints.md) describes what the two footprint
+switches move, what stays fixed and why.
 
 ### Clearances
 
@@ -162,7 +169,7 @@ gives under its key, else the default below.
 |---|---|---|
 | `--edge-clearance MM` | project, else 0.3 | Clearance to the board edge. |
 | `--hole-clearance MM` | project, else 0.25 | Clearance between drilled holes and other nets' copper. |
-| `--hole-to-hole MM` | project, else 0.25 | Clearance between a moving via's hole and other holes. |
+| `--hole-to-hole MM` | project, else 0.25 | Clearance between a moving via's or footprint's hole and other holes. |
 
 Without these options, the values come from the project file
 ([Clearances](clearances.md)).

@@ -5,8 +5,9 @@ fields a board's settings file gives, the settings the fields give for it
 and whether two sets of fields give the same values (`file_fields`,
 `panel_settings`, `same_values`), the checks on the command line's
 numbers (`finite_problem` and its kin, `schedule_problem`), a finished
-run's figures and summary (`figures`, `summary`), the lines on its
-footprints (`footprint_lines`) and the message for a failure
+run's figures, what it changed and its summary (`figures`,
+`changed_counts`, `summary`), the lines on its footprints
+(`footprint_lines`) and the message for a failure
 (`error_message`); and an unhop
 run's headline, removed detours and failures (`unhop_headline`,
 `removed_detours`, `unhop_error_message`).
@@ -145,7 +146,7 @@ class SmoothValues:
     add_free_vias: bool = False
     ground_nets: tuple[str, ...] = ()
     move_footprints: bool = False
-    turn_footprints: bool = True
+    rotate_footprints: bool = True
 
 
 def smooth_options(values: SmoothValues) -> SmoothOptions:
@@ -174,7 +175,7 @@ def smooth_options(values: SmoothValues) -> SmoothOptions:
         ground_nets=values.ground_nets,
         scope=values.scope,
         move_footprints=values.move_footprints,
-        turn_footprints=values.turn_footprints,
+        rotate_footprints=values.rotate_footprints,
         settings=replace(
             DEFAULT_SETTINGS,
             spacing=values.spacing[-1],
@@ -264,6 +265,8 @@ class PanelFields:
     allow_via_in_pad: bool = False
     add_free_vias: bool = True
     """On in the panel, off on the command line (`SmoothValues`)."""
+    move_footprints: bool = False
+    rotate_footprints: bool = True
 
 
 @dataclass(frozen=True)
@@ -387,6 +390,8 @@ def read_panel(fields: PanelFields) -> SmoothValues | Invalid:
         ),
         allow_via_in_pad=fields.allow_via_in_pad,
         add_free_vias=fields.add_free_vias,
+        move_footprints=fields.move_footprints,
+        rotate_footprints=fields.rotate_footprints,
         scope=ScopeOption.SELECTION_ELSE_BOARD,
     )
     return Invalid(messages) if messages else values
@@ -426,6 +431,8 @@ def file_fields(values: FileSettings) -> PanelFields:
         ),
         allow_via_in_pad=switch(values.allow_via_in_pad, d.allow_via_in_pad),
         add_free_vias=switch(values.add_free_vias, d.add_free_vias),
+        move_footprints=switch(values.move_footprints, d.move_footprints),
+        rotate_footprints=switch(values.rotate_footprints, d.rotate_footprints),
     )
 
 
@@ -439,6 +446,8 @@ def panel_settings(values: SmoothValues) -> Settings:
         weight_by_width=values.weight_by_width,
         add_free_vias=values.add_free_vias,
         allow_via_in_pad=values.allow_via_in_pad,
+        move_footprints=values.move_footprints,
+        rotate_footprints=values.rotate_footprints,
         repulsion=values.repulsion,
         falloff_range=values.falloff_range,
         attraction=values.attraction,
@@ -474,9 +483,17 @@ def same_values(fields: PanelFields, other: PanelFields) -> bool:
         except _FieldError:
             return False
 
-    switches = (fields.weight_by_width, fields.add_free_vias, fields.allow_via_in_pad)
+    def switches(f: PanelFields) -> tuple[bool, ...]:
+        return (
+            f.weight_by_width,
+            f.add_free_vias,
+            f.allow_via_in_pad,
+            f.move_footprints,
+            f.rotate_footprints,
+        )
+
     return (
-        switches == (other.weight_by_width, other.add_free_vias, other.allow_via_in_pad)
+        switches(fields) == switches(other)
         and _words(fields.ground_nets) == _words(other.ground_nets)
         and all(same(text(fields), text(other), parse) for text, parse in _TEXT_FIELDS)
     )
@@ -524,6 +541,8 @@ class RunFigures:
     """The chains it changed."""
     vias: int
     """The vias it moved."""
+    footprints: int
+    """The footprints it moved."""
     length_change: float
     """The changed chains' summed length change, mm, rounded to 0.01 mm."""
     rejected: int
@@ -541,6 +560,7 @@ def figures(report: RunReport) -> RunFigures:
         elapsed=report.elapsed,
         chains=len(changed),
         vias=sum(v.moved for v in report.vias),
+        footprints=sum(f.moved for f in report.footprints),
         length_change=change,
         rejected=(
             sum(c.rejected_edges for c in report.chains)
@@ -551,12 +571,25 @@ def figures(report: RunReport) -> RunFigures:
     )
 
 
+def changed_counts(f: RunFigures) -> str:
+    """The chains and vias a run changed, then the footprints it moved if
+    any; the footprints alone when it changed neither chains nor vias."""
+    parts = (
+        [counted(f.chains, "chain"), counted(f.vias, "via")]
+        if f.chains or f.vias
+        else []
+    )
+    if f.footprints:
+        parts.append(counted(f.footprints, "footprint"))
+    return ", ".join(parts)
+
+
 def summary(report: RunReport) -> str:
-    """How a run ended, in one line: its ending,
-    iterations and time, the chains and vias it changed, their summed
-    length change, the edge moves it rejected and its scope, with the free
-    vias it added (`scope_counts`); "Nothing to
-    do" or, for a stop, "Stopped; nothing changed" when nothing changed."""
+    """How a run ended, in one line: its ending, iterations and time, what
+    it changed (`changed_counts`), the chains' summed length change, the
+    edge moves it rejected and its scope, with the free vias it added
+    (`scope_counts`); "Nothing to do" or, for a stop, "Stopped; nothing
+    changed" when nothing changed."""
     if not report.changes:
         return (
             "Stopped; nothing changed"
@@ -568,25 +601,30 @@ def summary(report: RunReport) -> str:
     kind = "selection" if f.scope.kind is ScopeKind.SELECTION else "whole board"
     return (
         f"{f.ending} after {counted(f.iterations, 'iteration')} in {f.elapsed:.1f} s; "
-        f"{counted(f.chains, 'chain')}, {counted(f.vias, 'via')} changed; "
+        f"{changed_counts(f)} changed; "
         f"length {change:{'+' if change else ''}.2f} mm; "
         f"{counted(f.rejected, 'rejected edge move')}; "
         f"{kind} of {scope_counts(f.scope)}"
     )
 
 
-def footprint_lines(report: OptimizerReport) -> list[str]:
-    """The command line's lines on a run's footprints: one for each
-    footprint the run moved, by reference, saying how far its origin moved,
-    where to in the report's frame and its angle as KiCad gives it; then,
-    if any candidate footprint stays (selected or, in a whole-board run,
-    any), one counting them. A whole-board run can fix hundreds, so the
-    judge names each and its reason at debug instead (`footprints.stays`)."""
+def footprint_lines(report: OptimizerReport, named_by: str = "-v") -> list[str]:
+    """The lines on a run's footprints: one for each footprint the run
+    moved, by reference, saying how far its origin moved, where to in the
+    report's frame and its angle as KiCad gives it, and that it moved
+    without rotating where it was not let rotate, by the run's switch or
+    its field alike; then, if any candidate
+    footprint stays (selected or, in a whole-board run, any), one counting
+    them and saying that `named_by`, the command line's switch or the
+    panel's run log, names each and why. A whole-board run can fix
+    hundreds, so the judge names each and its reason at debug instead
+    (`footprints.stays`)."""
     frame = report.frame
     lines = [
         f"Footprint {f.reference} moved by "
         f"{_vector(f.end[0] - f.start[0], f.end[1] - f.start[1])} mm to "
         f"{frame.point(f.end)}, at {_degrees(f.angle)}"
+        f"{'' if f.rotates else ', without rotating'}"
         for f in report.footprints
         if f.moved
     ]
@@ -594,7 +632,7 @@ def footprint_lines(report: OptimizerReport) -> list[str]:
         one = n == 1
         lines.append(
             f"{counted(n, 'footprint')} {'stays' if one else 'stay'} fixed "
-            f"(-v names {'it' if one else 'each'} and why)"
+            f"({named_by} names {'it' if one else 'each'} and why)"
         )
     return lines
 

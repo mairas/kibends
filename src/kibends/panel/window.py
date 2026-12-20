@@ -6,8 +6,9 @@ another, and brings its own window forward at start (`instance`).
 touches), one card per operation (`card`), then the report area, which
 shows the latest run of either operation. The Smooth card, open at
 launch, holds the settings (Ground nets, Time limit, Max iterations,
-Weight by width, Add free vias and Allow via in pad, then the settings
-line, which says where the settings come from and whether they were saved
+Weight by width, Add free vias, Allow via in pad, Move footprints and
+Rotate footprints, then the settings line, which says where the
+settings come from and whether they were saved
 (`Controller.settings_line`), one line elided in the middle so that the
 card keeps its height whatever it says, then the rest behind an Advanced
 fold, folded at launch) and, outside its fold, its status line, the graph's
@@ -256,6 +257,17 @@ VIA_IN_PAD_TIP = (
     "fabricator fills and caps vias in pads."
 )
 VIA_IN_PAD_CAPTION = "Only for filled, capped vias; DRC does not check it."
+MOVE_FOOTPRINTS_TIP = (
+    "Also move the selected footprints, or every footprint in a whole-board "
+    "run, carrying the selected track ends on their pads. Locked footprints "
+    "and those kibends cannot carry stay; the run's log names each and why."
+)
+MOVE_FOOTPRINTS_CAPTION = "Also moves the selected footprints."
+ROTATE_FOOTPRINTS_TIP = (
+    "Let moving footprints rotate as well as move, in steps of 0.1°. Off, "
+    "every footprint keeps its orientation. A footprint whose Kibends.Rotate "
+    "field is false keeps it either way."
+)
 ICONS = {
     Icon.SUCCESS: QStyle.StandardPixmap.SP_DialogApplyButton,
     Icon.INFO: QStyle.StandardPixmap.SP_MessageBoxInformation,
@@ -647,6 +659,10 @@ class PanelWindow(QWidget):
         self.via_in_pad_caption = QLabel(VIA_IN_PAD_CAPTION)
         self.free_vias = QCheckBox("Add free vias")
         self.free_vias_caption = QLabel()
+        self.move_footprints = QCheckBox("Move footprints")
+        self.move_caption = QLabel(MOVE_FOOTPRINTS_CAPTION)
+        self.rotate_footprints = QCheckBox("Rotate footprints")
+        self.rotate_caption = QLabel()
         self.source = ElidedLine()
         self.restore = QPushButton("Restore defaults")
         self.disclosure = fold_button()
@@ -678,6 +694,8 @@ class PanelWindow(QWidget):
             self.ground_caption,
             self.free_vias_caption,
             self.via_in_pad_caption,
+            self.move_caption,
+            self.rotate_caption,
             self.source,
         ]
         self.rows: list[Row] = []
@@ -698,6 +716,10 @@ class PanelWindow(QWidget):
         self.via_in_pad.toggled.connect(self._edited)
         self.free_vias.setChecked(fields.add_free_vias)
         self.free_vias.toggled.connect(self._edited)
+        self.move_footprints.setChecked(fields.move_footprints)
+        self.move_footprints.toggled.connect(self._edited)
+        self.rotate_footprints.setChecked(fields.rotate_footprints)
+        self.rotate_footprints.toggled.connect(self._edited)
         self.restore.clicked.connect(self.controller.restore_defaults)
         self.disclosure.clicked.connect(
             lambda: self._disclose(not self.advanced.isVisible())
@@ -789,9 +811,13 @@ class PanelWindow(QWidget):
         settings.addWidget(self.free_vias_caption, 8, 1)
         settings.addWidget(self.via_in_pad, 9, 1)
         settings.addWidget(self.via_in_pad_caption, 10, 1)
+        settings.addWidget(self.move_footprints, 11, 1)
+        settings.addWidget(self.move_caption, 12, 1)
+        settings.addWidget(self.rotate_footprints, 13, 1)
+        settings.addWidget(self.rotate_caption, 14, 1)
         # A gap, so the line does not read as the caption above it.
-        settings.setRowMinimumHeight(11, SOURCE_GAP)
-        settings.addWidget(self.source, 12, 1)
+        settings.setRowMinimumHeight(15, SOURCE_GAP)
+        settings.addWidget(self.source, 16, 1)
         smooth = self.smooth_card.body
         smooth.addLayout(settings)
         smooth.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)
@@ -905,6 +931,8 @@ class PanelWindow(QWidget):
             self.weight_by_width,
             self.free_vias,
             self.via_in_pad,
+            self.move_footprints,
+            self.rotate_footprints,
             self.disclosure,
             *(self.edits[f] for f in Field if f in ADVANCED and f is not Field.SPACING),
             self.edits[Field.SPACING],
@@ -948,6 +976,12 @@ class PanelWindow(QWidget):
         self.via_in_pad.setAccessibleName("Allow via in pad")
         self.via_in_pad.setToolTip(VIA_IN_PAD_TIP)
         self.via_in_pad.setAccessibleDescription(VIA_IN_PAD_TIP)
+        self.move_footprints.setAccessibleName("Move footprints")
+        self.move_footprints.setToolTip(MOVE_FOOTPRINTS_TIP)
+        self.move_footprints.setAccessibleDescription(MOVE_FOOTPRINTS_TIP)
+        self.rotate_footprints.setAccessibleName("Rotate footprints")
+        self.rotate_footprints.setToolTip(ROTATE_FOOTPRINTS_TIP)
+        self.rotate_footprints.setAccessibleDescription(ROTATE_FOOTPRINTS_TIP)
 
     def refresh(self) -> None:
         """Set the widgets from the controller."""
@@ -986,6 +1020,12 @@ class PanelWindow(QWidget):
         self.free_vias.setChecked(fields.add_free_vias)
         self.free_vias.setEnabled(editable and free.enabled)
         self.free_vias_caption.setText(free.caption)
+        self.move_footprints.setChecked(fields.move_footprints)
+        self.move_footprints.setEnabled(editable)
+        rotate = c.rotate_footprints
+        self.rotate_footprints.setChecked(fields.rotate_footprints)
+        self.rotate_footprints.setEnabled(editable and rotate.enabled)
+        self.rotate_caption.setText(rotate.caption)
         self.restore.setEnabled(editable)
         self._label_disclosure()
         self.smooth_card.set_fixes(len(c.invalid))
@@ -1093,6 +1133,8 @@ class PanelWindow(QWidget):
                 weight_by_width=self.weight_by_width.isChecked(),
                 allow_via_in_pad=self.via_in_pad.isChecked(),
                 add_free_vias=self.free_vias.isChecked(),
+                move_footprints=self.move_footprints.isChecked(),
+                rotate_footprints=self.rotate_footprints.isChecked(),
             )
         )
 

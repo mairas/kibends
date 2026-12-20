@@ -3,7 +3,14 @@
 kibends smooths what is selected in the PCB editor, or the whole board
 when the panel runs with nothing selected (or the command line runs with
 `--all`). This page describes how it turns that selection into routes and
-which selected vias move with them.
+which selected vias move with them. With Move footprints on, selected
+footprints move too ([Moving footprints](footprints.md)).
+
+After a run on a selection, kibends adds the new tracks, the vias that
+moved and the footprints that moved to KiCad's selection, so a second run
+needs no new selection. The free vias that Add free vias added are left
+out ([Stitching vias](#stitching-vias)). A whole-board run adds nothing to
+the selection.
 
 `kibends unhop` reads the selection, or the whole board when nothing is
 selected, in its own way: a detour counts only when both its vias and
@@ -27,7 +34,8 @@ replaced by straight tracks like the rest of its chain. A locked arc stays
 an arc.
 
 Teardrops are ignored: KiCad redraws them when the zones are refilled.
-Selected pads and other items are ignored.
+Selected pads and other items are ignored, and so are selected
+footprints unless Move footprints is on.
 
 ## What stays where it is
 
@@ -37,8 +45,8 @@ Selected pads and other items are ignored.
   pattern, stay as drawn, as do those of groups inside it. The tracks that
   touch the group end there.
 - The two ends of each chain stay where they are, unless they end at a via
-  that moves, or lie inside a pad or a via the chain connects to
-  elsewhere (below).
+  or on a footprint that moves, or lie inside a pad or a via the chain
+  connects to elsewhere (below).
 - Every point where other copper of the chain's net touches it stays where
   it is: an unselected track, a copper shape, or the end of another
   selected chain.
@@ -47,10 +55,12 @@ Selected pads and other items are ignored.
 
 A chain is joined to a pad at the pad's anchor, and to a via at its
 centre. KiCad drags only the track ends there along when you later move
-the footprint or the via, so moving them would leave the tracks behind.
+the footprint or the via, so kibends keeps those ends there: they stay
+where they are, or move with a via or a footprint that moves
+([Moving footprints](footprints.md)).
 
 - A point exactly on a pad's anchor or a via's centre stays there, or
-  moves with the via.
+  moves with the via or the pad's footprint.
 - A track whose centreline runs exactly through a pad's anchor or a via's
   centre gets such a point there. KiCad leaves a via that you drag onto a
   track on the track's centreline without splitting the track; kibends

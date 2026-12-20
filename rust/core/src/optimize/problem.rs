@@ -487,17 +487,17 @@ pub struct Layout {
 }
 
 /// A rigid body, a footprint's copper and the chain ends it carries: its
-/// pose, a translation from the burst's start and a turn about its pivot,
+/// pose, a translation from the burst's start and a rotation about its pivot,
 /// the centroid of its rigid members' vertices there, sets each of its
-/// points, the slots from `first` on. The turn's variable
+/// points, the slots from `first` on. The rotation's variable
 /// is its angle times `radius`, so that it is in millimetres as the others
-/// are. A point is its start moved by the translation and by what the turn
+/// are. A point is its start moved by the translation and by what the rotation
 /// moves its offset from the pivot, so that the identity pose leaves every
 /// point where it started to the bit.
 #[derive(Clone, Debug)]
 pub struct Body {
     pub translation: usize,
-    pub turn: usize,
+    pub rotation: usize,
     pub radius: f64,
     /// Its first slot.
     pub first: usize,
@@ -505,13 +505,13 @@ pub struct Body {
     pub starts: Vec<V2>,
     /// Each of its points' offset from its pivot at the burst's start.
     pub offsets: Vec<V2>,
-    /// Whether it turns; one that does not only translates.
-    pub turns: bool,
+    /// Whether it rotates; one that does not only translates.
+    pub rotates: bool,
 }
 
 impl Body {
     fn angle(&self, x: &[f64]) -> f64 {
-        x[2 * self.turn] / self.radius
+        x[2 * self.rotation] / self.radius
     }
 
     /// Its slots.
@@ -549,13 +549,13 @@ impl Layout {
     }
 
     /// Per variable, whether it moves back, from `back` per variable and
-    /// slot: a body moves back, translation and turn, if any of its slots
+    /// slot: a body moves back, translation and rotation, if any of its slots
     /// does.
     pub fn variables_back(&self, mut back: Vec<bool>) -> Vec<bool> {
         for body in &self.bodies {
             if back[body.slots()].iter().any(|&b| b) {
                 back[body.translation] = true;
-                back[body.turn] = true;
+                back[body.rotation] = true;
             }
         }
         back.truncate(self.count);
@@ -586,7 +586,7 @@ impl Layout {
 
     /// The gradient by the variables, flat, from that at every vertex and
     /// at every via's centre: a body's, the force on its points and their
-    /// torque about its pivot, per unit of its turn's variable.
+    /// torque about its pivot, per unit of its rotation's variable.
     pub fn gradient(&self, x: &[f64], gradients: &[Vec<V2>], via_gradients: &[V2]) -> Vec<f64> {
         let mut gradient = vec![V2::default(); self.slots];
         for (g, index) in gradients.iter().zip(&self.index) {
@@ -609,7 +609,7 @@ impl Layout {
                 torque += g.y * arm.x - g.x * arm.y;
             }
             gradient[body.translation] = force;
-            gradient[body.turn] = if body.turns {
+            gradient[body.rotation] = if body.rotates {
                 V2::new(torque / body.radius, 0.0)
             } else {
                 V2::default()
@@ -1272,7 +1272,7 @@ mod tests {
         let bodies = [BodyParts {
             members: vec![0, 1],
             ends: vec![],
-            turns: true,
+            rotates: true,
         }];
         let layout = layout(polylines.clone(), &masks, &[], &[vec![]], &bodies);
         let seen = problem.seen(&refs(&polylines));
@@ -1286,7 +1286,7 @@ mod tests {
         let body = &objective.layout.bodies[0];
         let mut x = start_of(&objective.layout, &[V2::new(0.4, 1.4)]);
         x[2 * body.translation] = 0.05;
-        x[2 * body.turn] = 0.3;
+        x[2 * body.rotation] = 0.3;
         let value = |x: &[f64]| objective.evaluate(x, None).expect("finite").0;
         let (_, gradient) = objective.evaluate(&x, None).expect("finite");
         let numeric: Vec<f64> = (0..x.len())
@@ -1302,7 +1302,7 @@ mod tests {
         for n in [
             2 * body.translation,
             2 * body.translation + 1,
-            2 * body.turn,
+            2 * body.rotation,
         ] {
             assert!(numeric[n].abs() > 1e-4, "{n}: {numeric:?}");
         }
@@ -1369,7 +1369,7 @@ mod tests {
         let bodies = [BodyParts {
             members: vec![0, 1],
             ends: vec![(2, End::First)],
-            turns: true,
+            rotates: true,
         }];
         let layout = layout(polylines.clone(), &masks, &[], &[], &bodies);
         let energy_masks = vec![
@@ -1390,7 +1390,7 @@ mod tests {
         let mut x = start_of(&objective.layout, &[]);
         x[2 * body.translation] = 0.05;
         x[2 * body.translation + 1] = -0.03;
-        x[2 * body.turn] = 0.1;
+        x[2 * body.rotation] = 0.1;
         let value = |x: &[f64]| objective.evaluate(x, None).expect("finite").0;
         let (energy, gradient) = objective.evaluate(&x, None).expect("finite");
         let numeric: Vec<f64> = (0..x.len())
@@ -1409,7 +1409,7 @@ mod tests {
             .map(|(a, n)| (a - n).powi(2))
             .sum();
         let size: f64 = numeric.iter().map(|n| n.powi(2)).sum();
-        assert!(numeric[2 * body.turn].abs() > 0.0);
+        assert!(numeric[2 * body.rotation].abs() > 0.0);
         assert!(
             error.sqrt() < GRADIENT_RTOL * size.sqrt(),
             "gradient off by {} of {}: {gradient:?} against {numeric:?}",

@@ -42,6 +42,7 @@ from conftest import (
     nm,
     one_chain,
     packed_footprint,
+    rotate_field,
 )
 from google.protobuf import any_pb2
 from kipy.errors import ApiError
@@ -660,14 +661,14 @@ class TestCopperOnLayer:
         ("size", "degrees", "end"),
         [
             ((0.6, 1.7), 0.0, (2.0, 3.55)),
-            # KiCad turns a pad anticlockwise on screen, with y down.
+            # KiCad rotates a pad anticlockwise on screen, with y down.
             ((0.6, 1.7), 90.0, (2.55, 3.0)),
             ((0.6, 1.7), 45.0, (2.0 + 0.55 / math.sqrt(2), 3.0 + 0.55 / math.sqrt(2))),
             ((1.7, 0.6), 0.0, (2.55, 3.0)),
             ((1.7, 0.6), 90.0, (2.0, 3.55)),
         ],
     )
-    def test_a_slot_reads_as_a_capsule_turned_with_its_pad(
+    def test_a_slot_reads_as_a_capsule_rotated_with_its_pad(
         self, size: tuple[float, float], degrees: float, end: Point2
     ) -> None:
         # A 0.6 mm wide slot 1.7 mm long: its round ends' centres are
@@ -2436,6 +2437,35 @@ class TestFootprintRecords:
             "grouped": (False, True),
             "free": (False, False),
         }
+
+    @pytest.mark.parametrize(
+        ("value", "held"),
+        [(None, False), ("true", False), ("false", True), (" FALSE ", True)],
+    )
+    def test_its_rotate_field_false_holds_its_rotation(
+        self, value: str | None, held: bool, log: list[str]
+    ) -> None:
+        fp = part(*([] if value is None else [rotate_field(value)]))
+        fake = FakeBoard(selection=[fp], footprints=[fp])
+
+        (record,) = read_footprints(fake).footprints.values()
+
+        assert record.rotation_held == held
+        assert not [m for m in log if m.startswith("WARNING")]
+
+    def test_another_rotate_value_is_ignored_and_named_once(
+        self, log: list[str]
+    ) -> None:
+        odd, fine = part(rotate_field("no")), part(fp_id="fine", ref="R2")
+        fake = FakeBoard(selection=[odd, fine], footprints=[odd, fine])
+
+        snap = read_footprints(fake)
+
+        assert not any(f.rotation_held for f in snap.footprints.values())
+        assert [m for m in log if m.startswith("WARNING")] == [
+            "WARNING Footprint R1 gives Kibends.Rotate as 'no', which is not "
+            "true or false; it is ignored\n"
+        ]
 
     def test_a_grouped_footprint_kipy_cannot_fully_read_stays_grouped(
         self,

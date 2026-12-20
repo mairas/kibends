@@ -22,7 +22,7 @@ Every free point where widths meet then moves toward the wide side.
 A moving footprint is a rigid body (`BodyInput`): each ring of its copper
 outlines, pads, copper shapes and copper text, is a rigid member of no
 width (`members.RigidOutline`), subdivided to the final spacing once at
-setup and never laid out again, and its pose, a translation and a turn,
+setup and never laid out again, and its pose, a translation and a rotation,
 carries those rings and the chain ends on its pads' connection points
 (`kibends_core::optimize::layout`). Its outlines keep their clearance
 from every other net's copper as the chains do: through each outline's
@@ -41,14 +41,15 @@ and a pad standing still are, by area and pad by pad: a via whose ring
 starts in a pad's copper may leave it and goes no deeper into it, and
 enters no other pad of its net. The clearance hinge a moving via's stops
 take holds each pair apart, its wall at touching, so that a body pulled
-onto a via of its net slides or turns along it, a moving via steps aside,
+onto a via of its net slides or rotates along it, a moving via steps aside,
 and a pair that starts overlapping is pushed apart
 (`kibends_core::optimize::outlines`). A copper shape or text of a via's
 net may lie over it, beside a pad of the net or not, as standing still it
 may. Each body's result is its pose as a
 rigid motion of the board frame, fitted from its drawn to its final
-outlines (`results.BodyResult`). Footprint copper takes no attraction,
-which pulls only between vias and plated through-hole pads.
+outlines (`results.BodyResult`). Of footprint copper only plated
+through-hole pads take attraction, which pulls between vias and such
+pads, moving or not (`via_pairs`).
 
 Each hole a body carries is an outline of it too, its wall on each copper
 layer (`wall_outline`, `members.Wall`): a ring of no width around the
@@ -411,8 +412,8 @@ class BodyInput:
     outlines: tuple[Outline, ...]
     ends: tuple[ChainEnd, ...] = ()
     """Pinned ends of the chains given to `optimize_chains`."""
-    turns: bool = True
-    """Whether it turns; one that does not only translates."""
+    rotates: bool = True
+    """Whether it rotates; one that does not only translates."""
 
     def __post_init__(self) -> None:
         if not any(outline.rings for outline in self.outlines):
@@ -532,15 +533,15 @@ def _check_carried(
             carriers[(i, end)] = body.description
 
 
-def _pose(drawn: FloatArray, final: FloatArray, turns: bool) -> BodyResult:
+def _pose(drawn: FloatArray, final: FloatArray, rotates: bool) -> BodyResult:
     """The rigid motion p ↦ R(angle) p + t of the board frame that takes
     the `drawn` points nearest to the `final` ones, by least squares,
-    turning only where it `turns`. Points that did not move give exactly
-    the identity, and a held turn exactly no angle."""
+    rotating only where it `rotates`. Points that did not move give exactly
+    the identity, and a held rotation exactly no angle."""
     drawn_centre = drawn.mean(axis=0)
     final_centre = final.mean(axis=0)
     angle = 0.0
-    if turns:
+    if rotates:
         a = drawn - drawn_centre
         b = final - final_centre
         cross = float(np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]))
@@ -1526,7 +1527,7 @@ class _Problem:
             ],
             [[(i, end == -1) for i, end in group] for group in groups],
             [
-                ([(i, end == -1) for i, end in ends], body.turns)
+                ([(i, end == -1) for i, end in ends], body.rotates)
                 for ends, body in zip(self.body_ends, bodies, strict=True)
             ],
             self.via_sight,
@@ -1814,14 +1815,14 @@ class _Problem:
     def body_result(self, b: int, shifts: Sequence[FloatArray] | None) -> BodyResult:
         """Body b's pose, given `shifts` (`carrier_shifts`), fitted from its
         drawn outlines to their best state over its own pose variables, its
-        translation alone where its turn is held (`_pose`), and moved by its
+        translation alone where its rotation is held (`_pose`), and moved by its
         shift; else the identity."""
         if shifts is None:
             return BodyResult(0.0, (0.0, 0.0))
         members = self.outlines[b]
         drawn = np.vstack([self.state.member(i, False)[0] for i in members])
         final = np.vstack([self.state.member(i, True)[0] for i in members])
-        pose = _pose(drawn, final, self.rigid_bodies[b].turns)
+        pose = _pose(drawn, final, self.rigid_bodies[b].rotates)
         dx, dy = shifts[len(self.vias) + b]
         x, y = pose.translation
         return replace(pose, translation=(x + float(dx), y + float(dy)))

@@ -81,15 +81,15 @@ class BodyResult:
     translation of the board frame that takes its drawn copper to where the
     run leaves it, its carried chain ends with it: fitted by least squares
     from its drawn outlines to their final state over its own pose
-    variables, its translation alone where its turn is held, then moved by
+    variables, its translation alone where its rotation is held, then moved by
     the shift that keeps a chain it carries a track's length
     (`optimize._Problem.carrier_shift`). The identity, exactly, for a
     footprint that did not move."""
 
     angle: float
-    """Radians, turning the board's x axis toward its y axis: clockwise as
-    KiCad shows the board, whose y points down. Exactly 0 where its turn
-    is held."""
+    """Radians, rotating the board's x axis toward its y axis: clockwise as
+    KiCad shows the board, whose y points down. Exactly 0 where its
+    rotation is held."""
     translation: Point2
     """mm."""
 

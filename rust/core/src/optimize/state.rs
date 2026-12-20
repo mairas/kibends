@@ -283,12 +283,12 @@ pub struct ViaSetup {
 }
 
 /// A rigid body of a problem as the run takes it: the chain ends it
-/// carries and whether it turns. Its rigid members are those whose
+/// carries and whether it rotates. Its rigid members are those whose
 /// `members::Member::rigid` names it; it has at least one.
 #[derive(Clone, Debug, Default)]
 pub struct BodySetup {
     pub carried: Vec<(usize, End)>,
-    pub turns: bool,
+    pub rotates: bool,
 }
 
 /// What a problem is built from.
@@ -1237,7 +1237,7 @@ impl State {
             .map(|b| BodyParts {
                 members: Vec::new(),
                 ends: b.carried.clone(),
-                turns: b.turns,
+                rotates: b.rotates,
             })
             .collect();
         for (i, member) in setup.energy.members.members.iter().enumerate() {
@@ -1759,7 +1759,7 @@ impl State {
     /// Each of `layout`'s variables' stiffness at its start: that of the
     /// length term, of the members' obstacle terms and of the moving vias'
     /// (`problem::Problem::stiffness`), each weighed as the energy weighs
-    /// it, summed over the vertices it moves, a body's turn's each by the
+    /// it, summed over the vertices it moves, a body's rotation's each by the
     /// square of its arm over the body's radius. A rigid member's length
     /// does not change as its body moves, and adds none. `seen` and
     /// `lookups` are as for the objective.
@@ -1796,17 +1796,17 @@ impl State {
             stiffness[v] += s;
         }
         // A body's translation moves each of its points as far as itself,
-        // and its turn each by its arm over the body's radius.
+        // and its rotation each by its arm over the body's radius.
         for body in &layout.bodies {
             let points = &stiffness[body.slots()];
             let moved: f64 = points.iter().sum();
-            let turned: f64 = points
+            let rotated: f64 = points
                 .iter()
                 .zip(&body.offsets)
                 .map(|(&s, o)| s * (o.dot(*o) / (body.radius * body.radius)))
                 .sum();
             stiffness[body.translation] = moved;
-            stiffness[body.turn] = turned;
+            stiffness[body.rotation] = rotated;
         }
         stiffness.truncate(layout.count);
         stiffness
@@ -4796,13 +4796,13 @@ mod tests {
     /// One body of two pads, P with an interior ring, Q beside it, in
     /// `field`, each carrying the first end of a chain of its net out to
     /// (∓5, 2): members 0 to 2 the rings, 3 and 4 the chains.
-    fn two_pads(turns: bool, field: Arc<dyn Field>) -> Parts {
+    fn two_pads(rotates: bool, field: Arc<dyn Field>) -> Parts {
         let mut parts = Parts {
             members: vec![],
             setups: vec![],
             bodies: vec![BodySetup {
                 carried: vec![],
-                turns,
+                rotates,
             }],
             vias: vec![],
             own_pads: vec![],
@@ -4838,7 +4838,7 @@ mod tests {
     const RIGID: f64 = 1e-9;
 
     /// Asserts that `after` is a rigid motion of `before`: every distance
-    /// between two of its points stays within RIGID, and the turn keeps
+    /// between two of its points stays within RIGID, and the rotation keeps
     /// the order of the points around.
     fn assert_rigid(before: &[V2], after: &[V2]) {
         assert_eq!(before.len(), after.len());
@@ -4874,7 +4874,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_whose_turn_is_held_keeps_every_direction() {
+    fn a_body_whose_rotation_is_held_keeps_every_direction() {
         let mut p = two_pads(false, Arc::new(FreeSpace)).state(settings());
         let drawn = body_points(&p, &p.now.points, 0);
         run(&mut p, &mut Lbfgs, 10);
@@ -4885,8 +4885,8 @@ mod tests {
             for b in a + 1..drawn.len() {
                 let (was, is) = (drawn[b] - drawn[a], after[b] - after[a]);
                 if was.norm() > 0.0 {
-                    let turned = angle(is) - angle(was);
-                    assert!(turned.abs() < 1e-12, "{a}, {b} turned {turned}");
+                    let rotated = angle(is) - angle(was);
+                    assert!(rotated.abs() < 1e-12, "{a}, {b} rotated {rotated}");
                 }
             }
         }
@@ -4981,7 +4981,7 @@ mod tests {
         let mut parts = two_pads(true, Arc::new(FreeSpace));
         parts.bodies.push(BodySetup {
             carried: vec![],
-            turns: true,
+            rotates: true,
         });
         let far = V2::new(0.0, 4.0);
         parts.rigid("R", 1, outline(far, 0.6, 0.5), Arc::new(FreeSpace));
@@ -5014,7 +5014,7 @@ mod tests {
             setups: vec![],
             bodies: vec![BodySetup {
                 carried: vec![],
-                turns: true,
+                rotates: true,
             }],
             vias: vec![],
             own_pads: vec![],
@@ -5110,10 +5110,10 @@ mod tests {
         // Pad Q's right edge onto the copper, the chains' free vertices
         // where they are.
         x[2 * body.translation] = 0.5;
-        x[2 * body.turn] = 0.05;
+        x[2 * body.rotation] = 0.05;
         let (_, back) = check.crossings(&x, Judged::Clearances);
         let moved: Vec<usize> = (0..layout.count).filter(|&v| back[2 * v]).collect();
-        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert_eq!(moved, vec![body.translation, body.rotation]);
         assert!(check.clearance_entered(&x).is_some());
     }
 
@@ -5183,7 +5183,7 @@ mod tests {
         let p = parts.state(settings());
         let (moved, layout) = moved_back(&p, ABOVE);
         let body = &layout.bodies[0];
-        let mut expected = vec![body.translation, body.turn, layout.via_index[0]];
+        let mut expected = vec![body.translation, body.rotation, layout.via_index[0]];
         expected.sort_unstable();
         assert_eq!(moved, expected);
         let (nearer, _) = moved_back(&p, V2::new(0.0, 0.2));
@@ -5204,7 +5204,7 @@ mod tests {
         let (moved, layout) = moved_back(&p, ABOVE);
         let body = &layout.bodies[0];
         let middle = layout.index[1][1].expect("free");
-        let mut expected = vec![body.translation, body.turn, middle];
+        let mut expected = vec![body.translation, body.rotation, middle];
         expected.sort_unstable();
         assert_eq!(moved, expected);
     }
@@ -5214,7 +5214,7 @@ mod tests {
         let p = big_pad(hole_at(ABOVE)).state(settings());
         let (moved, layout) = moved_back(&p, ABOVE);
         let body = &layout.bodies[0];
-        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert_eq!(moved, vec![body.translation, body.rotation]);
     }
 
     #[test]
@@ -5245,10 +5245,10 @@ mod tests {
         let p = owned_pad(hole_at(ABOVE));
         let (moved, layout) = moved_back(&p, ABOVE);
         let body = &layout.bodies[0];
-        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert_eq!(moved, vec![body.translation, body.rotation]);
         // Its edge 0.2 mm into the via's ring, which starts 1.7 mm clear.
         let (touching, _) = moved_back(&p, V2::new(0.0, 1.9));
-        assert_eq!(touching, vec![body.translation, body.turn]);
+        assert_eq!(touching, vec![body.translation, body.rotation]);
     }
 
     #[test]
@@ -5263,7 +5263,7 @@ mod tests {
         let p = owned_pad(hole_at(V2::new(0.5, 0.0)));
         let layout = p.layout(p.now.points.clone());
         let body = &layout.bodies[0];
-        let whole = vec![body.translation, body.turn];
+        let whole = vec![body.translation, body.rotation];
         // Its ring across the edge, then clear of the pad.
         assert_eq!(moved_back(&p, V2::new(-0.4, 0.0)).0, Vec::<usize>::new());
         assert_eq!(moved_back(&p, V2::new(-2.0, 0.0)).0, Vec::<usize>::new());
@@ -5278,7 +5278,7 @@ mod tests {
         let p = parts.state(settings());
         let (moved, layout) = moved_back(&p, ABOVE);
         let body = &layout.bodies[0];
-        let mut expected = vec![body.translation, body.turn, layout.via_index[0]];
+        let mut expected = vec![body.translation, body.rotation, layout.via_index[0]];
         expected.sort_unstable();
         assert_eq!(moved, expected);
     }
@@ -5291,7 +5291,7 @@ mod tests {
         let p = parts.state(settings());
         let layout = p.layout(p.now.points.clone());
         let body = &layout.bodies[0];
-        let mut whole = vec![body.translation, body.turn, layout.via_index[0]];
+        let mut whole = vec![body.translation, body.rotation, layout.via_index[0]];
         whole.sort_unstable();
         assert_eq!(moved_back(&p, V2::new(-0.4, 0.0)).0, Vec::<usize>::new());
         assert_eq!(moved_back(&p, V2::new(0.2, 0.0)).0, whole);
@@ -5334,16 +5334,16 @@ mod tests {
         let p = parts.state(settings());
         let (moved, layout) = moved_back(&p, V2::new(0.0, 1.5));
         let body = &layout.bodies[0];
-        let mut expected = vec![body.translation, body.turn, layout.via_index[0]];
+        let mut expected = vec![body.translation, body.rotation, layout.via_index[0]];
         expected.sort_unstable();
         assert_eq!(moved, expected);
     }
 
-    /// `big_pad`, turning, over a moving via of its net at `moving` and one
+    /// `big_pad`, rotating, over a moving via of its net at `moving` and one
     /// standing still at `still`, each 0.3 mm in radius.
     fn pad_over_vias(moving: V2, still: V2) -> State {
         let mut parts = big_pad(Arc::new(FreeSpace));
-        parts.bodies[0].turns = true;
+        parts.bodies[0].rotates = true;
         parts.members[0].rigid.as_mut().expect("rigid").own_net = Some(hole_at(still));
         parts.vias.push((moving, vec![]));
         parts.own_pads.push((0, 0, 0.3));
@@ -5398,7 +5398,7 @@ mod tests {
         // part, and the still one 0.02 mm deeper, on its linear part.
         x[2 * body.translation] = 0.03;
         x[2 * body.translation + 1] = 0.02;
-        x[2 * body.turn] = 0.001;
+        x[2 * body.rotation] = 0.001;
         x[2 * via] += 0.05;
         let value = |x: &[f64]| objective.evaluate(x, None).expect("finite").0;
         let (energy, gradient) = objective.evaluate(&x, None).expect("finite");
@@ -5417,7 +5417,7 @@ mod tests {
             2 * via,
             2 * body.translation,
             2 * body.translation + 1,
-            2 * body.turn,
+            2 * body.rotation,
         ] {
             assert!(gradient[v].abs() > 0.1, "{v}: {gradient:?}");
         }
@@ -5448,7 +5448,7 @@ mod tests {
         assert_eq!(moved_back(&p, V2::new(-0.1, 0.0)).0, Vec::<usize>::new());
         let (moved, layout) = moved_back(&p, V2::new(0.2, 0.0));
         let body = &layout.bodies[0];
-        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert_eq!(moved, vec![body.translation, body.rotation]);
     }
 
     /// The outside of the polygon of `corners` as a field that only stops
@@ -5481,7 +5481,7 @@ mod tests {
         ]));
         let (moved, layout) = moved_back(&inside, V2::new(0.0, 0.8));
         let body = &layout.bodies[0];
-        let whole = vec![body.translation, body.turn];
+        let whole = vec![body.translation, body.rotation];
         assert_eq!(moved, whole);
         assert_eq!(
             moved_back(&inside, V2::new(0.0, 0.4)).0,
@@ -5515,7 +5515,7 @@ mod tests {
         ]));
         let (moved, layout) = moved_back(&notched, V2::new(0.0, 0.2));
         let body = &layout.bodies[0];
-        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert_eq!(moved, vec![body.translation, body.rotation]);
     }
 
     #[test]

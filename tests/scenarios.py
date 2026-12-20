@@ -1038,8 +1038,8 @@ PITCH_0603 = 1.6
 """mm between a 0603 part's pad centres."""
 PART_OFFSET = 1.5
 """mm a part starts off its route."""
-PART_TURN = 30.0
-"""Degrees a part starts turned from its route."""
+PART_ROTATION = 30.0
+"""Degrees a part starts rotated from its route."""
 PART_AT = (5.0, PART_OFFSET)
 BODY_BOARD = ((-5.0, -5.0), (15.0, -5.0), (15.0, 5.0), (-5.0, 5.0), (-5.0, -5.0))
 """The board outline the body scenarios lie in, mm."""
@@ -1047,9 +1047,9 @@ BODY_BOARD = ((-5.0, -5.0), (15.0, -5.0), (15.0, 5.0), (-5.0, 5.0), (-5.0, -5.0)
 Point2 = tuple[float, float]
 
 
-def turned(centre: Point2, angle: float, local: Point2) -> Point2:
+def rotated(centre: Point2, angle: float, local: Point2) -> Point2:
     """`local`, a point in a part's frame, in the board frame for the part
-    at `centre` turned `angle` degrees."""
+    at `centre` rotated `angle` degrees."""
     a = math.radians(angle)
     c, s = math.cos(a), math.sin(a)
     x, y = local
@@ -1058,13 +1058,13 @@ def turned(centre: Point2, angle: float, local: Point2) -> Point2:
 
 def part_polygon(centre: Point2, angle: float, *local: Point2) -> Polygon:
     """The polygon of `local` corners in the frame of a part at `centre`
-    turned `angle` degrees."""
-    return Polygon([turned(centre, angle, p) for p in local])
+    rotated `angle` degrees."""
+    return Polygon([rotated(centre, angle, p) for p in local])
 
 
 def rect(centre: Point2, angle: float, at: Point2, size: Point2) -> Polygon:
     """A `size` rectangle centred on `at` in the frame of a part at
-    `centre` turned `angle` degrees."""
+    `centre` rotated `angle` degrees."""
     (x, y), (w, h) = at, (size[0] / 2, size[1] / 2)
     return part_polygon(
         centre, angle, (x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)
@@ -1079,17 +1079,22 @@ def smd_pad(
     at: Point2,
     shape: Polygon | None = None,
 ) -> Pad:
-    """A surface-mount pad of a part at `centre` turned `angle` degrees,
+    """A surface-mount pad of a part at `centre` rotated `angle` degrees,
     anchored at `at` in the part's frame, a PAD_0603 rectangle there unless
     `shape` is given."""
     copper = shape if shape is not None else rect(centre, angle, at, PAD_0603)
-    return Pad(pad_id, pad_id, net, PadKind.SMD, turned(centre, angle, at), 0.0, copper)
+    return Pad(
+        pad_id, pad_id, net, PadKind.SMD, rotated(centre, angle, at), 0.0, copper
+    )
 
 
 def part_0603(
-    ref: str, nets: tuple[str, str], centre: Point2 = PART_AT, angle: float = PART_TURN
+    ref: str,
+    nets: tuple[str, str],
+    centre: Point2 = PART_AT,
+    angle: float = PART_ROTATION,
 ) -> tuple[Pad, Pad]:
-    """A 0603 part's two pads, of `nets`, at `centre` turned `angle`
+    """A 0603 part's two pads, of `nets`, at `centre` rotated `angle`
     degrees, pad 1 on its -x side."""
     half = PITCH_0603 / 2
     return (
@@ -1243,7 +1248,7 @@ class BodyBoard:
         ends: Sequence[ChainEnd] = (),
         *,
         graphics: Sequence[Graphic] = (),
-        turns: bool = True,
+        rotates: bool = True,
         zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
         courtyard: Courtyard | None = None,
         fixed: Sequence[Courtyard] = (),
@@ -1267,7 +1272,7 @@ class BodyBoard:
             others = [c for c in fixed if c.layer == courtyard.layer]
             field = build_courtyard_obstacles(others)
             outlines.append(courtyard_outline(courtyard, field))
-        return BodyInput(description, tuple(outlines), tuple(ends), turns)
+        return BodyInput(description, tuple(outlines), tuple(ends), rotates)
 
 
 @dataclass(frozen=True)
@@ -1299,14 +1304,14 @@ OTHER_TRACK_Y = -1.0
 
 def part_in_route(
     *,
-    turns: bool = True,
+    rotates: bool = True,
     params: EnergyParams = PARAMS,
     others: bool = False,
     fixed: bool = False,
     zones: Mapping[str, Sequence[ViaZone]] = MappingProxyType({}),
 ) -> BodiesScenario:
     """A 0603 part PART_OFFSET off the straight route from (0, 0) to
-    (10, 0), turned PART_TURN degrees: chain "in" of net A from (0, 0) to
+    (10, 0), rotated PART_ROTATION degrees: chain "in" of net A from (0, 0) to
     pad 1's anchor, chain "out" of net B from pad 2's anchor to (10, 0).
     With `others`, a track of net C and a pad of net D lie within the
     default repulsion's range of the route. With `fixed`, the part is
@@ -1337,7 +1342,7 @@ def part_in_route(
                 "R1",
                 pads,
                 (ChainEnd(0, True), ChainEnd(1, False)),
-                turns=turns,
+                rotates=rotates,
                 zones=zones,
             ),
         )
@@ -1350,8 +1355,8 @@ def part_in_route(
 DISC_RADIUS = 0.4
 DISC_ABOVE = 1.6
 """mm from the route to each disc's centre."""
-DISC_TURN = 15.0
-"""Degrees `part_between_discs`' part starts turned: held or turning, it
+DISC_ROTATION = 15.0
+"""Degrees `part_between_discs`' part starts rotated: held or rotating, it
 stays between the discs."""
 DISC_X = 5.3
 """Where the discs lie along the route, mm: off the part's centre, so that
@@ -1359,13 +1364,16 @@ no symmetry holds it where they push it hardest."""
 
 
 def part_between_discs(
-    *, turns: bool = True, params: EnergyParams = PARAMS, turn: float = DISC_TURN
+    *,
+    rotates: bool = True,
+    params: EnergyParams = PARAMS,
+    rotation: float = DISC_ROTATION,
 ) -> BodiesScenario:
     """A 0603 part on the route from (0, 0) to (10, 0), centred at (5, 0)
-    and turned `turn` degrees, between two copper discs of net D
+    and rotated `rotation` degrees, between two copper discs of net D
     DISC_ABOVE above and below the route at DISC_X."""
     centre = (5.0, 0.0)
-    pads = part_0603("R1", ("A", "B"), centre, turn)
+    pads = part_0603("R1", ("A", "B"), centre, rotation)
     discs = tuple(
         Graphic(f"disc {k}", "D", Point(DISC_X, y).buffer(DISC_RADIUS), id=f"disc {k}")
         for k, y in enumerate((-DISC_ABOVE, DISC_ABOVE))
@@ -1376,7 +1384,9 @@ def part_between_discs(
         board.chain("in", "A", (0.0, 0.0), p),
         board.chain("out", "B", q, (10.0, 0.0)),
     )
-    body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)), turns=turns)
+    body = board.body(
+        "R1", pads, (ChainEnd(0, True), ChainEnd(1, False)), rotates=rotates
+    )
     return BodiesScenario("part-between-discs", chains, (body,), params, drawn=(pads,))
 
 
@@ -1455,14 +1465,16 @@ on the side facing the other part, would overlap once both line up."""
 def two_parts_with_text() -> BodiesScenario:
     """Two 0603 parts, each with a copper text TEXT_AT on the side facing
     the other, on routes ROUTE_APART apart from (0, 0) and (0, ROUTE_APART)
-    to x = 10, each starting PART_OFFSET outward of its route, turned."""
-    first = part_0603("R1", ("A", "B"), (5.0, -PART_OFFSET), -PART_TURN)
-    second = part_0603("R2", ("E", "F"), (5.0, ROUTE_APART + PART_OFFSET), PART_TURN)
+    to x = 10, each starting PART_OFFSET outward of its route, rotated."""
+    first = part_0603("R1", ("A", "B"), (5.0, -PART_OFFSET), -PART_ROTATION)
+    second = part_0603(
+        "R2", ("E", "F"), (5.0, ROUTE_APART + PART_OFFSET), PART_ROTATION
+    )
     texts = (
         Graphic(
             "copper text 'R1'",
             text_net(0),
-            rect((5.0, -PART_OFFSET), -PART_TURN, (0.0, TEXT_AT[1]), TEXT_SIZE),
+            rect((5.0, -PART_OFFSET), -PART_ROTATION, (0.0, TEXT_AT[1]), TEXT_SIZE),
             id=text_net(0),
         ),
         Graphic(
@@ -1470,7 +1482,7 @@ def two_parts_with_text() -> BodiesScenario:
             text_net(1),
             rect(
                 (5.0, ROUTE_APART + PART_OFFSET),
-                PART_TURN,
+                PART_ROTATION,
                 (0.0, -TEXT_AT[1]),
                 TEXT_SIZE,
             ),
@@ -1522,7 +1534,7 @@ def courtyard(
     layer: str = "F.CrtYd",
 ) -> Courtyard:
     """A `size` rectangle courtyard of part `ref`, centred on the part at
-    `centre` turned `angle` degrees."""
+    `centre` rotated `angle` degrees."""
     return Courtyard(ref, ref, layer, rect(centre, angle, (0.0, 0.0), size))
 
 
@@ -1532,17 +1544,19 @@ def courtyard_parts(*, fixed: bool = False, back: bool = False) -> BodiesScenari
     their pads not. With `fixed`, R2 stands lined up on its route at
     (5, ROUTE_APART), its pads static copper and its courtyard fixed,
     with no chain; with `back`, R2's courtyard is on the back."""
-    first_at, first_turn = (5.0, -PART_OFFSET), -PART_TURN
-    second_at, second_turn = (
+    first_at, first_rotation = (5.0, -PART_OFFSET), -PART_ROTATION
+    second_at, second_rotation = (
         ((5.0, ROUTE_APART), 0.0)
         if fixed
-        else ((5.0, ROUTE_APART + PART_OFFSET), PART_TURN)
+        else ((5.0, ROUTE_APART + PART_OFFSET), PART_ROTATION)
     )
-    first = part_0603("R1", ("A", "B"), first_at, first_turn)
-    second = part_0603("R2", ("E", "F"), second_at, second_turn)
+    first = part_0603("R1", ("A", "B"), first_at, first_rotation)
+    second = part_0603("R2", ("E", "F"), second_at, second_rotation)
     yards = (
-        courtyard("R1", first_at, first_turn),
-        courtyard("R2", second_at, second_turn, layer="B.CrtYd" if back else "F.CrtYd"),
+        courtyard("R1", first_at, first_rotation),
+        courtyard(
+            "R2", second_at, second_rotation, layer="B.CrtYd" if back else "F.CrtYd"
+        ),
     )
     moving = [p.id for p in (*first, *(() if fixed else second))]
     board = BodyBoard.of(body_board((*first, *second)), moving)
@@ -1589,8 +1603,8 @@ outside its copper."""
 
 def l_pad_part() -> BodiesScenario:
     """A part of an L-shaped pad of net A, whose anchor and centroid lie
-    outside its copper, and a PAD_0603 pad of net B, at PART_AT turned
-    PART_TURN degrees; chain "in" from (0, 0) ends at the L's connection
+    outside its copper, and a PAD_0603 pad of net B, at PART_AT rotated
+    PART_ROTATION degrees; chain "in" from (0, 0) ends at the L's connection
     point L_CONNECTION, chain "out" from pad 2's anchor to (10, 0)."""
     left, top = -1.4, -0.45
     corners = (
@@ -1605,15 +1619,17 @@ def l_pad_part() -> BodiesScenario:
         "R1-1",
         "A",
         PART_AT,
-        PART_TURN,
+        PART_ROTATION,
         L_ANCHOR,
-        part_polygon(PART_AT, PART_TURN, *corners),
+        part_polygon(PART_AT, PART_ROTATION, *corners),
     )
-    pad_2 = smd_pad("R1-2", "B", PART_AT, PART_TURN, (PITCH_0603 / 2, 0.0))
+    pad_2 = smd_pad("R1-2", "B", PART_AT, PART_ROTATION, (PITCH_0603 / 2, 0.0))
     pads = (l_pad, pad_2)
     board = BodyBoard.of(body_board(pads), [p.id for p in pads])
     chains = (
-        board.chain("in", "A", (0.0, 0.0), turned(PART_AT, PART_TURN, L_CONNECTION)),
+        board.chain(
+            "in", "A", (0.0, 0.0), rotated(PART_AT, PART_ROTATION, L_CONNECTION)
+        ),
         board.chain("out", "B", pad_2.position, (10.0, 0.0)),
     )
     body = board.body("R1", pads, (ChainEnd(0, True), ChainEnd(1, False)))
@@ -1631,7 +1647,7 @@ OVER_THE_VIA = (5.0, 0.0)
 def pad_to_via(
     centre: Point2 = PAD_TO_VIA_AT, *, allow_via_in_pad: bool = False
 ) -> BodiesScenario:
-    """A 0603 part at `centre`, not turned, whose pad 1, of net A, has a
+    """A 0603 part at `centre`, not rotated, whose pad 1, of net A, has a
     short chain to a static via of net A at VIA_BESIDE, and whose pad 2
     has no chain: the chain pulls the pad's anchor toward the via, onto it
     if `allow_via_in_pad`."""
@@ -1650,7 +1666,7 @@ def pad_to_via(
 
 
 def chained_parts() -> BodiesScenario:
-    """Two 0603 parts, not turned, R1 at (3, 0) and R2 at (7, 0), and one
+    """Two 0603 parts, not rotated, R1 at (3, 0) and R2 at (7, 0), and one
     chain of net B from R1's pad 2 to R2's pad 1: nothing holds the parts
     apart, so the chain pulls them together until it has no length."""
     first = part_0603("R1", ("A", "B"), (3.0, 0.0), 0.0)
@@ -1680,7 +1696,7 @@ def fan_out_to_part(
     pads: Sequence[Pad] | None = None,
     hole_clearance: float = HOLE_CLEARANCE,
 ) -> BodiesScenario:
-    """A part of `pads`, else a 0603 part, at FAN_PART_AT, not turned,
+    """A part of `pads`, else a 0603 part, at FAN_PART_AT, not rotated,
     between chain "in" of net A from (0, 0) to a moving via at FAN_VIA,
     chain "fan", FAN_WIDTH wide, from the via to pad 1's anchor, and chain
     "out" of net B from pad 2's anchor to (10, 0): the via and the part
@@ -1773,19 +1789,22 @@ def tht_pad(
     drill: float = THT_DRILL,
     slot: Point2 = (0.0, 0.0),
 ) -> Pad:
-    """A drilled pad of a part at `centre` turned `angle` degrees, anchored
+    """A drilled pad of a part at `centre` rotated `angle` degrees, anchored
     at `at` in the part's frame, a round THT_PAD of copper there unless
     unplated, its hole's `slot` given in the part's frame."""
-    position = turned(centre, angle, at)
+    position = rotated(centre, angle, at)
     shape = None if kind is PadKind.NPTH else Point(position).buffer(THT_PAD / 2)
-    ox, oy = turned((0.0, 0.0), angle, slot)
+    ox, oy = rotated((0.0, 0.0), angle, slot)
     return Pad(pad_id, pad_id, net, kind, position, drill, shape, slot=(ox, oy))
 
 
 def tht_part(
-    ref: str, nets: tuple[str, str], centre: Point2 = PART_AT, angle: float = PART_TURN
+    ref: str,
+    nets: tuple[str, str],
+    centre: Point2 = PART_AT,
+    angle: float = PART_ROTATION,
 ) -> tuple[Pad, Pad]:
-    """A through-hole part's two plated pads, of `nets`, at `centre` turned
+    """A through-hole part's two plated pads, of `nets`, at `centre` rotated
     `angle` degrees, pad 1 on its -x side."""
     half = THT_PITCH / 2
     return (
@@ -1856,7 +1875,7 @@ def part_with_mounting_hole(under: str, *, slot: bool = False) -> BodiesScenario
         "R1-H",
         "",
         PART_AT,
-        PART_TURN,
+        PART_ROTATION,
         MOUNT_AT,
         kind=PadKind.NPTH,
         drill=MOUNT_DRILL,
@@ -1908,13 +1927,13 @@ def part_with_shape_and_text() -> tuple[BodiesScenario, Graphic, Graphic]:
     shape = Graphic(
         "copper shape logo",
         "",
-        rect(PART_AT, PART_TURN, SHAPE_AT, SHAPE_SIZE),
+        rect(PART_AT, PART_ROTATION, SHAPE_AT, SHAPE_SIZE),
         id="logo",
     )
     text = Graphic(
         "copper text 'R1'",
         text_net(0),
-        rect(PART_AT, PART_TURN, TEXT_AT, TEXT_SIZE),
+        rect(PART_AT, PART_ROTATION, TEXT_AT, TEXT_SIZE),
         id=text_net(0),
     )
     graphics = (shape, text)
@@ -1946,7 +1965,7 @@ BIG_PAD = (2.0, 2.0)
 """mm, a square pad large enough to hold a via whole."""
 BIG_PAD_AT = (5.0, 0.0)
 SLIDE_FROM = (8.0, 2.0)
-"""Where `sliding_pad`'s pad starts, mm: from there a coarse burst turns
+"""Where `sliding_pad`'s pad starts, mm: from there a coarse burst rotates
 it and lands it on SLIDE_TO, but for what it may not cover there."""
 SLIDE_TO = (0.0, 0.0)
 """Where `sliding_pad`'s chain pulls its pad's anchor, the pad's centre."""
@@ -2107,7 +2126,7 @@ def pulled_over_via(
     snapshot = body_board(own, vias=(*((via,) if still else ()), *others))
     board = BodyBoard.of(snapshot, [p.id for p in own])
     pull = board.chain("pull", "B", pull_from, PULLED_ANCHOR)
-    body = board.body("R1", own, (ChainEnd(0, True),), turns=False)
+    body = board.body("R1", own, (ChainEnd(0, True),), rotates=False)
     if still:
         chains: tuple[ChainInput, ...] = (pull,)
         vias: tuple[ViaInput, ...] = ()

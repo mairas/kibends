@@ -70,21 +70,23 @@ that place for its reason, both where two start too close, and the run
 judges and builds again (`_crowded`), so that the start check that may
 refuse the run names no footprint's copper. Each footprint that moves is a
 body (`optimize.BodyInput`) of its pads, copper shapes, holes and
-courtyards (`snapshot.Courtyard`), turning unless `SmoothOptions.turn_footprints` is
-off, and carries the chain ends on its pads' anchors and connection points,
-pinned, a junction's all together, as a moving via carries those on its
-centre. A pad's outline keeps its own clearance where it has one, stays in
-the zones of its net that connect it, and keeps out of the rule areas that
-keep out pads. Each hole is a wall on every copper layer, a footprint with
-a drilled pad being read on each (`snapshot.Footprint.drilled`), that keeps
-the hole clearance from other copper and hole-to-hole from other holes, and
-an unplated hole has a net of its own. Its courtyard on each side keeps
+courtyards (`snapshot.Courtyard`), rotating unless
+`SmoothOptions.rotate_footprints` is off or its field holds its rotation
+(`snapshot.Footprint.rotation_held`), and carries the chain ends on
+its pads' anchors and connection points, pinned, a junction's all
+together, as a moving via carries those on its centre. A pad's outline
+keeps its own clearance where it has one, stays in the zones of its net
+that connect it, and keeps out of the rule areas that keep out pads.
+Each hole is a wall on every copper layer, a footprint with a drilled pad
+being read on each (`snapshot.Footprint.drilled`), that keeps the hole
+clearance from other copper and hole-to-hole from other holes, and an
+unplated hole has a net of its own. Its courtyard on each side keeps
 COURTYARD_GAP from every other footprint's there, the moving ones' and
 those of every footprint that stays, fixed by a judge or never a candidate,
 which are its field (`obstacles.build_courtyard_obstacles`), and pushes
 them only within COURTYARD_RANGE beyond it; a footprint without a courtyard
 moves with its copper alone. After optimizing, each is placed (`place`):
-its turn snapped to 0.1° about its copper's centroid, the ends it carries
+its rotation snapped to 0.1° about its copper's centroid, the ends it carries
 on that pose, a pose that rounds to the drawn one leaving it and them as
 drawn; simplification sees its copper there, as it sees the moved vias
 where they end up, and the reports give its pose (`FootprintReport`), and
@@ -346,9 +348,10 @@ class SmoothOptions:
     """Move each selected footprint, each footprint of the board in a
     whole-board run, that the judge lets move as a rigid body, carrying the
     chain ends on its pads (`footprints.movable_footprints`)."""
-    turn_footprints: bool = True
-    """With `move_footprints`, let the footprints turn as they move; else
-    they only translate."""
+    rotate_footprints: bool = True
+    """With `move_footprints`, let the footprints rotate as they move; else
+    they only translate. A footprint whose field holds its rotation
+    (`snapshot.Footprint.rotation_held`) only translates either way."""
 
 
 class Stage(Enum):
@@ -435,15 +438,18 @@ class FootprintReport:
     start: Point2
     end: Point2
     """Its origin, on KiCad's 1 nm grid, mm."""
-    turn: float
+    rotation: float
     """Degrees, counterclockwise as KiCad gives angles, a multiple of
     0.1°."""
     angle: float
     """Its orientation after the run, degrees as KiCad gives it."""
+    rotates: bool
+    """Whether it was let rotate: not where `SmoothOptions.rotate_footprints`
+    is off or its field holds its rotation (`snapshot.Footprint.rotation_held`)."""
 
     @property
     def moved(self) -> bool:
-        return self.end != self.start or self.turn != 0
+        return self.end != self.start or self.rotation != 0
 
 
 @dataclass(frozen=True)
@@ -1298,7 +1304,7 @@ def _footprint_copper(read: _Read) -> set[str]:
 
 def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput]:
     """One optimizer input per moving footprint of `read`, carrying the
-    chain ends it carries, turning as `options` say: an outline of each of
+    chain ends it carries, rotating as `options` say: an outline of each of
     its pads and copper shapes on each layer read, in its field over
     `board`'s items, which hold no moving copper. A pad's keeps its own
     clearance where it has one, stays in the zones of its net that connect
@@ -1445,11 +1451,8 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
             for c in courtyards
             if c.footprint == fp.id
         ]
-        bodies.append(
-            BodyInput(
-                fp.reference, tuple(outlines), moving.ends, options.turn_footprints
-            )
-        )
+        rotates = options.rotate_footprints and not fp.rotation_held
+        bodies.append(BodyInput(fp.reference, tuple(outlines), moving.ends, rotates))
     return bodies
 
 
@@ -1555,7 +1558,7 @@ def _optimize(
 
 def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
     """`optimized` with each moving footprint of `read` placed
-    (`place.place`), the chain ends it carries on its placement, its turn
+    (`place.place`), the chain ends it carries on its placement, its rotation
     snapped about its copper, its courtyard and its holes' walls left
     out."""
     built, run = optimized.built, optimized.run
@@ -1657,22 +1660,24 @@ def _simplify_and_report(
         reports,
         via_reports,
         pair_reports,
-        _footprint_reports(optimized.placements),
+        _footprint_reports(optimized.placements, optimized.built.bodies),
     )
 
 
 def _footprint_reports(
-    placements: Sequence[Placement],
+    placements: Sequence[Placement], bodies: Sequence[BodyInput]
 ) -> tuple[FootprintReport, ...]:
+    """A report on each of `placements`, of the `bodies` in their order."""
     return tuple(
         FootprintReport(
             p.footprint.reference,
             _mm(p.footprint.position),
             _mm(p.position),
-            p.turn,
+            p.rotation,
             p.angle,
+            b.rotates,
         )
-        for p in placements
+        for p, b in zip(placements, bodies, strict=True)
     )
 
 

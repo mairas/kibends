@@ -125,7 +125,7 @@ impl ProblemState {
     /// static `copper` and what only stops it in parts (`stop_parts`); the
     /// loose ends that share a point (`groups`, each member and whether it
     /// is its last point); per rigid body, the chain ends it carries, each
-    /// the member and whether it is its last point, and whether it turns
+    /// the member and whether it is its last point, and whether it rotates
     /// (`bodies`), its rigid members those of `energy` that name it; what
     /// the vias' checks see (`sight`) and the run's settings, the final
     /// `spacing` after the `coarse_spacings`. Raises ValueError if its
@@ -240,12 +240,12 @@ impl ProblemState {
                 .collect(),
             bodies: bodies
                 .into_iter()
-                .map(|(carried, turns)| BodySetup {
+                .map(|(carried, rotates)| BodySetup {
                     carried: carried
                         .into_iter()
                         .map(|(i, last)| (i, end(last)))
                         .collect(),
-                    turns,
+                    rotates,
                 })
                 .collect(),
             sight: sight.inner.clone(),

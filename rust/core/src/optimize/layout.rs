@@ -4,7 +4,7 @@
 //! junction's branches share one, and each moving via's centre is one; an
 //! end a via carries is the via's variable plus the end's offset
 //! (`problem::Layout`). A rigid body is two variables, its translation and
-//! its turn about the centroid of its rigid members' vertices, the turn's
+//! its rotation about the centroid of its rigid members' vertices, the rotation's
 //! as its angle times the body's radius, the farthest of those vertices
 //! from the centroid, so that it is in millimetres too
 //! (`MIN_BODY_RADIUS`). Its points, every vertex of its rigid members and
@@ -25,7 +25,7 @@
 //! via's obstacle term (`problem::Problem::via_stiffness`), each times the
 //! weight the energy gives it (`problem::Problem::weigh_by_width`), without
 //! the distance field's own curvature (`energy::edge_curvature`); a body's
-//! translation sums its points', its turn each times the square of its arm
+//! translation sums its points', its rotation each times the square of its arm
 //! over the radius, and a rigid member's length, which its body's motion
 //! does not change, adds none. It leaves out the pull of a member's
 //! obstacle term on another member's edges, the pairwise via term, and the
@@ -80,13 +80,13 @@ pub fn variables(
 }
 
 /// What a rigid body carries (`problem::Body`): its rigid members, every
-/// vertex of each, and the chain ends it carries; and whether it turns. It
+/// vertex of each, and the chain ends it carries; and whether it rotates. It
 /// holds at least one rigid member.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BodyParts {
     pub members: Vec<usize>,
     pub ends: Vec<(usize, End)>,
-    pub turns: bool,
+    pub rotates: bool,
 }
 
 /// The layout of a burst from `starts`, with the vias carrying the
@@ -150,12 +150,12 @@ pub fn layout(
             let at: Vec<V2> = points.iter().map(|&(i, v)| starts[i][v]).collect();
             Body {
                 translation: count + 2 * b,
-                turn: count + 2 * b + 1,
+                rotation: count + 2 * b + 1,
                 radius,
                 first,
                 offsets: at.iter().map(|&p| p - pivot).collect(),
                 starts: at,
-                turns: parts.turns,
+                rotates: parts.rotates,
             }
         })
         .collect::<Vec<_>>();
@@ -171,8 +171,8 @@ pub fn layout(
     }
 }
 
-/// The least radius a body's turn is scaled by, mm, so that a body whose
-/// rigid vertices all lie on its pivot still has a finite turn variable.
+/// The least radius a body's rotation is scaled by, mm, so that a body whose
+/// rigid vertices all lie on its pivot still has a finite rotation variable.
 pub const MIN_BODY_RADIUS: f64 = 0.01;
 
 /// The flat start of `layout`'s variables with the vias at `positions`:
@@ -381,7 +381,7 @@ mod tests {
     /// Two pads of one body, a chain from the first pad out to (3, 2)
     /// whose first end the body carries, and a free chain whose last end
     /// a via carries.
-    fn body_layout(turns: bool) -> Layout {
+    fn body_layout(rotates: bool) -> Layout {
         let starts = vec![
             rectangle(V2::new(-1.2, -0.4), 0.8, 0.8),
             rectangle(V2::new(0.4, -0.4), 0.8, 0.8),
@@ -398,7 +398,7 @@ mod tests {
         let bodies = [BodyParts {
             members: vec![0, 1],
             ends: vec![(2, End::First)],
-            turns,
+            rotates,
         }];
         layout(starts, &masks, &[], &carried, &bodies)
     }
@@ -418,13 +418,13 @@ mod tests {
     }
 
     /// `layout`'s start with its first body translated by (0.3, -0.2) and
-    /// turned by `turn` along its turn's variable.
-    fn posed(layout: &Layout, turn: f64) -> Vec<f64> {
+    /// rotated by `rotation` along its rotation's variable.
+    fn posed(layout: &Layout, rotation: f64) -> Vec<f64> {
         let mut x = start_of(layout, &[V2::new(5.9, 0.0)]);
         let body = &layout.bodies[0];
         x[2 * body.translation] = 0.3;
         x[2 * body.translation + 1] = -0.2;
-        x[2 * body.turn] = turn;
+        x[2 * body.rotation] = rotation;
         x
     }
 
@@ -469,12 +469,15 @@ mod tests {
     }
 
     #[test]
-    fn a_body_whose_turn_is_held_has_no_gradient_on_it() {
+    fn a_body_whose_rotation_is_held_has_no_gradient_on_it() {
         let layout = body_layout(false);
         let x = posed(&layout, 0.0);
         let gradient = layout.gradient(&x, &springs(&layout.unflatten(&x).0).1, &[V2::default()]);
-        let turn = layout.bodies[0].turn;
-        assert_eq!([gradient[2 * turn], gradient[2 * turn + 1]], [0.0, 0.0]);
+        let rotation = layout.bodies[0].rotation;
+        assert_eq!(
+            [gradient[2 * rotation], gradient[2 * rotation + 1]],
+            [0.0, 0.0]
+        );
         assert_ne!(gradient[2 * layout.bodies[0].translation], 0.0);
     }
 
@@ -487,7 +490,7 @@ mod tests {
         let back = layout.variables_back(back);
         assert_eq!(back.len(), layout.count);
         let moved: Vec<usize> = (0..layout.count).filter(|&v| back[v]).collect();
-        assert_eq!(moved, vec![body.translation, body.turn]);
+        assert_eq!(moved, vec![body.translation, body.rotation]);
     }
 
     #[test]
@@ -496,12 +499,12 @@ mod tests {
             BodyParts {
                 members: vec![0],
                 ends: vec![(2, End::First)],
-                turns: true,
+                rotates: true,
             },
             BodyParts {
                 members: vec![1],
                 ends: vec![(2, End::Last), (3, End::First)],
-                turns: true,
+                rotates: true,
             },
         ];
         let unit = units(5, &[], &[], &bodies);

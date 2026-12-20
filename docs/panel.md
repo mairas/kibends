@@ -53,8 +53,13 @@ The top line says what Smooth or Unhop will touch, and is refreshed about
 once a second:
 
 - **Selection**: 12 of 1567 tracks, 3 of 210 vias. Arcs and the members
-  of selected groups count as tracks.
-- **Whole board**: 1567 tracks, 210 vias (nothing selected).
+  of selected groups count as tracks. With Move footprints on, it also
+  counts the selected footprints, those of selected groups included:
+  12 of 1567 tracks, 3 of 210 vias, 2 footprints. A selection of
+  footprints alone then has something to smooth; with Move footprints
+  off, it reads as a selection with no tracks or vias.
+- **Whole board**: 1567 tracks, 210 vias (nothing selected). With Move
+  footprints on: 1567 tracks, 210 vias, footprints included.
 
 It also says when KiCad cannot be reached, has no board open, or is busy
 with an open tool or dialog. Smooth and Unhop are disabled until the
@@ -79,6 +84,8 @@ sign beside its arrow.
 | Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
 | Add free vias | on | Also move the unselected stitching vias within Attraction's range of a selected via or a selected track's copper ([Stitching vias](selection.md#stitching-vias)). Ignored, and disabled, while Attraction is 0, and in a whole-board run. |
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
+| Move footprints | off | Also move the selected footprints, or every footprint in a whole-board run, carrying the selected track ends on their pads. Locked footprints, and those kibends cannot carry, stay fixed ([Moving footprints](footprints.md)). |
+| Rotate footprints | on | Let moving footprints rotate as well as move, in steps of 0.1°. Off, every footprint keeps its orientation. A footprint whose `Kibends.Rotate` field is `false` keeps it either way ([Footprints that keep their angle](footprints.md#footprints-that-keep-their-angle)). Ignored, and disabled, while Move footprints is off; the settings file still keeps its value. |
 
 The caption under Ground nets says how the nets were found. Typing in the
 field makes the list yours, and so does a list from the board's settings
@@ -97,9 +104,9 @@ Under Advanced:
 | range | 3 mm | Distance at which that pull fades out: centre to centre between two vias, from a pad's hole wall to a via's centre. |
 | Spacing | 1.6, 0.4, 0.1 mm | The distances between track points that the run works at, coarsest first: at most 8 values, each smaller than the one before, the last at most 0.1 mm. The coarse levels straighten long tracks quickly, the last adds the detail around copper. A coarse level hands over to the next when the tracks settle, the time limit runs out or it reaches Max iterations. One value runs at it alone, which rarely helps. |
 
-Restore defaults resets the fields under Advanced, and leaves Ground
-nets, Time limit, Max iterations, Weight by width, Add free vias and Allow
-via in pad as they are. The settings file keeps its values until a smooth
+Restore defaults resets the fields under Advanced and both footprint
+switches, and leaves Ground nets, Time limit, Max iterations, Weight by
+width, Add free vias and Allow via in pad as they are. The settings file keeps its values until a smooth
 that commits writes the new ones.
 
 The push from other nets' copper grows as a gap closes, so a track keeps
@@ -130,6 +137,8 @@ max_iterations = 200
 weight_by_width = true
 add_free_vias = true
 allow_via_in_pad = false
+move_footprints = false
+rotate_footprints = true
 repulsion = 1.0
 range = 1.5
 attraction = 4.0
@@ -146,6 +155,8 @@ kibends_version = "0.4.0"
 | `weight_by_width` | Weight by width | `true` or `false`. |
 | `add_free_vias` | Add free vias | `true` or `false`. |
 | `allow_via_in_pad` | Allow via in pad | `true` or `false`. |
+| `move_footprints` | Move footprints | `true` or `false`. |
+| `rotate_footprints` | Rotate footprints | `true` or `false`. |
 | `repulsion` | Repulsion | A number. |
 | `range` | Repulsion's range | mm. |
 | `attraction` | Attraction | A number. |
@@ -216,7 +227,7 @@ rest 0.38 or 0.30 mm past the distance they must keep instead of
 
 ### The settings line
 
-The settings line, under Allow via in pad, says where the fields' values
+The settings line, under Rotate footprints, says where the fields' values
 come from and whether they were saved. Its tooltip says "Settings are
 saved to this file, beside the board, after each smooth that commits."
 
@@ -317,15 +328,24 @@ open on the run's outcome.
 When a smooth ends, the report says how it ended and what it committed:
 
 - **Length**: the summed length change of the chains it changed.
-- **Changed**: how many [chains](selection.md#chains) and vias it changed.
+- **Changed**: how many [chains](selection.md#chains) and vias it changed,
+  and how many footprints it moved, if any; the footprints alone when it
+  changed no chain or via.
 - **Optimized**: its iterations and time.
 - **Rejected**: its edge moves refused, each a step of a track segment
   that would have entered a clearance.
 - **Note**: for a run stopped before the last spacing level, that the
   result is laid out at the last spacing but less refined.
-- **Scope**: the selection or whole board it read, and the free vias it
-  added, if any.
+- **Scope**: the selection or whole board it read, the free vias it
+  added, if any, and, with Move footprints on, the footprints it could
+  move or had to leave.
 - **Warnings**: the warnings the run logged, if any, behind a show link.
+
+With Move footprints on, a box with a Copy button lists each footprint the
+run moved, by reference: how far its origin moved, where to in the board's
+grid coordinates, and its orientation. Footprints that stay fixed are only
+counted there, since a whole-board run can leave hundreds; the run's log,
+whose path the box gives, names each one and why at DEBUG.
 
 The headline names the ending:
 
@@ -337,8 +357,8 @@ The headline names the ending:
 - **Stopped on abnormal bursts**: the optimizer could not improve the
   result further and committed the best it had, which may fall short of
   the smoothest.
-- **Nothing to do**: the tracks are already as short and smooth as these
-  settings allow, and nothing was committed.
+- **Nothing to do**: these settings leave everything in scope as it is,
+  and nothing was committed.
 - **Stopped; nothing changed**: you pressed Stop before the run changed
   anything.
 

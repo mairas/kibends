@@ -94,8 +94,8 @@ Without the `gui` extra you get only the [command line](#command-line).
 <img src="https://raw.githubusercontent.com/mairas/kibends/main/docs/images/panel.png" width="400" alt="The panel after a run on a selection of HALMET">
 
 To change a smoothed route, edit it by hand or with the router, select it
-again and run again. After a run on a selection, the new tracks and moved
-vias are selected, so a second run needs no new selection. Free vias the
+again and run again. After a run on a selection, the new tracks, moved
+vias and moved footprints are selected, so a second run needs no new selection. Free vias the
 run added (Add free vias) are left out of the selection.
 
 After each smooth that commits, the panel saves its settings to the
@@ -115,11 +115,17 @@ The panel's Unhop card removes layer-change detours, a track that hops to the ot
 - A run is one undo step in KiCad. If any part fails, nothing is
   committed.
 - Locked tracks, pads, other nets' copper and the tracks of selected
-  groups, such as length-tuning patterns, are never modified.
+  groups, such as length-tuning patterns, are never modified, but pads
+  move with their footprint when Move footprints is on.
 - A via moves only when it is selected, or the run covers the whole
   board, and only where kibends can tell the move is safe;
   [which vias move](https://github.com/mairas/kibends/blob/main/docs/selection.md#vias) has the rules. A moved via
   stays inside the zones of its net that connected it.
+- Footprints move only with Move footprints on (`--move-footprints`), off
+  by default: the selected ones, or every footprint in a whole-board run,
+  each as a rigid piece carrying the tracks on its pads, unless it is
+  locked or kibends cannot carry it;
+  [Moving footprints](https://github.com/mairas/kibends/blob/main/docs/footprints.md) has the rules.
 - A route keeps its connections: its ends stay on the pads, vias and
   tracks they meet, and it keeps touching every pad and via it touched,
   except where other selected routes and vias still join the two: there a
@@ -193,6 +199,7 @@ changed nets afterwards. See
 
 - [The panel](https://github.com/mairas/kibends/blob/main/docs/panel.md)
 - [What gets smoothed](https://github.com/mairas/kibends/blob/main/docs/selection.md)
+- [Moving footprints](https://github.com/mairas/kibends/blob/main/docs/footprints.md)
 - [Differential pairs](https://github.com/mairas/kibends/blob/main/docs/differential-pairs.md)
 - [Return vias](https://github.com/mairas/kibends/blob/main/docs/return-vias.md)
 - [Removing layer-change detours](https://github.com/mairas/kibends/blob/main/docs/unhop.md)

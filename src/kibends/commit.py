@@ -473,7 +473,7 @@ def _place_point(point: Vector2Proto, placement: Placement) -> None:
 
 def _place_text(text: Text, placement: Placement) -> None:
     _place_point(text.position, placement)
-    text.attributes.angle.value_degrees += placement.turn
+    text.attributes.angle.value_degrees += placement.rotation
 
 
 def _place_field(field: Field, placement: Placement) -> None:
@@ -486,13 +486,13 @@ def _place_board_text(text: BoardText, placement: Placement) -> None:
 
 def _place_pad(pad: PadProto, placement: Placement) -> None:
     _place_point(pad.position, placement)
-    pad.pad_stack.angle.value_degrees += placement.turn
+    pad.pad_stack.angle.value_degrees += placement.rotation
 
 
 def _place_shape(shape: BoardGraphicShape, placement: Placement) -> None:
     """`shape` moved point by point; a rectangle that would not stay one
-    becomes a polygon, as kipy and KiCad turn it."""
-    if shape.shape.HasField("rectangle") and placement.turn % 90:
+    becomes a polygon, as kipy and KiCad rotate it."""
+    if shape.shape.HasField("rectangle") and placement.rotation % 90:
         polygon = kbt.BoardPolygon.from_rectangle(kbt.BoardRectangle(proto=shape))
         shape.CopyFrom(polygon.proto)
     for point in _shape_points(shape.shape):

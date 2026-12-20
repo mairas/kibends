@@ -119,14 +119,14 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   after TIME_LIMIT seconds at each spacing unless it converges first, and
   each beside its fixed twin, the same copper static and no body: a 0603
   off its route with a track and a pad of other nets in range
-  (`scenarios.part_in_route`), turning and with its turn held; a QFN-48,
+  (`scenarios.part_in_route`), rotating and with its rotation held; a QFN-48,
   0.25 x 0.8 mm pads at 0.5 mm pitch around an exposed pad, drawn off the
   centre and the angle its 48 fanned-out chains pull it to; a 2x8
   through-hole header at 2.54 mm pitch, its holes' walls among its
   outlines, drawn so off its 16 fanned-out chains' pull; two 0603s, and
   PASSIVES of them, chained pad to pad along a route, drawn off it and
-  turned; and WHOLE_ROWS routes of WHOLE_COLUMNS two-pad parts with
-  courtyards, chained so along each and drawn off it unturned, run end to
+  rotated; and WHOLE_ROWS routes of WHOLE_COLUMNS two-pad parts with
+  courtyards, chained so along each and drawn off it unrotated, run end to
   end through a fake KiCad as `kibends smooth --all --move-footprints
   --dry-run` runs, nothing selected, its twin the same run without
   `--move-footprints`. The table gives wall time from the optimizer's
@@ -1999,27 +1999,27 @@ QFN_REACH = 7.0
 QFN_SPREAD = 1.6
 """How many times their pads' pitch the fan-out tracks' far ends lie apart."""
 QFN_AT = (0.3, 0.2)
-QFN_TURN = 5.0
-"""Where the QFN is drawn, mm, and turned by how many degrees, off the
+QFN_ROTATION = 5.0
+"""Where the QFN is drawn, mm, and rotated by how many degrees, off the
 centre and the angle its fan-out pulls it to."""
 QFN_BOARD = ((-13.0, -13.0), (13.0, -13.0), (13.0, 13.0), (-13.0, 13.0), (-13.0, -13.0))
 
 PASSIVE_PITCH = 3.5
 """mm along the route between chained passives' centres."""
 PASSIVE_OFFSET = 0.6
-PASSIVE_TURN = 15.0
-"""How far each chained passive is drawn off the route, mm, and turned by
+PASSIVE_ROTATION = 15.0
+"""How far each chained passive is drawn off the route, mm, and rotated by
 how many degrees, alternately to either side."""
 PASSIVES = 24
 """How many passives the long chain holds."""
 
 
 def qfn(*, fixed: bool) -> BodiesScenario:
-    """A QFN-48 at QFN_AT turned QFN_TURN degrees: twelve pads of their own
+    """A QFN-48 at QFN_AT rotated QFN_ROTATION degrees: twelve pads of their own
     nets on each side, an exposed GND pad, and from each side pad a chain
     that runs out QFN_KNEE in the part's frame and on to a far end fanned
     out about the board's origin, so that the chains pull the part toward
-    the origin unturned. With `fixed` its copper is static and no body."""
+    the origin unrotated. With `fixed` its copper is static and no body."""
     sides = ((0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0))
     first = -(QFN_SIDE_PADS - 1) / 2 * QFN_PITCH
     pads: list[snapshot.Pad] = []
@@ -2035,13 +2035,13 @@ def qfn(*, fixed: bool) -> BodiesScenario:
                 f"U1-{len(pads) + 1}",
                 net,
                 QFN_AT,
-                QFN_TURN,
+                QFN_ROTATION,
                 at,
-                scenarios.rect(QFN_AT, QFN_TURN, at, size),
+                scenarios.rect(QFN_AT, QFN_ROTATION, at, size),
             )
         )
-        knee = scenarios.turned(
-            QFN_AT, QFN_TURN, (at[0] + QFN_KNEE * ox, at[1] + QFN_KNEE * oy)
+        knee = scenarios.rotated(
+            QFN_AT, QFN_ROTATION, (at[0] + QFN_KNEE * ox, at[1] + QFN_KNEE * oy)
         )
         reach = QFN_ROW + QFN_REACH
         spread = QFN_SPREAD * along
@@ -2053,9 +2053,9 @@ def qfn(*, fixed: bool) -> BodiesScenario:
             "U1-49",
             "GND",
             QFN_AT,
-            QFN_TURN,
+            QFN_ROTATION,
             exposed,
-            scenarios.rect(QFN_AT, QFN_TURN, exposed, (QFN_EXPOSED, QFN_EXPOSED)),
+            scenarios.rect(QFN_AT, QFN_ROTATION, exposed, (QFN_EXPOSED, QFN_EXPOSED)),
         )
     )
     snapshot = scenarios.body_board(pads, outline=QFN_BOARD)
@@ -2073,8 +2073,8 @@ HEADER_COLUMNS = 8
 HEADER_PITCH = 2.54
 """A header's pins in each of its two rows, and their pitch, mm."""
 HEADER_AT = (0.4, -0.3)
-HEADER_TURN = 4.0
-"""Where a header is drawn and how far it is turned, degrees, off where
+HEADER_ROTATION = 4.0
+"""Where a header is drawn and how far it is rotated, degrees, off where
 its chains pull it."""
 HEADER_REACH = 8.0
 """How far beyond a header's rows its chains end, mm."""
@@ -2093,10 +2093,10 @@ HEADER_BOARD = (
 
 def header(*, fixed: bool) -> BodiesScenario:
     """A through-hole header of two rows of HEADER_COLUMNS plated pins at
-    HEADER_PITCH, each of its own net, at HEADER_AT turned HEADER_TURN
+    HEADER_PITCH, each of its own net, at HEADER_AT rotated HEADER_ROTATION
     degrees, and from each pin a chain out from its row to a far end
     fanned out about the board's origin, so that the chains pull the
-    header there unturned. With `fixed` its copper is static and no body."""
+    header there unrotated. With `fixed` its copper is static and no body."""
     first = -(HEADER_COLUMNS - 1) / 2 * HEADER_PITCH
     pads: list[snapshot.Pad] = []
     fars: list[Point2] = []
@@ -2104,7 +2104,7 @@ def header(*, fixed: bool) -> BodiesScenario:
         at = (first + k * HEADER_PITCH, side * HEADER_PITCH / 2)
         pads.append(
             scenarios.tht_pad(
-                f"J1-{len(pads) + 1}", f"H{len(pads)}", HEADER_AT, HEADER_TURN, at
+                f"J1-{len(pads) + 1}", f"H{len(pads)}", HEADER_AT, HEADER_ROTATION, at
             )
         )
         fars.append((HEADER_SPREAD * at[0], side * HEADER_REACH))
@@ -2124,7 +2124,7 @@ def header(*, fixed: bool) -> BodiesScenario:
 def chained_passives(count: int, *, fixed: bool) -> BodiesScenario:
     """`count` 0603 parts in a row along the route from (0, 0), each
     PASSIVE_PITCH from the last, drawn PASSIVE_OFFSET off the route and
-    turned PASSIVE_TURN degrees, alternately to either side, chained pad to
+    rotated PASSIVE_ROTATION degrees, alternately to either side, chained pad to
     pad: a chain from (0, 0) to the first part's pad 1, one from each
     part's pad 2 to the next one's pad 1, each of its own net, and one from
     the last part's pad 2 to the route's end. With `fixed` their copper is
@@ -2134,7 +2134,7 @@ def chained_passives(count: int, *, fixed: bool) -> BodiesScenario:
             f"R{k + 1}",
             (f"N{k}", f"N{k + 1}"),
             (PASSIVE_PITCH * (k + 1), PASSIVE_OFFSET * (-1) ** k),
-            PASSIVE_TURN * (-1) ** k,
+            PASSIVE_ROTATION * (-1) ** k,
         )
         for k in range(count)
     ]
@@ -2231,16 +2231,16 @@ def scenario_body_cases() -> dict[str, tuple[Callable[[], BodiesScenario], str |
             partial(scenarios.part_in_route, others=True, fixed=True),
             None,
         ),
-        "0603 in a route, turning": (
+        "0603 in a route, rotating": (
             partial(scenarios.part_in_route, others=True),
             "0603 in a route, fixed",
         ),
-        "0603 in a route, turn held": (
-            partial(scenarios.part_in_route, others=True, turns=False),
+        "0603 in a route, rotation held": (
+            partial(scenarios.part_in_route, others=True, rotates=False),
             "0603 in a route, fixed",
         ),
         "QFN-48 fanned out, fixed": (partial(qfn, fixed=True), None),
-        "QFN-48 fanned out, turning": (
+        "QFN-48 fanned out, rotating": (
             partial(qfn, fixed=False),
             "QFN-48 fanned out, fixed",
         ),
@@ -2275,17 +2275,17 @@ BODY_HEADER = (
 
 def body_note(scenario: BodiesScenario, result: RunResult) -> str:
     """How a body run ended: its termination, its chains' summed length,
-    and how far its bodies turned and their pads' anchors moved at most."""
+    and how far its bodies rotated and their pads' anchors moved at most."""
     total = sum(length(c.polyline) for c in result.chains)
     note = f"{result.termination.value}; chains {total:.3f} mm"
     if result.bodies:
-        turned = max(abs(math.degrees(b.angle)) for b in result.bodies)
+        rotated = max(abs(math.degrees(b.angle)) for b in result.bodies)
         moved = max(
             float(np.linalg.norm(pose.apply(anchors) - anchors, axis=1).max())
             for pose, pads in zip(result.bodies, scenario.drawn, strict=True)
             for anchors in [np.array([p.position for p in pads])]
         )
-        note += f"; turned up to {turned:.1f}°, anchors moved up to {moved:.2f} mm"
+        note += f"; rotated up to {rotated:.1f}°, anchors moved up to {moved:.2f} mm"
     return note
 
 
@@ -2395,11 +2395,11 @@ def whole_board_run(*, move: bool) -> BodyRun:
         note = f"{report.termination.value}; chains {total:.3f} mm"
         moved = [f for f in report.footprints if f.moved]
         if report.footprints:
-            turned = max(abs(f.turn) for f in report.footprints)
+            rotated = max(abs(f.rotation) for f in report.footprints)
             farthest = max(math.dist(f.start, f.end) for f in report.footprints)
             note += (
                 f"; {len(moved)} of {len(board.footprints)} parts moved, "
-                f"up to {farthest:.2f} mm, turned up to {turned:.1f}°, "
+                f"up to {farthest:.2f} mm, rotated up to {rotated:.1f}°, "
                 f"{len(report.fixed_footprints)} fixed"
             )
         return note

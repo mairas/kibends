@@ -26,6 +26,7 @@ from conftest import (
     kipy_track,
     kipy_via,
     kipy_zone,
+    rotate_field,
 )
 from kipy.geometry import Angle, PolygonWithHoles, Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
@@ -95,7 +96,7 @@ def smooth(
     fake: FakeBoard,
     *,
     move: bool = True,
-    turn: bool = True,
+    rotate: bool = True,
     repulsion: float | None = None,
     bodies: list[Sequence[BodyInput]] | None = None,
     scope: pipeline.ScopeOption = pipeline.ScopeOption.SELECTION,
@@ -104,7 +105,7 @@ def smooth(
     pads: list[Sequence[StaticPad]] | None = None,
 ) -> RunResult:
     """The optimizer's result of a dry run on `fake` in `scope`, moving the
-    footprints with `move`, turning them with `turn`, with the weight of
+    footprints with `move`, rotating them with `rotate`, with the weight of
     `repulsion`, the `hole_clearance` and the `ground` nets where given;
     the bodies and the static pads the optimizer was given go into
     `bodies` and `pads` where given."""
@@ -128,7 +129,7 @@ def smooth(
         smooth_options(SmoothValues(dry_run=True)),
         settings=FAST,
         move_footprints=move,
-        turn_footprints=turn,
+        rotate_footprints=rotate,
         scope=scope,
         hole_clearance=hole_clearance,
         ground_nets=ground,
@@ -223,6 +224,61 @@ def fixed_lines(log: Sequence[str]) -> list[str]:
     return [line.strip() for line in log if "stays fixed" in line]
 
 
+def slanted_route() -> list[kbt.Track]:
+    """`route` with its second track ending 3 mm up the board: the part is
+    pulled round as well as toward it."""
+    return [
+        kipy_track("a", "A", (0, 0), LEFT),
+        kipy_track("b", "B", RIGHT, (10, -3)),
+    ]
+
+
+def rotating_run(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, *, rotate: bool = True
+) -> tuple[BodyInput, BodyResult]:
+    """The body `part` gives on `slanted_route` with its `Kibends.Rotate`
+    field giving `value`, none for None, and where the run leaves it."""
+    fp = part(*([] if value is None else [rotate_field(value)]))
+    given: list[Sequence[BodyInput]] = []
+    result = smooth(
+        monkeypatch,
+        board([*slanted_route(), fp], slanted_route(), [fp]),
+        rotate=rotate,
+        bodies=given,
+    )
+    ((body,),) = given
+    (pose,) = result.bodies
+    return body, pose
+
+
+class TestRotateField:
+    def test_false_keeps_the_part_s_orientation_as_it_translates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body, pose = rotating_run(monkeypatch, "false")
+
+        assert not body.rotates
+        assert pose.angle == 0.0
+        assert math.hypot(*pose.translation) > 0.3
+
+    @pytest.mark.parametrize("value", [None, "true", "no"])
+    def test_true_none_or_another_value_lets_it_rotate(
+        self, monkeypatch: pytest.MonkeyPatch, value: str | None
+    ) -> None:
+        body, pose = rotating_run(monkeypatch, value)
+
+        assert body.rotates
+        assert pose.angle != 0.0
+
+    def test_true_cannot_rotate_it_against_the_switch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        body, pose = rotating_run(monkeypatch, "true", rotate=False)
+
+        assert not body.rotates
+        assert pose.angle == 0.0
+
+
 class TestPartInRoute:
     def test_its_two_chains_end_on_its_anchors_carried_as_it_moves(
         self, monkeypatch: pytest.MonkeyPatch
@@ -238,12 +294,12 @@ class TestPartInRoute:
         assert near(a_end, image(pose, LEFT))
         assert near(b_start, image(pose, RIGHT))
 
-    def test_held_from_turning_it_only_translates(
+    def test_held_from_rotating_it_only_translates(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fp = part()
 
-        result = smooth(monkeypatch, board([*route(), fp], route(), [fp]), turn=False)
+        result = smooth(monkeypatch, board([*route(), fp], route(), [fp]), rotate=False)
 
         (pose,) = result.bodies
         assert pose.angle == 0.0
@@ -919,7 +975,7 @@ def placed(
     monkeypatch: pytest.MonkeyPatch,
     fake: FakeBoard,
     *,
-    turn: bool = True,
+    rotate: bool = True,
     repulsion: float | None = None,
     chord_tolerance: float | None = None,
     simplified_alone: bool = False,
@@ -969,7 +1025,7 @@ def placed(
         smooth_options(values),
         settings=FAST,
         move_footprints=True,
-        turn_footprints=turn,
+        rotate_footprints=rotate,
     )
     if repulsion is not None:
         options = replace(options, params=replace(options.params, repulsion=repulsion))
@@ -982,11 +1038,11 @@ def placed(
 
 def committed_anchor(fp: pipeline.FootprintReport, drawn: Point2) -> Point2:
     """Where the commit puts a pad of `fp` anchored at `drawn`: moved with
-    the footprint's origin, then turned about it, as kipy's setters do."""
+    the footprint's origin, then rotated about it, as kipy's setters do."""
     (sx, sy), (ex, ey) = (_nm(fp.start), _nm(fp.end))
     x, y = _nm(drawn)
     at = Vector2.from_xy(x - sx + ex, y - sy + ey).rotate(
-        Angle.from_degrees(fp.turn), Vector2.from_xy(ex, ey)
+        Angle.from_degrees(fp.rotation), Vector2.from_xy(ex, ey)
     )
     return at.x / NM_PER_MM, at.y / NM_PER_MM
 
@@ -1000,7 +1056,7 @@ def first_last(polyline: FloatArray) -> tuple[Point2, Point2]:
 
 
 class TestPlaced:
-    def test_its_chains_end_on_its_committed_anchors_at_a_snapped_turn(
+    def test_its_chains_end_on_its_committed_anchors_at_a_snapped_rotation(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fp = part()
@@ -1010,15 +1066,15 @@ class TestPlaced:
         (moved_fp,) = report.footprints
         assert moved_fp.reference == "R1"
         assert moved_fp.moved
-        assert moved_fp.turn * 10 == round(moved_fp.turn * 10)
-        assert moved_fp.angle == moved_fp.turn
+        assert moved_fp.rotation * 10 == round(moved_fp.rotation * 10)
+        assert moved_fp.angle == moved_fp.rotation
         assert moved_fp.end[1] < OFF - 0.3
         (_, a_end), (b_start, _) = (first_last(c) for c in simplified)
         assert a_end == committed_anchor(moved_fp, LEFT)
         assert b_start == committed_anchor(moved_fp, RIGHT)
         assert report.changes
 
-    def test_held_from_turning_it_keeps_its_angle(
+    def test_held_from_rotating_it_keeps_its_angle(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fp = kipy_footprint(
@@ -1033,17 +1089,17 @@ class TestPlaced:
         )
 
         report, _ = placed(
-            monkeypatch, board([*route(), fp], route(), [fp]), turn=False
+            monkeypatch, board([*route(), fp], route(), [fp]), rotate=False
         )
 
         (moved_fp,) = report.footprints
-        assert (moved_fp.turn, moved_fp.angle) == (0.0, 360 / 7)
+        assert (moved_fp.rotation, moved_fp.angle) == (0.0, 360 / 7)
         assert moved_fp.moved
 
     def test_a_pose_below_the_grid_leaves_it_and_its_chains_unchanged(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The optimizer turns the part 0.04° about its copper's centroid and
+        # The optimizer rotates the part 0.04° about its copper's centroid and
         # shifts it 0.4 nm, its chains otherwise as drawn.
         posed(monkeypatch, about_centroid(0.04, (5.0, OFF), (5.0000004, OFF)))
         fp = part()
@@ -1153,7 +1209,7 @@ def posing[**P](
 
 
 def about_centroid(degrees: float, centre: Point2, to: Point2) -> BodyResult:
-    """The pose turning `degrees` clockwise that takes `centre` to `to`."""
+    """The pose rotating `degrees` clockwise that takes `centre` to `to`."""
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
     x, y = centre
     return BodyResult(
@@ -1163,7 +1219,7 @@ def about_centroid(degrees: float, centre: Point2, to: Point2) -> BodyResult:
 
 def moved_by(fp: pipeline.FootprintReport, geometry: BaseGeometry) -> BaseGeometry:
     """`geometry` where `fp`'s placement takes it, mm."""
-    a = math.radians(fp.turn)
+    a = math.radians(fp.rotation)
     c, s = math.cos(a), math.sin(a)
     (ox, oy), (px, py) = fp.start, fp.end
     return affinity.affine_transform(
@@ -1366,11 +1422,11 @@ class TestCourtyards:
             "courtyard of R2",
         ]
 
-    def test_a_courtyard_leaves_the_turn_snapped_about_the_copper_alone(
+    def test_a_courtyard_leaves_the_rotation_snapped_about_the_copper_alone(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # As `TestPlaced`'s pose below the grid, with a courtyard reaching
-        # far to one side: the snap still turns about the copper's centroid.
+        # far to one side: the snap still rotates about the copper's centroid.
         posed(monkeypatch, about_centroid(0.04, (5.0, OFF), (5.0000004, OFF)))
         yard = kipy_rectangle((3.7, 0.5), (20.0, 1.5), layer=BL.BL_F_CrtYd)
         fp = part(yard)

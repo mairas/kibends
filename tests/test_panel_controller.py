@@ -10,6 +10,7 @@ import tomlkit
 from conftest import (
     BOARD_FILE,
     COMMIT_CALLS,
+    TYPELESS,
     CommitBoard,
     FakeBoard,
     FakeKiCad,
@@ -34,11 +35,12 @@ from test_cli import (
     at,
     free_via_board,
     l_board,
+    part_board,
     unhop_board,
     unhopping,
 )
 from test_panel_probe import TRACKS, VIAS, prober, ten_tracks_four_vias
-from test_present import chain, report, via
+from test_present import chain, part, report, via
 
 from kibends import run as pipeline
 from kibends import unhop as unhop_pipeline
@@ -66,12 +68,13 @@ from kibends.panel.controller import (
     NO_PROJECT,
     NO_RUN_YET,
     NO_SETTINGS_FILE,
+    NOTHING_TO_DO,
     NOTHING_TO_OPTIMIZE,
+    ROTATE_FOOTPRINTS_CAPTION,
     SETTINGS_TIP,
     UNHOP_HINT,
     UNREACHABLE,
     Controller,
-    FreeVias,
     GroundNets,
     Icon,
     Line,
@@ -82,6 +85,7 @@ from kibends.panel.controller import (
     SettingsLine,
     Spawn,
     State,
+    Switch,
     ago,
     duration,
     failure,
@@ -93,12 +97,14 @@ from kibends.present import (
     Field,
     PanelFields,
     SmoothValues,
+    footprint_lines,
     is_guidance,
     panel_settings,
     read_panel,
 )
 from kibends.results import Termination
 from kibends.run import (
+    FixedFootprintReport,
     NoBoardError,
     OptimizerReport,
     PlotUnavailableError,
@@ -859,7 +865,7 @@ class TestFreeVias:
         c.smooth()
 
         assert c.fields.add_free_vias
-        assert c.free_vias == FreeVias(True, FREE_VIAS_CAPTION)
+        assert c.free_vias == Switch(True, FREE_VIAS_CAPTION)
         assert run.options[0].add_free_vias
 
     def test_turned_off_reach_the_runs_options(self) -> None:
@@ -877,7 +883,7 @@ class TestFreeVias:
 
         c.edit(PanelFields(attraction=attraction))
 
-        assert c.free_vias == FreeVias(False, "Ignored while Attraction is 0")
+        assert c.free_vias == Switch(False, "Ignored while Attraction is 0")
         assert c.fields.add_free_vias
 
     def test_an_invalid_attraction_leaves_them_enabled(self) -> None:
@@ -886,6 +892,172 @@ class TestFreeVias:
         c.edit(PanelFields(attraction="x"))
 
         assert c.free_vias.enabled
+
+
+MOVING = PanelFields(move_footprints=True)
+
+
+def two_parts() -> FakeBoard:
+    """`ten_tracks_four_vias` with two footprints selected and nothing else."""
+    board = ten_tracks_four_vias()
+    board.selection = [kipy_footprint("U1", "U1"), kipy_footprint("U2", "U2")]
+    return board
+
+
+class TestFootprints:
+    def test_stay_by_default(self) -> None:
+        run = Scripted()
+        c = opened(run=run).controller
+
+        c.smooth()
+
+        assert not c.fields.move_footprints
+        assert not run.options[0].move_footprints
+
+    def test_moving_them_reaches_the_runs_options(self) -> None:
+        run = Scripted()
+        c = opened(run=run).controller
+        c.edit(MOVING)
+
+        c.smooth()
+
+        (options,) = run.options
+        assert options.move_footprints and options.rotate_footprints
+
+    def test_rotation_is_ignored_while_they_do_not_move(self) -> None:
+        c = opened().controller
+        assert c.rotate_footprints == Switch(
+            False, "Ignored while Move footprints is off"
+        )
+        assert c.fields.rotate_footprints
+
+        c.edit(MOVING)
+
+        assert c.rotate_footprints == Switch(True, ROTATE_FOOTPRINTS_CAPTION)
+
+    def test_restore_defaults_sets_both_switches_back(self) -> None:
+        c = opened().controller
+        c.edit(PanelFields(move_footprints=True, rotate_footprints=False))
+
+        c.restore_defaults()
+
+        assert (c.fields.move_footprints, c.fields.rotate_footprints) == (False, True)
+
+    def test_the_whole_board_says_its_parts_are_included_while_they_move(
+        self,
+    ) -> None:
+        board = ten_tracks_four_vias()
+        c = opened(board).controller
+        reads = dict(board.reads)
+
+        c.edit(MOVING)
+
+        assert c.scope_line == Line(
+            "Whole board",
+            f": {TRACKS} tracks, {VIAS} vias, footprints included",
+        )
+        assert board.reads == reads
+        c.edit(PanelFields())
+        assert c.scope_line == WHOLE_BOARD
+
+    def test_a_selection_of_parts_names_them_while_they_move(self) -> None:
+        c = opened(two_parts()).controller
+
+        c.edit(MOVING)
+
+        assert c.scope_line == Line(
+            "Selection", f": 0 of {TRACKS} tracks, 0 of {VIAS} vias, 2 footprints"
+        )
+        assert c.smooth_enabled
+
+    def test_while_they_stay_a_selection_of_parts_reads_as_without_copper(
+        self,
+    ) -> None:
+        c = opened(two_parts()).controller
+
+        assert c.scope_line == Line(
+            "Selection",
+            f": 0 of {TRACKS} tracks, 0 of {VIAS} vias — select tracks or vias, "
+            "or nothing for the whole board",
+        )
+
+    def test_a_selection_with_nothing_to_move_asks_for_parts_too(self) -> None:
+        board = ten_tracks_four_vias()
+        board.unreadable = [TYPELESS]
+        c = opened(board).controller
+
+        c.edit(MOVING)
+
+        assert c.scope_line == Line(
+            "Selection",
+            f": 0 of {TRACKS} tracks, 0 of {VIAS} vias, 0 footprints — select "
+            "tracks, vias or footprints, or nothing for the whole board",
+        )
+
+    def test_a_run_that_moved_only_a_part_counts_and_lists_it(self) -> None:
+        moved = report(footprints=(part(moved=True),))
+        c = opened(run=Scripted(outcome=moved)).controller
+        c.edit(MOVING)
+
+        c.smooth()
+
+        assert rows(c)["Changed"] == "1 footprint"
+        assert rows(c)["Scope"] == "Selection of 12 tracks, 3 vias, 1 footprint"
+        assert outcome(c).detail.splitlines() == footprint_lines(moved)
+        assert c.status(Operation.SMOOTH) == "Settled: 1 footprint changed · just now"
+
+    def test_each_part_moved_gets_a_line_to_copy(self) -> None:
+        parts = (part(moved=True), part("R2", moved=False), part("R3", moved=True))
+        moved = report((chain(10.0, 7.5),), footprints=parts)
+        c = opened(run=Scripted(outcome=moved)).controller
+        c.edit(MOVING)
+
+        c.smooth()
+
+        lines = outcome(c).detail.splitlines()
+        assert [line.split()[1] for line in lines] == ["R1", "R3"]
+        assert rows(c)["Changed"] == "1 chain, 0 vias, 2 footprints"
+        assert rows(c)["Scope"] == "Selection of 12 tracks, 3 vias, 3 footprints"
+
+    def test_parts_that_all_stay_are_counted_with_the_log_that_names_them(
+        self, run_logs: Path
+    ) -> None:
+        fixed = (
+            FixedFootprintReport("U1", "it is locked"),
+            FixedFootprintReport("U2", "it is locked"),
+        )
+        stayed = replace(
+            report(fixed=fixed), termination=Termination.NOTHING_TO_DO, iterations=0
+        )
+        c = opened(
+            run=Scripted(outcome=stayed, stages=STAGES[:-1], progress=())
+        ).controller
+        c.edit(MOVING)
+
+        c.smooth()
+
+        o = outcome(c)
+        assert (o.title, o.body, o.warnings) == ("Nothing to do", NOTHING_TO_DO, ())
+        (path,) = run_logs.iterdir()
+        assert o.detail == (
+            "2 footprints stay fixed (the run's log names each and why)\n\n"
+            + RUN_LOG_MESSAGE.format(path=path)
+        )
+        assert o.rows == (("Scope", "Selection of 12 tracks, 3 vias, 2 footprints"),)
+
+    def test_a_selection_with_nothing_to_move_says_to_select_parts_too(
+        self,
+    ) -> None:
+        empty = SelectionError("selection has no tracks, vias or footprints")
+        c = opened(run=Scripted(outcome=empty)).controller
+        c.edit(MOVING)
+
+        c.smooth()
+
+        assert outcome(c).body == (
+            "Selection has no tracks, vias or footprints. Select unlocked tracks, "
+            "vias or footprints, or nothing for the whole board."
+        )
 
 
 class TestValidation:
@@ -1303,9 +1475,7 @@ class TestRun:
             "Nothing to do",
             " — nothing committed",
         )
-        assert o.body == (
-            "The tracks are already as short and smooth as these settings allow."
-        )
+        assert o.body == NOTHING_TO_DO
         assert o.rows == (("Scope", "Selection of 12 tracks, 3 vias"),)
         assert c.graph.placeholder == NOTHING_TO_OPTIMIZE
         assert c.progress_line == Line("Finished")
@@ -2616,6 +2786,40 @@ class TestPipeline:
 
         assert rows(p.controller)["Scope"] == "Whole board of 2 tracks, 0 vias"
 
+    def test_a_run_that_moves_a_part_lists_it(
+        self, connected: Callable[[CommitBoard], Panel]
+    ) -> None:
+        p = connected(part_board())
+        p.controller.edit(MOVING)
+
+        p.controller.smooth()
+
+        c = p.controller
+        assert outcome(c).title == "Settled"
+        assert rows(c)["Changed"].endswith(", 1 footprint")
+        (line,) = outcome(c).detail.splitlines()
+        assert line.startswith("Footprint R1 moved by ")
+
+    def test_a_part_that_stays_is_counted_and_its_reason_logged_at_debug_only(
+        self, connected: Callable[[CommitBoard], Panel], run_logs: Path
+    ) -> None:
+        p = connected(part_board(locked=True))
+        p.controller.edit(MOVING)
+
+        p.controller.smooth()
+
+        o = outcome(p.controller)
+        assert o.detail.splitlines()[0] == (
+            "1 footprint stays fixed (the run's log names it and why)"
+        )
+        assert not [w for w in o.warnings if "R1" in w]
+        (path,) = run_logs.iterdir()
+        assert "| DEBUG    | " in next(
+            line
+            for line in path.read_text().splitlines()
+            if "Footprint R1 stays fixed: it is locked" in line
+        )
+
 
 @pytest.fixture
 def unhop_connected(monkeypatch: pytest.MonkeyPatch) -> Callable[[CommitBoard], Panel]:
@@ -2844,6 +3048,8 @@ class TestSettingsFile:
             "weight_by_width": expected.weight_by_width,
             "add_free_vias": True,
             "allow_via_in_pad": False,
+            "move_footprints": False,
+            "rotate_footprints": True,
             "repulsion": 0.7,
             "range": expected.falloff_range,
             "attraction": expected.attraction,
@@ -2851,6 +3057,23 @@ class TestSettingsFile:
             "spacing": list(expected.spacing),
         }
         assert p.controller.settings_line.text == f"Saved to {SETTINGS_FILE}"
+
+    def test_a_committed_smooth_runs_with_and_writes_back_the_footprint_switches(
+        self, tmp_path: Path
+    ) -> None:
+        text = "move_footprints = true\nrotate_footprints = false\n"
+        p = opened(in_project(tmp_path, text))
+        committing(p, tmp_path)
+
+        p.controller.smooth()
+
+        (options,) = p.scripted.options
+        assert options.move_footprints and not options.rotate_footprints
+        written = file_values(tmp_path / SETTINGS_FILE)
+        assert (written["move_footprints"], written["rotate_footprints"]) == (
+            True,
+            False,
+        )
 
     def test_values_equal_to_the_files_leave_it_untouched(self, tmp_path: Path) -> None:
         path = defaults_written(tmp_path)

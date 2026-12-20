@@ -57,11 +57,20 @@ def via(*, moved: bool) -> ViaReport:
     return ViaReport("v", (0.0, 0.0), (0.5, 0.0) if moved else (0.0, 0.0), 2)
 
 
+def part(reference: str = "R1", *, moved: bool) -> FootprintReport:
+    """A candidate footprint at (10, 5), moved 1 mm up if `moved`."""
+    end = (10.0, 4.0) if moved else (10.0, 5.0)
+    return FootprintReport(reference, (10.0, 5.0), end, 0.0, 0.0, True)
+
+
 def report(
     chains: tuple[ChainReport, ...] = (),
     vias: tuple[ViaReport, ...] = (),
     termination: Termination = Termination.CONVERGED,
     scope: Scope = SELECTION,
+    *,
+    footprints: tuple[FootprintReport, ...] = (),
+    fixed: tuple[FixedFootprintReport, ...] = (),
 ) -> RunReport:
     return RunReport(
         chains,
@@ -73,6 +82,8 @@ def report(
         12.44,
         (),
         UserFrame(),
+        footprints=footprints,
+        fixed_footprints=fixed,
         committed=True,
         scope=scope,
     )
@@ -149,6 +160,11 @@ class TestSummary:
 
         assert "0 chains, 1 via changed; length 0.00 mm" in text
 
+    def test_a_run_that_moved_only_parts_counts_them_alone(self) -> None:
+        text = present.summary(report(footprints=(part(moved=True),)))
+
+        assert "; 1 footprint changed; length 0.00 mm;" in text
+
 
 class TestNormalised:
     @pytest.mark.parametrize(
@@ -178,15 +194,39 @@ class TestFigures:
             elapsed=12.44,
             chains=2,
             vias=1,
+            footprints=0,
             length_change=-2.21,
             rejected=7,
             scope=SELECTION,
         )
 
+    def test_count_the_footprints_that_moved(self) -> None:
+        moved = report(footprints=(part(moved=True), part("R2", moved=False)))
+
+        assert present.figures(moved).footprints == 1
+
     def test_a_change_rounding_to_zero_is_zero(self) -> None:
         change = present.figures(report((chain(1.0, 0.999),))).length_change
 
         assert (change, str(change)) == (0.0, "0.0")
+
+
+class TestChangedCounts:
+    def test_counts_chains_and_vias(self) -> None:
+        f = present.figures(report((chain(10.0, 7.5),)))
+
+        assert present.changed_counts(f) == "1 chain, 0 vias"
+
+    def test_a_run_that_moved_only_parts_counts_them_alone(self) -> None:
+        f = present.figures(report(footprints=(part(moved=True),)))
+
+        assert present.changed_counts(f) == "1 footprint"
+
+    def test_parts_that_moved_follow_the_chains_and_vias(self) -> None:
+        moved = (part(moved=True), part("R2", moved=True), part("R3", moved=False))
+        f = present.figures(report((), (via(moved=True),), footprints=moved))
+
+        assert present.changed_counts(f) == "0 chains, 1 via, 2 footprints"
 
 
 class TestErrorMessage:
@@ -307,6 +347,8 @@ class TestReadPanel:
             spacing="0.4 0.05",
             allow_via_in_pad=True,
             add_free_vias=False,
+            move_footprints=True,
+            rotate_footprints=False,
         )
 
         values = present.read_panel(fields)
@@ -323,6 +365,8 @@ class TestReadPanel:
             spacing=(0.4, 0.05),
             allow_via_in_pad=True,
             add_free_vias=False,
+            move_footprints=True,
+            rotate_footprints=False,
             scope=ScopeOption.SELECTION_ELSE_BOARD,
         )
 
@@ -435,6 +479,8 @@ EVERY_KEY = FileSettings(
     weight_by_width=False,
     add_free_vias=False,
     allow_via_in_pad=True,
+    move_footprints=True,
+    rotate_footprints=False,
     repulsion=2.0,
     falloff_range=0.75,
     attraction=0.0,
@@ -445,7 +491,10 @@ EVERY_KEY = FileSettings(
 
 class TestFileFields:
     def test_a_file_without_keys_gives_the_defaults(self) -> None:
-        assert present.file_fields(FileSettings()) == PanelFields()
+        fields = present.file_fields(FileSettings())
+
+        assert fields == PanelFields()
+        assert (fields.move_footprints, fields.rotate_footprints) == (False, True)
 
     def test_gives_each_value_as_its_field_shows_it(self) -> None:
         assert present.file_fields(EVERY_KEY) == PanelFields(
@@ -460,6 +509,8 @@ class TestFileFields:
             spacing="0.8, 0.2, 0.05",
             allow_via_in_pad=True,
             add_free_vias=False,
+            move_footprints=True,
+            rotate_footprints=False,
         )
 
     @pytest.mark.parametrize("value", [0.0123456789, 1e-7, 0.1 + 0.2, 123456789.0])
@@ -493,6 +544,8 @@ class TestPanelSettings:
             weight_by_width=False,
             add_free_vias=False,
             allow_via_in_pad=True,
+            move_footprints=True,
+            rotate_footprints=False,
             repulsion=2.0,
             falloff_range=0.75,
             attraction=0.0,
@@ -542,7 +595,14 @@ class TestSameValues:
         assert not present.same_values(replace(base, **texts), base)
 
     @pytest.mark.parametrize(
-        "flag", ["weight_by_width", "add_free_vias", "allow_via_in_pad"]
+        "flag",
+        [
+            "weight_by_width",
+            "add_free_vias",
+            "allow_via_in_pad",
+            "move_footprints",
+            "rotate_footprints",
+        ],
     )
     def test_a_switch_turned_differs(self, flag: str) -> None:
         base = PanelFields()
@@ -656,19 +716,29 @@ def footprints(
 class TestFootprintLines:
     def test_names_a_moved_footprint_without_a_negative_zero(self) -> None:
         start = (10.0004, 6.0)
-        moved = FootprintReport("R1", start, (10.0, 5.0), 0.0, 0.0)
+        moved = FootprintReport("R1", start, (10.0, 5.0), 0.0, 0.0, True)
 
         assert present.footprint_lines(footprints(moved)) == [
             "Footprint R1 moved by (0.000, -1.000) mm to (9.000, 3.000), at 0°"
         ]
 
+    def test_a_footprint_that_does_not_rotate_moved_without_rotating(
+        self,
+    ) -> None:
+        held = FootprintReport("J1", (10.0, 5.0), (10.0, 4.0), 0.0, 90.0, False)
+
+        assert present.footprint_lines(footprints(held)) == [
+            "Footprint J1 moved by (0.000, -1.000) mm to (9.000, 2.000), at 90°, "
+            "without rotating"
+        ]
+
     def test_an_unmoved_footprint_gets_no_line(self) -> None:
-        held = FootprintReport("R2", (10.0, 5.0), (10.0, 5.0), 0.0, 90.0)
+        held = FootprintReport("R2", (10.0, 5.0), (10.0, 5.0), 0.0, 90.0, True)
 
         assert present.footprint_lines(footprints(held)) == []
 
     def test_counts_the_fixed_footprints_after_the_moved_ones(self) -> None:
-        moved = FootprintReport("R1", (10.0, 5.0), (10.0, 4.0), 0.0, 0.0)
+        moved = FootprintReport("R1", (10.0, 5.0), (10.0, 4.0), 0.0, 0.0, True)
         fixed = (
             FixedFootprintReport("R2", "it is locked"),
             FixedFootprintReport("J1", "pad J1:1 is drilled"),
@@ -677,6 +747,18 @@ class TestFootprintLines:
         lines = present.footprint_lines(footprints(moved, fixed=fixed))
 
         assert lines[1:] == ["2 footprints stay fixed (-v names each and why)"]
+
+    def test_the_count_names_where_to_find_the_reasons(self) -> None:
+        fixed = (
+            FixedFootprintReport("R2", "it is locked"),
+            FixedFootprintReport("J1", "pad J1:1 is drilled"),
+        )
+
+        lines = present.footprint_lines(
+            footprints(fixed=fixed), named_by="the run's log"
+        )
+
+        assert lines == ["2 footprints stay fixed (the run's log names each and why)"]
 
     def test_one_fixed_footprint_is_counted_in_the_singular(self) -> None:
         fixed = (FixedFootprintReport("R2", "it is locked"),)
