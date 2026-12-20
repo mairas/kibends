@@ -48,6 +48,7 @@ from kipy.proto.board.board_types_pb2 import (
     PadStackType,
     PadType,
     ViaType,
+    ZoneConnectionStyle,
     ZoneType,
 )
 from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto
@@ -726,9 +727,11 @@ def kipy_pad(
     number: str = "1",
     slot: tuple[float, float] | None = None,
     angle: float = 0.0,
+    zone_connection: ZoneConnectionStyle.ValueType = ZoneConnectionStyle.ZCS_INHERITED,
 ) -> kbt.Pad:
     """A pad of a round `drill`, or with `slot`, an oblong drill of those x
-    and y sizes, turned `angle` degrees with the pad."""
+    and y sizes, turned `angle` degrees with the pad, connecting to zones
+    as `zone_connection` says, as its footprint does by default."""
     p = kbt.Pad(proto_ref=PadProto())
     _normal_padstack(p.proto.pad_stack)
     p.proto.id.value = pad_id
@@ -747,6 +750,7 @@ def kipy_pad(
         p.proto.copper_clearance_override.value_nm = nm(override)
     if parent is not None:
         p.proto.parent.value = parent
+    p.proto.pad_stack.zone_settings.zone_connection = zone_connection
     return p
 
 
@@ -779,13 +783,30 @@ def kipy_footprint(
     ref: str = "U1",
     override: float | None = None,
     items: Sequence[Wrapper] = (),
+    *,
+    position: tuple[float, float] = (0.0, 0.0),
+    angle: float = 0.0,
+    locked: bool = False,
+    layer: BL.ValueType = BL.BL_F_Cu,
+    zone_connection: ZoneConnectionStyle.ValueType = ZoneConnectionStyle.ZCS_INHERITED,
 ) -> kbt.FootprintInstance:
+    """A footprint at `position`, mm, and `angle`, degrees as KiCad shows
+    it, holding `items`, its pads' parent set to it as KiCad gives it. Its
+    children are where `items` put them: setting the pose here moves none.
+    A child kipy cannot read goes in `FakeBoard.unreadable_children`."""
     f = kbt.FootprintInstance()
     f.proto.id.value = fp_id
     f.reference_field.text.value = ref
+    f.proto.position.CopyFrom(vec(*position).proto)
+    f.proto.orientation.value_degrees = angle
+    f.locked = locked
+    f.layer = layer
+    f.proto.overrides.zone_connection = zone_connection
     if override is not None:
         f.proto.overrides.copper_clearance.value_nm = nm(override)
     for item in items:
+        if isinstance(item, kbt.Pad):
+            item.proto.parent.value = fp_id
         f.definition.add_item(item)
     return f
 
@@ -934,6 +955,7 @@ def kipy_zone(
     keepout_vias: bool = False,
     zone_id: str = "zone",
     net: str = "GND",
+    keepout_pads: bool = False,
 ) -> kbt.Zone:
     z = kbt.Zone()
     z.proto.id.value = zone_id
@@ -943,6 +965,7 @@ def kipy_zone(
     if rule_area:
         z.proto.rule_area_settings.keepout_tracks = keepout_tracks
         z.proto.rule_area_settings.keepout_vias = keepout_vias
+        z.proto.rule_area_settings.keepout_pads = keepout_pads
     else:
         z.proto.copper_settings.net.name = net
     return z
@@ -956,11 +979,14 @@ def kipy_copper_zone(
     zone_type: ZoneType.ValueType = ZoneType.ZT_COPPER,
     *,
     min_width: float = 0.0,
+    connection: ZoneConnectionStyle.ValueType = ZoneConnectionStyle.ZCS_THERMAL,
 ) -> kbt.Zone:
-    """A copper zone of `net` drawn as `outline` on `layers`, unfilled."""
+    """A copper zone of `net` drawn as `outline` on `layers`, unfilled,
+    connecting to pads as `connection` says unless they say otherwise."""
     z = kipy_zone(outline, list(layers), rule_area=False, zone_id=zone_id, net=net)
     z.proto.type = zone_type
     z.proto.copper_settings.min_thickness.value_nm = round(min_width * NM_PER_MM)
+    z.proto.copper_settings.connection.zone_connection = connection
     return z
 
 
@@ -1070,7 +1096,11 @@ class FakeBoard:
         default_factory=dict[str, list[any_pb2.Any]]
     )
     """More children of the footprints by id, as KiCad sends them, that kipy
-    cannot read (`TYPELESS`, `UNKNOWN_TYPE`)."""
+    cannot read (`TYPELESS`, `UNKNOWN_TYPE`), in every answer that holds
+    the footprint."""
+    own_groups: dict[str, str] = field(default_factory=dict[str, str])
+    """By footprint id, the name of a group the footprint holds of its own,
+    which only the board file's text shows."""
     zones: list[kbt.Zone] = field(default_factory=list[kbt.Zone])
     groups: list[kbt.Group] = field(default_factory=list[kbt.Group])
     """Groups that `get_items_by_id` finds, as members of other groups, and
@@ -1124,9 +1154,18 @@ class FakeBoard:
         self.reads["get_selection"] += 1
         assert command.header.document == self.document
         response = SelectionResponse()
-        response.items.extend(pack_any(i.proto) for i in self.selection)
+        response.items.extend(self._packed(i) for i in self.selection)
         response.items.extend(self.unreadable)
         return response
+
+    def _packed(self, item: Wrapper) -> any_pb2.Any:
+        """`item` as KiCad sends it, a footprint with the children kipy
+        cannot read that it holds."""
+        if isinstance(item, kbt.FootprintInstance):
+            return packed_footprint(
+                item, self.unreadable_children.get(item.id.value, ())
+            )
+        return pack_any(item.proto)
 
     def answer_items(self, command: GetItems) -> GetItemsResponse:
         """The footprints, the only kind the snapshot reads this way."""
@@ -1134,10 +1173,7 @@ class FakeBoard:
         assert list(command.types) == [KiCadObjectType.KOT_PCB_FOOTPRINT]
         self.reads["get_footprints"] += 1
         response = GetItemsResponse()
-        response.items.extend(
-            packed_footprint(f, self.unreadable_children.get(f.id.value, ()))
-            for f in self.footprints
-        )
+        response.items.extend(self._packed(f) for f in self.footprints)
         return response
 
     def answer_items_by_id(self, command: GetItemsById) -> GetItemsResponse:
@@ -1146,9 +1182,15 @@ class FakeBoard:
         self.sizes.setdefault("get_items_by_id", []).append(len(command.items))
         self.read_ids += (i.value for i in command.items)
         wanted = {i.value for i in command.items}
-        items = [*self.tracks, *self.vias, *self.groups, *self.patterns]
+        items = [
+            *self.tracks,
+            *self.vias,
+            *self.groups,
+            *self.patterns,
+            *self.footprints,
+        ]
         response = GetItemsResponse()
-        response.items.extend(pack_any(i.proto) for i in items if i.id.value in wanted)
+        response.items.extend(self._packed(i) for i in items if i.id.value in wanted)
         response.items.extend(
             item
             for i in command.items
@@ -1179,7 +1221,29 @@ class FakeBoard:
             f"\t\t(type tuning_pattern)\n\t\t(name {p.proto.name!r})\n\t)\n"
             for p in self.patterns
         )
-        return f'(kicad_pcb\n\t(generator "pcbnew")\n{generated})\n'
+        return (
+            f'(kicad_pcb\n\t(generator "pcbnew")\n'
+            f"{''.join(self._footprint_text(f) for f in self.footprints)}"
+            f"{generated})\n"
+        )
+
+    def _footprint_text(self, f: kbt.FootprintInstance) -> str:
+        """`f` as the board file writes it: a pad, a property whose value
+        reads like a group, and a group of its own if it holds one."""
+        group = self.own_groups.get(f.id.value)
+        own = (
+            f'\t\t(group "{group}"\n\t\t\t(uuid "{f.id.value}-group")\n'
+            f'\t\t\t(members "{f.id.value}-pad")\n\t\t)\n'
+            if group is not None
+            else ""
+        )
+        return (
+            f'\t(footprint "Lib:Part"\n\t\t(layer "F.Cu")\n'
+            f'\t\t(uuid "{f.id.value}")\n'
+            f'\t\t(property "Value" "(group \\"x\\" (uuid \\"y\\"))")\n'
+            f'\t\t(pad "1" smd rect\n\t\t\t(uuid "{f.id.value}-pad")\n\t\t)\n'
+            f"{own}\t)\n"
+        )
 
     def get_groups(self) -> list[kbt.Group]:
         self.reads["get_groups"] += 1
@@ -1189,8 +1253,16 @@ class FakeBoard:
         return [cast(kbt.BoardItem, i).id.value for i in self.selection]
 
     def get_pads(self) -> list[kbt.Pad]:
+        """`pads`, and the pads the footprints hold that it lacks."""
         self.reads["get_pads"] += 1
-        return self.pads
+        listed = {p.id.value for p in self.pads}
+        held = [
+            p
+            for f in self.footprints
+            for p in f.definition.pads
+            if p.id.value not in listed
+        ]
+        return [*self.pads, *held]
 
     def get_pad_shapes_as_polygons(
         self, pads: kbt.Pad | Sequence[kbt.Pad], layer: int
