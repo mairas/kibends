@@ -6,7 +6,9 @@
 //! Two shapes overlap only if their boundaries cross or one holds a point
 //! of the other, so beside the edge checks the checks judge containment
 //! by points. An outline (`Outline`) is the copper of one body of one net
-//! on one layer: its rings, outer and interior. A point lies inside it
+//! on one layer: its rings, outer and interior; or the walls of its holes
+//! of one net there (`members::Wall`), apart from its copper, since they
+//! keep their own rule from what they hold. A point lies inside it
 //! where its rings wind around the point, by the nonzero rule, and it is
 //! farther than a tolerance from every ring, so that a point on an edge,
 //! which the clearance checks judge, is not held twice. The rings come
@@ -144,7 +146,7 @@ pub struct Holding {
 }
 
 /// Each rigid member's outline, its rings those of one body, net and
-/// layer, in the order first met; what each sees of `members` and of the
+/// layer, copper or walls, in the order first met; what each sees of `members` and of the
 /// moving vias whose rings `rings` lists, by via; and its pads, the rings
 /// of each (`members::Rigid::pad`), in the order first met, each with the
 /// moving vias whose own pads, `own_pads`, name one of its rings, at the
@@ -164,6 +166,7 @@ pub fn outlines(
             other.rigid.as_ref().is_some_and(|r| r.body == rigid.body)
                 && other.viewer.net == member.viewer.net
                 && other.layer == member.layer
+                && other.wall().is_some() == rigid.wall.is_some()
         };
         match grouped.iter_mut().find(|g| same(&members[g[0]])) {
             Some(group) => group.push(i),
@@ -617,6 +620,8 @@ mod tests {
     use super::*;
     use crate::field::obstacles::{Item, Obstacles};
     use crate::geometry::Shape;
+    use crate::members::{Rigid, Trace, Wall};
+    use crate::testing::FreeSpace;
 
     /// A closed square of side `side` centred on `at`, counterclockwise
     /// with y up, or the other way round.
@@ -686,6 +691,50 @@ mod tests {
         let rings: [&[V2]; 2] = [&a, &b];
         let depth = inside(&rings, V2::new(0.5, 0.0), 0.0, TOLERANCE).expect("in both");
         assert!((depth + 0.5).abs() < 1e-15, "{depth}");
+    }
+
+    /// A ring of no width of `net` on layer F of body 0, a hole's wall
+    /// with `wall`, else a pad's copper.
+    fn ring(net: &str, wall: Option<Wall>) -> Member {
+        let trace = Trace {
+            net: net.into(),
+            width: 0.0,
+            clearance: 0.2,
+        };
+        Member {
+            layer: "F".into(),
+            viewer: trace.clone(),
+            ignored: vec![net.into()],
+            shown: vec![trace],
+            field: Arc::new(FreeSpace),
+            width: 0.0,
+            section: None,
+            weighs_as: None,
+            weight: 1.0,
+            rigid: Some(Rigid {
+                body: 0,
+                pad: wall.is_none().then_some(0),
+                pair: None,
+                stops: None,
+                own_net: None,
+                wall,
+            }),
+            falloff_range: None,
+        }
+    }
+
+    #[test]
+    fn a_hole_s_wall_is_an_outline_apart_from_its_pad_s_copper() {
+        let wall = Wall {
+            plated: true,
+            hole_to_hole: Some(0.25),
+        };
+        let members = [ring("A", None), ring("A", Some(wall)), ring("A", None)];
+        let found = outlines(&members, &[], &[]);
+        let rings: Vec<&[usize]> = found.iter().map(|o| o.rings.as_slice()).collect();
+        assert_eq!(rings, [&[0, 2][..], &[1][..]]);
+        // The wall holds no pad, whose vias of its net it would judge.
+        assert!(found[1].pads.is_empty());
     }
 
     #[test]

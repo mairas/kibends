@@ -4697,6 +4697,7 @@ mod tests {
                 pair: None,
                 stops: None,
                 own_net: None,
+                wall: None,
             }),
         }
     }

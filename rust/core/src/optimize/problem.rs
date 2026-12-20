@@ -954,6 +954,7 @@ mod tests {
             pair: None,
             stops: None,
             own_net: None,
+            wall: None,
         });
         let members = &mut given.problem.members.members;
         members.push(outline.clone());
@@ -964,6 +965,7 @@ mod tests {
                 pair: None,
                 stops: None,
                 own_net: None,
+                wall: None,
             }),
             ..outline
         });
@@ -1212,6 +1214,7 @@ mod tests {
                 pair: None,
                 stops,
                 own_net: None,
+                wall: None,
             }),
             ..chain(net, 0.0, post.clone())
         };

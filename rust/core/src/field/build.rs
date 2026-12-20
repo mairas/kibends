@@ -28,7 +28,11 @@
 //! but not overlapping them (`rigid_stops`). A moving
 //! via's field spans every layer it spans, including rule areas keeping
 //! out vias but not those keeping out tracks only, which the chain ends it
-//! carries keep out of by their own fields (`via_obstacles`). What only
+//! carries keep out of by their own fields (`via_obstacles`). The wall of
+//! a moving footprint's hole keeps a via's hole's rules alone from the
+//! copper of its layer, and on one layer from every hole
+//! (`wall_obstacles`), its net's plated holes only stopping it
+//! (`wall_stops`). What only
 //! limits a via without repelling it is held apart, as the board edge is:
 //! the fabrication rules within its net, hole-to-hole and pad overlap
 //! (`own_net_stops`). On a zone's layers the via also keeps the zone's
@@ -678,6 +682,83 @@ pub fn rigid_stops(board: &BoardItems, l: usize, net: &str) -> Option<Obstacles>
     (!built.members.is_empty()).then(|| built.field(None, 0.0))
 }
 
+/// Every via of the board standing still, each once by its id, in the
+/// order first met, its first record: a via is in the set of each layer it
+/// spans.
+fn every_still_via(board: &BoardItems) -> Vec<ViaRef> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    (0..board.layers().len())
+        .flat_map(|l| board.still_vias(l))
+        .filter(|r| seen.insert(board.layer(r.layer).vias[r.index].id.as_str()))
+        .collect()
+}
+
+/// Whether a hole of `net`, plated or not, only stops a plated wall of
+/// `wall_net` (`wall_stops`).
+fn stops_wall(wall_net: &str, plated: bool, net: &str, hole_plated: bool) -> bool {
+    plated && hole_plated && net == wall_net
+}
+
+/// Obstacles for the wall of a moving footprint's hole of `net`, plated or
+/// not, on the board's layer l (`rules::Keeper::wall`): the copper there of
+/// every other net, and of its own unless `plated`, kept the hole
+/// clearance from, and with `holes` every hole of the board standing
+/// still, kept hole-to-hole from, but the plated holes of its net where it
+/// is plated, which only stop it (`wall_stops`). A hole crosses every
+/// layer, so its walls take the holes on one layer alone, as a moving
+/// via's field takes them on its first, and that layer takes every via's
+/// hole, of the vias spanning other layers too. No keepout, zone or board
+/// edge: a via's hole keeps none of them. The moving vias, pads and
+/// graphics are left out.
+pub fn wall_obstacles(
+    board: &BoardItems,
+    l: usize,
+    net: &str,
+    plated: bool,
+    holes: bool,
+    rules: HoleRules,
+) -> Obstacles {
+    let keeper = Keeper::wall(net, plated, rules.hole_clearance, rules.hole_to_hole);
+    let mut built = Built::new(board);
+    built.copper(
+        l,
+        &keeper,
+        &board.still_vias(l),
+        &|_| keeper.clone(),
+        &Keep::default(),
+    );
+    if holes {
+        let vias: Vec<ViaRef> = every_still_via(board)
+            .into_iter()
+            .filter(|r| !stops_wall(net, plated, &board.layer(r.layer).vias[r.index].net, true))
+            .collect();
+        let pads = |_: usize, p: &Pad| !stops_wall(net, plated, &p.net, p.plated);
+        built.holes(l, &pads, &vias, &keeper);
+    }
+    built.field(None, 0.0)
+}
+
+/// What only stops the wall of a moving footprint's plated hole of `net`,
+/// counted on the board's layer l, as the walls' holes are
+/// (`wall_obstacles`), or None if nothing does: the holes of its net's
+/// plated pads and vias standing still, which keep hole-to-hole alone
+/// from it, as from a moving via of its net (`own_net_stops`).
+pub fn wall_stops(board: &BoardItems, l: usize, net: &str, rules: HoleRules) -> Option<Obstacles> {
+    let keeper = Keeper::wall(net, true, rules.hole_clearance, rules.hole_to_hole);
+    let vias: Vec<ViaRef> = every_still_via(board)
+        .into_iter()
+        .filter(|r| board.layer(r.layer).vias[r.index].net == net)
+        .collect();
+    let mut built = Built::new(board);
+    built.holes(
+        l,
+        &|_, p| stops_wall(net, true, &p.net, p.plated),
+        &vias,
+        &keeper,
+    );
+    (!built.members.is_empty()).then(|| built.field(None, 0.0))
+}
+
 /// One track of a coupled section: its net and centreline.
 pub struct PairTrack<'a> {
     pub net: &'a str,
@@ -773,6 +854,7 @@ pub fn pair_obstacles(
         hole_to_hole: crate::rules::HOLE_TO_HOLE,
         zones: Vec::new(),
         pair,
+        wall: None,
     };
     layer_obstacles(board, l, &keeper, edge_clearance, &keep, &vias, true)
 }
@@ -1456,6 +1538,81 @@ mod tests {
         assert!(distance[0].abs() < 1e-12, "{distance:?}");
         answers_as_owned(&board, &stops);
         assert!(rigid_stops(&board, 0, "HV").is_none());
+    }
+
+    #[test]
+    fn a_wall_keeps_the_hole_clearance_from_copper_and_holes_on_one_layer() {
+        let mut top = busy("F.Cu", 0);
+        top.pads.push(pad("GND", (10.0, 10.0), true));
+        let mut bottom = busy("B.Cu", 2);
+        bottom.vias = vec![via("blind", "HV", (6.0, 9.0))];
+        let board = board(vec![top, bottom], &["moving"]);
+        let on = |l: usize, holes: bool| wall_obstacles(&board, l, "SIG", true, holes, HOLES);
+        let first = on(0, true);
+        let picked = sources(&first);
+        // Not the wall's own net's copper, nor its plated holes, which only
+        // stop it; the unplated SIG hole stays, as do the other nets'
+        // holes, the blind via's from the other layer among them.
+        for gone in [
+            (Source::Pad, 0),
+            (Source::PadHole, 0),
+            (Source::TrackKeepout, 0),
+        ] {
+            assert!(!picked.contains(&gone), "{gone:?} in {picked:?}");
+        }
+        for kept in [
+            (Source::Pad, 2),
+            (Source::PadHole, 1),
+            (Source::PadHole, 2),
+            (Source::ViaHole, 1),
+            (Source::ViaHole, 0),
+        ] {
+            assert!(picked.contains(&kept), "{kept:?} not in {picked:?}");
+        }
+        assert_eq!(first.edge_inflation(), None);
+        // Copper keeps the hole clearance, whatever its netclass: the HV
+        // pad's own 0.4 mm too; holes hole-to-hole.
+        let inflation = |field: &Obstacles, item: (Source, usize)| {
+            let at = sources(field).iter().position(|&p| p == item).unwrap();
+            field.edges().inflations()[at]
+        };
+        assert_eq!(inflation(&first, (Source::Pad, 3)), HOLE_CLEARANCE);
+        assert_eq!(
+            inflation(&first, (Source::Track, 0)),
+            0.125 + HOLE_CLEARANCE
+        );
+        assert_eq!(inflation(&first, (Source::PadHole, 2)), 0.4 + HOLE_TO_HOLE);
+        answers_as_owned(&board, &first);
+        // On another layer the holes are counted on the first already.
+        let second = sources(&on(1, false));
+        assert!(
+            second
+                .iter()
+                .all(|(s, _)| !matches!(s, Source::PadHole | Source::ViaHole))
+        );
+        assert!(second.contains(&(Source::Track, 0)));
+        // An unplated wall keeps the hole clearance from its net's copper.
+        let unplated = wall_obstacles(&board, 0, "SIG", false, true, HOLES);
+        assert!(sources(&unplated).contains(&(Source::Pad, 0)));
+    }
+
+    #[test]
+    fn a_plated_wall_is_stopped_by_its_net_s_holes_alone() {
+        let board = board(vec![busy("F.Cu", 0)], &["moving"]);
+        let stops = wall_stops(&board, 0, "GND", HOLES).expect("GND holes");
+        // The plated GND pad's hole and the still GND via's, at
+        // hole-to-hole; no copper.
+        assert_eq!(
+            sources(&stops),
+            vec![(Source::PadHole, 2), (Source::ViaHole, 1)]
+        );
+        assert_eq!(
+            stops.edges().inflations(),
+            [0.4 + HOLE_TO_HOLE, 0.15 + HOLE_TO_HOLE]
+        );
+        answers_as_owned(&board, &stops);
+        assert!(wall_stops(&board, 0, "HV", HOLES).is_some());
+        assert!(wall_stops(&board, 0, "NONE", HOLES).is_none());
     }
 
     /// Three busy layers, the through via "moving" moving, and a blind

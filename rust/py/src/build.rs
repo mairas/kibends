@@ -347,6 +347,53 @@ fn build_rigid_stops(
         .transpose()
 }
 
+/// Obstacles for the wall of a moving footprint's hole of `net`, plated
+/// or not, on the board's layer of index `layer`, with `holes` the board's
+/// holes, but those of its net that only stop a plated one
+/// (`kibends_core::field::build::wall_obstacles`).
+#[gen_stub_pyfunction]
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn build_wall_obstacles(
+    py: Python<'_>,
+    board: PyRef<'_, BoardItems>,
+    layer: usize,
+    net: &str,
+    plated: bool,
+    holes: bool,
+    hole_clearance: f64,
+    hole_to_hole: f64,
+) -> PyResult<Obstacles> {
+    let rules = HoleRules {
+        hole_clearance,
+        hole_to_hole,
+    };
+    let field = build::wall_obstacles(&board.inner, board.layer(layer)?, net, plated, holes, rules);
+    Obstacles::of(py, field)
+}
+
+/// What only stops the wall of a moving footprint's plated hole of `net`,
+/// counted on the board's layer of index `layer`: its net's plated holes;
+/// None if nothing does (`kibends_core::field::build::wall_stops`).
+#[gen_stub_pyfunction]
+#[pyfunction]
+fn build_wall_stops(
+    py: Python<'_>,
+    board: PyRef<'_, BoardItems>,
+    layer: usize,
+    net: &str,
+    hole_clearance: f64,
+    hole_to_hole: f64,
+) -> PyResult<Option<Obstacles>> {
+    let rules = HoleRules {
+        hole_clearance,
+        hole_to_hole,
+    };
+    build::wall_stops(&board.inner, board.layer(layer)?, net, rules)
+        .map(|field| Obstacles::of(py, field))
+        .transpose()
+}
+
 /// Obstacles for the centreline of a coupled section of a differential
 /// pair on the board's layer of index `layer`, its tracks of `width`,
 /// `gap` mm apart, of nets `a_net` and `b_net` at `a_points` and
@@ -567,6 +614,28 @@ fn via_chain_inflation(
     )
 }
 
+/// The distance `via`'s centre keeps from the wall of a moving footprint's
+/// hole of `net`, plated or not (`kibends_core::rules::via_wall_inflation`).
+#[gen_stub_pyfunction]
+#[pyfunction]
+fn via_wall_inflation(
+    via: PyRef<'_, Via>,
+    net: &str,
+    plated: bool,
+    hole_clearance: f64,
+    hole_to_hole: f64,
+) -> Option<f64> {
+    rules::via_wall_inflation(
+        &via.inner,
+        net,
+        plated,
+        HoleRules {
+            hole_clearance,
+            hole_to_hole,
+        },
+    )
+}
+
 /// The distance a track of `width` and `clearance` keeps its centreline
 /// from that of a track of another net (`kibends_core::rules::track_inflation`).
 #[gen_stub_pyfunction]
@@ -585,11 +654,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_pair_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(build_rigid_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(build_rigid_stops, m)?)?;
+    m.add_function(wrap_pyfunction!(build_wall_obstacles, m)?)?;
+    m.add_function(wrap_pyfunction!(build_wall_stops, m)?)?;
     m.add_function(wrap_pyfunction!(split_via_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(own_net_stops, m)?)?;
     m.add_function(wrap_pyfunction!(moving_via_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(via_via_inflation, m)?)?;
     m.add_function(wrap_pyfunction!(via_chain_inflation, m)?)?;
+    m.add_function(wrap_pyfunction!(via_wall_inflation, m)?)?;
     m.add_function(wrap_pyfunction!(track_inflation, m)?)?;
     Ok(())
 }

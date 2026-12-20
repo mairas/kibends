@@ -82,6 +82,8 @@ __all__ = [
     "build_pair_obstacles",
     "build_rigid_obstacles",
     "build_rigid_stops",
+    "build_wall_obstacles",
+    "build_wall_stops",
     "chains_field",
     "check_bend_radius",
     "combine_fields",
@@ -125,6 +127,7 @@ __all__ = [
     "version",
     "via_chain_inflation",
     "via_via_inflation",
+    "via_wall_inflation",
     "weighted_sum",
     "zone_depth",
 ]
@@ -547,7 +550,7 @@ class Member:
     A chain, or a coupled section as its centreline
     (`kibends_core::members::Member`).
     """
-    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None, stops: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None, own_net: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None, pad: typing.Optional[builtins.int] = None, falloff_range: typing.Optional[builtins.float] = None) -> Member:
+    def __new__(cls, layer: builtins.str, viewer: tuple[builtins.str, builtins.float, builtins.float], ignored: typing.Sequence[builtins.str], shown: typing.Sequence[tuple[builtins.str, builtins.float, builtins.float]], field: Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField, width: builtins.float, section: typing.Optional[PairOffset] = None, limit: typing.Optional[builtins.float] = None, spacing: typing.Optional[builtins.float] = None, hinged: builtins.bool = True, weighs_as: typing.Optional[builtins.float] = None, body: typing.Optional[builtins.int] = None, pair: typing.Optional[tuple[builtins.str, builtins.float]] = None, stops: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None, own_net: typing.Optional[Obstacles  |  ChainField  |  CompositeField  |  testing.FreeSpace  |  testing.Disc  |  testing.Box  |  testing.Walls  |  testing.MisleadingWalls  |  testing.Union  |  testing.ReachIgnored  |  testing.NanField] = None, pad: typing.Optional[builtins.int] = None, falloff_range: typing.Optional[builtins.float] = None, wall: typing.Optional[tuple[builtins.bool, typing.Optional[builtins.float]]] = None) -> Member:
         r"""
         On `layer`, keeping clear of the others as the track `viewer`,
         ignoring the tracks of the nets `ignored`, showing the others the
@@ -563,7 +566,10 @@ class Member:
         carries whole, a ring of the pad numbered `pad`, if given, keeping
         `pair`'s gap, if given, from copper of its other net, stopped by
         `stops`, if given, and its pad not covering the vias of its net
-        `own_net` holds, if given (`kibends_core::members::Rigid`). Its
+        `own_net` holds, if given (`kibends_core::members::Rigid`), and with
+        `wall`, whether its hole is plated and the hole-to-hole it keeps
+        from other walls on its layer, if any, the wall of a hole
+        (`kibends_core::members::Wall`). Its
         repulsion falls off over `falloff_range`, if given, else over the
         run's range (`kibends_core::members::Member::falloff_range`).
         """
@@ -600,14 +606,17 @@ class MovingVias:
     The moving vias of a run and the chains they move among
     (`kibends_core::vias::moves::MovingVias`).
     """
-    def __new__(cls, nets: typing.Sequence[builtins.str], layers: typing.Sequence[builtins.int], widths: numpy.typing.NDArray[numpy.float64], clearances: numpy.typing.NDArray[numpy.float64], firsts: numpy.typing.NDArray[numpy.float64], lasts: numpy.typing.NDArray[numpy.float64], vias: typing.Sequence[Via], via_clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], ends: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], hole_clearance: builtins.float, hole_to_hole: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float]) -> MovingVias:
+    def __new__(cls, nets: typing.Sequence[builtins.str], layers: typing.Sequence[builtins.int], widths: numpy.typing.NDArray[numpy.float64], clearances: numpy.typing.NDArray[numpy.float64], firsts: numpy.typing.NDArray[numpy.float64], lasts: numpy.typing.NDArray[numpy.float64], vias: typing.Sequence[Via], via_clearances: typing.Sequence[builtins.float], zones: typing.Sequence[typing.Sequence[Zone]], ends: typing.Sequence[typing.Sequence[tuple[builtins.int, builtins.bool]]], hole_clearance: builtins.float, hole_to_hole: builtins.float, pair_gaps: typing.Mapping[builtins.str, builtins.float], walls: typing.Optional[typing.Sequence[typing.Optional[tuple[builtins.bool, builtins.int]]]] = None) -> MovingVias:
         r"""
         The chains, by their nets, layer ordinals, widths, netclass
         clearances and first and last points, (n, 2) each; and the vias,
         each with its netclass clearance, its zones, and the ends it
         carries, each a chain index and whether it is the chain's last
         point; and by net, the gap it keeps from the other net of its
-        diff pair.
+        diff pair. Each of `walls`, one per chain, None but for the wall of a
+        moving footprint's hole, is whether its hole is plated and its
+        number, which its walls on the other layers share
+        (`kibends_core::vias::moves::Hole`).
         """
     def ends(self, v: builtins.int) -> builtins.list[tuple[builtins.int, builtins.bool, tuple[builtins.float, builtins.float]]]:
         r"""
@@ -628,6 +637,11 @@ class MovingVias:
         r"""
         The chains near via v, and how far each keeps its centreline from
         v's centre.
+        """
+    def stops(self, v: builtins.int) -> builtins.list[tuple[builtins.int, builtins.float]]:
+        r"""
+        The walls of via v's net's plated holes that only stop it, and how
+        far each keeps from v's centre.
         """
 
 @typing.final
@@ -1434,6 +1448,21 @@ def build_rigid_stops(board: BoardItems, layer: builtins.int, net: builtins.str)
     does (`kibends_core::field::build::rigid_stops`).
     """
 
+def build_wall_obstacles(board: BoardItems, layer: builtins.int, net: builtins.str, plated: builtins.bool, holes: builtins.bool, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> Obstacles:
+    r"""
+    Obstacles for the wall of a moving footprint's hole of `net`, plated
+    or not, on the board's layer of index `layer`, with `holes` the board's
+    holes, but those of its net that only stop a plated one
+    (`kibends_core::field::build::wall_obstacles`).
+    """
+
+def build_wall_stops(board: BoardItems, layer: builtins.int, net: builtins.str, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> typing.Optional[Obstacles]:
+    r"""
+    What only stops the wall of a moving footprint's plated hole of `net`,
+    counted on the board's layer of index `layer`: its net's plated holes;
+    None if nothing does (`kibends_core::field::build::wall_stops`).
+    """
+
 def chains_field(polylines: typing.Sequence[numpy.typing.NDArray[numpy.float64]], inflations: numpy.typing.NDArray[numpy.float64], obstacles: numpy.typing.NDArray[numpy.intp]) -> ChainField:
     r"""
     The polylines, (n, 2) each, as a field: each split into edges of at
@@ -1721,6 +1750,12 @@ def via_via_inflation(via: Via, clearance: builtins.float, other: Via, other_cle
     The distance `via`'s centre keeps from `other`'s, None if no rule
     applies, with `pair_gaps` by net the gap a net keeps from the other net
     of its diff pair (`kibends_core::rules::via_via_inflation`).
+    """
+
+def via_wall_inflation(via: Via, net: builtins.str, plated: builtins.bool, hole_clearance: builtins.float, hole_to_hole: builtins.float) -> typing.Optional[builtins.float]:
+    r"""
+    The distance `via`'s centre keeps from the wall of a moving footprint's
+    hole of `net`, plated or not (`kibends_core::rules::via_wall_inflation`).
     """
 
 def weighted_sum(point: numpy.typing.NDArray[numpy.intp], share: numpy.typing.NDArray[numpy.float64], direction: numpy.typing.NDArray[numpy.float64], count: builtins.int) -> numpy.typing.NDArray[numpy.float64]:

@@ -316,7 +316,7 @@ mod tests {
         Seen::new(
             &[level(0, 0), level(5, 1)],
             &[viewer(0), viewer(1)],
-            vec![vec![INFLATION]],
+            vec![vec![Some(INFLATION)]],
             &[Pieces::default(), Pieces::default()],
         )
     }

@@ -52,6 +52,18 @@
 //! its footprint's own, so that it sees only the other footprints'
 //! courtyards there.
 //!
+//! A hole of a moving footprint is a rigid member too, a ring of no width
+//! around its hole, its wall (`Wall`), on each copper layer, since a hole
+//! crosses every one. It keeps a via's hole's rules alone
+//! (`rules::Keeper::wall`), its pad's copper being an outline of its own:
+//! the hole clearance from copper of every net but its own where it is
+//! plated, whatever their netclasses, and hole-to-hole from the other
+//! walls, of its net too, counted on one layer alone, as a moving via's
+//! field counts holes on one layer (`Wall::hole_to_hole`). The rule by
+//! kind holds it: a wall's kind keeps its own rule from every other's
+//! (`Members::seen`), and two walls of one net see each other as
+//! exceptions.
+//!
 //! On a rigid member's edge, where the direction to it is noise, the
 //! others' distance to it takes the edge's normal out of its copper
 //! (`field::pairs::unit_gradient`), so that two outlines that start
@@ -82,6 +94,11 @@ use crate::pair_blocks::PairOffset;
 use crate::pairs;
 use crate::polylines::LayoutLimits;
 use crate::rules::{PairGap, track_inflation};
+
+/// Python's `max(a, b)`: `a` unless `b` is greater.
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
 use crate::seen::{Pieces, Seen, Track, Viewer};
 use crate::vias::sight::ViaSmooth;
 
@@ -135,6 +152,46 @@ pub struct Bend {
     pub spacing: f64,
 }
 
+/// What makes a rigid member the wall of a hole of its footprint, a ring of
+/// no width around the hole (`rules::Keeper::wall`): whether the hole is
+/// plated, so that copper of its net keeps nothing from it, and the
+/// hole-to-hole it keeps from the other walls. Its shown trace's clearance
+/// is the hole clearance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wall {
+    pub plated: bool,
+    /// Hole-to-hole, mm, on the one layer where its hole counts the other
+    /// holes; None on the others, where walls keep nothing from each
+    /// other.
+    pub hole_to_hole: Option<f64>,
+}
+
+/// A member's kind as the rule by kind takes it (`Members::seen`): its
+/// width and clearance, and its wall's rule if it is one.
+type Kind = (f64, f64, Option<Wall>);
+
+/// How far apart two kinds keep their centrelines, mm: two tracks
+/// `track_inflation`; a wall and copper both half widths and the wall's
+/// hole clearance, its clearance; two walls hole-to-hole where both count
+/// holes, else none.
+fn kinds_apart(
+    (width, clearance, wall): Kind,
+    (other_width, other_clearance, other): Kind,
+) -> Option<f64> {
+    let halves = width / 2.0 + other_width / 2.0;
+    match (wall, other) {
+        (None, None) => Some(track_inflation(
+            width,
+            clearance,
+            other_width,
+            other_clearance,
+        )),
+        (Some(_), None) => Some(halves + clearance),
+        (None, Some(_)) => Some(halves + other_clearance),
+        (Some(a), Some(b)) => Some(halves + py_max(a.hole_to_hole?, b.hole_to_hole?)),
+    }
+}
+
 /// What makes a member rigid: the body whose pose carries it whole
 /// (`optimize::problem::Body`), the pad whose copper it rings, if any,
 /// the gap it keeps from the other net of its diff pair where that is
@@ -159,6 +216,8 @@ pub struct Rigid {
     /// the pads' stop terms (`optimize::outlines::PadStops`); None if none,
     /// for no pad's ring, or with Allow via in pad.
     pub own_net: Option<Arc<dyn Field>>,
+    /// For the wall of a hole, its rule; None for copper or a courtyard.
+    pub wall: Option<Wall>,
 }
 
 /// A chain, or a coupled section as its centreline, or a rigid outline of
@@ -248,6 +307,16 @@ impl Member {
         self.rigid.as_ref().and_then(|r| r.own_net.as_ref())
     }
 
+    /// Its rule, if it is the wall of a hole (`Rigid::wall`).
+    pub fn wall(&self) -> Option<Wall> {
+        self.rigid.as_ref().and_then(|r| r.wall)
+    }
+
+    /// Its kind as the rule by kind takes it, as `trace`.
+    fn kind(&self, trace: &Trace) -> Kind {
+        (trace.width, trace.clearance, self.wall())
+    }
+
     /// Whether it and `other` are rigid members of one body.
     pub fn same_body(&self, other: &Member) -> bool {
         matches!((&self.rigid, &other.rigid), (Some(a), Some(b)) if a.body == b.body)
@@ -266,12 +335,24 @@ impl Member {
     /// ignores that a rigid member shows, of none of its own nets, it sees
     /// all the same, and a rigid member sees the copper of the other net
     /// of its pair, each keeping the pair's gap where one of them names it,
-    /// else the netclass clearance. `Members::seen` applies the same rule.
+    /// else the netclass clearance. Where either is a wall, the walls' rule
+    /// holds instead (`kinds_apart`), but copper of a plated hole's net,
+    /// a chain's or a rigid outline's, keeps nothing from it, and walls of
+    /// one net keep hole-to-hole all the same. `Members::seen` applies the
+    /// same rule.
     pub fn keeps_from(&self, other: &Member, track: &Trace) -> Option<f64> {
         if other.layer != self.layer || self.same_body(other) {
             return None;
         }
         let me = &self.viewer;
+        if let Some(wall) = self.wall().or(other.wall()) {
+            let walls = self.wall().is_some() && other.wall().is_some();
+            let one_net = self.section.is_none() && track.net == me.net;
+            if one_net && wall.plated && !walls {
+                return None;
+            }
+            return kinds_apart(self.kind(me), other.kind(track));
+        }
         let gap = self.pair_gap_to(&track.net).or_else(|| {
             other
                 .pair_gap_to(&me.net)
@@ -422,7 +503,7 @@ impl Members {
     /// every member, as it may be such an exception to any of them.
     pub fn seen(&self, polylines: &[&[V2]], rings: &[Vec<(usize, f64)>]) -> Seen {
         let mut nets: Vec<String> = Vec::new();
-        let mut kinds: Vec<(f64, f64)> = Vec::new();
+        let mut kinds: Vec<Kind> = Vec::new();
         fn number<T: PartialEq + Clone>(values: &mut Vec<T>, value: &T) -> usize {
             values.iter().position(|v| v == value).unwrap_or_else(|| {
                 values.push(value.clone());
@@ -445,7 +526,7 @@ impl Members {
                     vertices,
                     layer: member.layer.clone(),
                     net,
-                    kind: number(&mut kinds, &(trace.width, trace.clearance)),
+                    kind: number(&mut kinds, &member.kind(trace)),
                     body: body(member),
                 });
                 own.push((trace, net, first, vertices));
@@ -460,6 +541,7 @@ impl Members {
         let mut exceptions = vec![Pieces::default(); self.members.len()];
         for (i, member) in self.members.iter().enumerate() {
             let me = &member.viewer;
+            let mine = nets.iter().position(|n| *n == me.net);
             // A net no member shows has no tracks to ignore.
             let exempt: Vec<usize> = nets
                 .iter()
@@ -476,8 +558,11 @@ impl Members {
             };
             for j in others.into_iter().filter(|&j| j != i) {
                 let other = &self.members[j];
+                // Walls of one net keep hole-to-hole, which the rule by net
+                // does not show.
+                let walls = member.wall().is_some() && other.wall().is_some();
                 for &(trace, net, start, vertices) in &shown[j] {
-                    if !exempt.contains(&net) {
+                    if !exempt.contains(&net) && !(walls && Some(net) == mine) {
                         continue;
                     }
                     if let Some(inflation) = member.keeps_from(other, trace) {
@@ -492,7 +577,7 @@ impl Members {
             viewers.push(Viewer {
                 layer: member.layer.clone(),
                 net: number(&mut nets, &me.net),
-                kind: number(&mut kinds, &(me.width, me.clearance)),
+                kind: number(&mut kinds, &member.kind(me)),
                 exempt,
                 body: body(member),
             });
@@ -505,12 +590,7 @@ impl Members {
         }
         let table = kinds
             .iter()
-            .map(|&(w, c)| {
-                kinds
-                    .iter()
-                    .map(|&(ow, oc)| track_inflation(w, c, ow, oc))
-                    .collect()
-            })
+            .map(|&a| kinds.iter().map(|&b| kinds_apart(a, b)).collect())
             .collect();
         Seen::new(&tracks, &viewers, table, &exceptions)
     }
@@ -862,7 +942,7 @@ pub fn pull_answers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::PairGap;
+    use crate::rules::{HOLE_CLEARANCE, HOLE_TO_HOLE, PairGap};
     use crate::testing::FreeSpace;
 
     fn chain(net: &str, layer: &str) -> Member {
@@ -1049,6 +1129,7 @@ mod tests {
             pad: None,
             stops: None,
             own_net: None,
+            wall: None,
         });
         member
     }
@@ -1084,6 +1165,69 @@ mod tests {
                 "{got:?} against {want:?}"
             );
         }
+    }
+
+    /// The wall of a plated hole of `net` on layer F of `body`, counting
+    /// the other holes there where `counts`.
+    fn wall(net: &str, body: usize, counts: bool) -> Member {
+        let mut member = rigid(net, body, None);
+        member.viewer.clearance = HOLE_CLEARANCE;
+        member.shown[0].clearance = HOLE_CLEARANCE;
+        if let Some(r) = member.rigid.as_mut() {
+            r.wall = Some(Wall {
+                plated: true,
+                hole_to_hole: counts.then_some(HOLE_TO_HOLE),
+            });
+        }
+        member
+    }
+
+    /// A chain of `net` on layer F keeping a netclass clearance wider than
+    /// the hole clearance.
+    fn wide(net: &str) -> Member {
+        let mut member = chain(net, "F");
+        member.viewer.clearance = 0.5;
+        member.shown[0].clearance = 0.5;
+        member
+    }
+
+    #[test]
+    fn a_wall_keeps_the_hole_clearance_from_copper_whatever_its_netclass() {
+        // 0.6 mm apart: the chain's half width and the hole clearance.
+        let kept = 0.6 - (0.1 + HOLE_CLEARANCE);
+        let found = nearest(vec![wide("C"), wall("A", 0, true)], &[0.0, 0.6]);
+        assert_near(&found, &[kept, kept]);
+        // A rigid outline of another body and net, of no width, and a chain
+        // of the other net of its pair, seen as an exception, alike.
+        let outline = nearest(vec![rigid("C", 1, None), wall("A", 0, false)], &[0.0, 0.6]);
+        assert_near(&outline, &[0.6 - HOLE_CLEARANCE; 2]);
+        let mut paired = wide("D_P");
+        paired.ignored.push("D_N".into());
+        let other = nearest(vec![paired, wall("D_N", 0, true)], &[0.0, 0.6]);
+        assert_near(&other, &[kept, kept]);
+        // A plated hole is part of its net's connection.
+        let own = nearest(vec![wide("A"), wall("A", 0, true)], &[0.0, 0.6]);
+        assert_eq!(own, vec![f64::INFINITY; 2]);
+    }
+
+    #[test]
+    fn walls_keep_hole_to_hole_on_the_layer_that_counts_holes_alone() {
+        let apart = 0.6 - HOLE_TO_HOLE;
+        let counted = nearest(vec![wall("A", 0, true), wall("B", 1, true)], &[0.0, 0.6]);
+        assert_near(&counted, &[apart, apart]);
+        // Of one net too, as two vias of one net keep it.
+        let own = nearest(vec![wall("A", 0, true), wall("A", 1, true)], &[0.0, 0.6]);
+        assert_near(&own, &[apart, apart]);
+        let other = nearest(vec![wall("A", 0, false), wall("B", 1, false)], &[0.0, 0.6]);
+        assert_eq!(other, vec![f64::INFINITY; 2]);
+        // Each holes' rule is the one `keeps_from` gives.
+        let (a, b) = (wall("A", 0, true), wall("A", 1, true));
+        assert_eq!(a.keeps_from(&b, &b.shown[0]), Some(HOLE_TO_HOLE));
+        assert_eq!(wide("A").keeps_from(&a, &a.shown[0]), None);
+        assert_eq!(
+            wide("C").keeps_from(&a, &a.shown[0]),
+            Some(0.1 + HOLE_CLEARANCE)
+        );
     }
 
     #[test]

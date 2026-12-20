@@ -223,8 +223,12 @@ impl MovingVias {
     /// each with its netclass clearance, its zones, and the ends it
     /// carries, each a chain index and whether it is the chain's last
     /// point; and by net, the gap it keeps from the other net of its
-    /// diff pair.
+    /// diff pair. Each of `walls`, one per chain, None but for the wall of a
+    /// moving footprint's hole, is whether its hole is plated and its
+    /// number, which its walls on the other layers share
+    /// (`kibends_core::vias::moves::Hole`).
     #[new]
+    #[pyo3(signature = (nets, layers, widths, clearances, firsts, lasts, vias, via_clearances, zones, ends, hole_clearance, hole_to_hole, pair_gaps, walls = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         nets: Vec<String>,
@@ -240,7 +244,9 @@ impl MovingVias {
         hole_clearance: f64,
         hole_to_hole: f64,
         pair_gaps: HashMap<String, f64>,
+        walls: Option<Vec<Option<(bool, usize)>>>,
     ) -> PyResult<Self> {
+        let walls = walls.unwrap_or_else(|| vec![None; nets.len()]);
         let widths = floats_of(&widths);
         let clearances = floats_of(&clearances);
         let firsts = points_of(&firsts)?;
@@ -252,6 +258,7 @@ impl MovingVias {
             clearances.len(),
             firsts.len(),
             lasts.len(),
+            walls.len(),
         ])?;
         same_lengths(&[vias.len(), via_clearances.len(), zones.len(), ends.len()])?;
         if ends.iter().flatten().any(|&(chain, _)| chain >= nets.len()) {
@@ -265,6 +272,7 @@ impl MovingVias {
                 clearance: clearances[i],
                 first: firsts[i],
                 last: lasts[i],
+                wall: walls[i].map(|(plated, hole)| moves::Hole { plated, hole }),
             })
             .collect();
         let vias = vias
@@ -335,6 +343,12 @@ impl MovingVias {
     /// v's centre.
     fn rings(&self, v: usize) -> PyResult<Vec<(usize, f64)>> {
         Ok(self.inner.rings(index(v, self.inner.via_count(), "via")?))
+    }
+
+    /// The walls of via v's net's plated holes that only stop it, and how
+    /// far each keeps from v's centre.
+    fn stops(&self, v: usize) -> PyResult<Vec<(usize, f64)>> {
+        Ok(self.inner.stops(index(v, self.inner.via_count(), "via")?))
     }
 }
 
