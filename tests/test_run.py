@@ -1450,15 +1450,19 @@ J11_PADS = ((4.2, -1.0), (7.4, -1.0))
 BACK = BL.BL_B_Cu
 
 
-def connector(*, locked: bool = True) -> kbt.FootprintInstance:
+def connector(
+    *, locked: bool = True, override: float | None = None
+) -> kbt.FootprintInstance:
     """A through-hole connector J11, `locked`, of plated pads of nets A and
-    C at J11_PADS on F.Cu and B.Cu, its courtyard on F.CrtYd alone."""
+    C at J11_PADS on F.Cu and B.Cu, its pad 1 of the clearance `override`
+    where given, its courtyard on F.CrtYd alone."""
     pads = [
         kipy_pad(
             f"J11-{n}",
             net,
             *at,
             layers=(BL.BL_F_Cu, BACK),
+            override=override if n == 1 else None,
             pad_type=PadType.PT_PTH,
             drill=THT_DRILL,
             number=str(n),
@@ -1478,16 +1482,23 @@ def back_part(
     nets: tuple[str, str] = ("A", "B"),
     dx: float = 0.0,
     dy: float = 0.0,
+    override: float | None = None,
 ) -> kbt.FootprintInstance:
     """`part` on the back: its pads of `nets` at LEFT and RIGHT, shifted by
-    (`dx`, `dy`), on B.Cu, its courtyard MARGIN beyond them on B.CrtYd."""
+    (`dx`, `dy`), on B.Cu, its pad 1 of the clearance `override` where
+    given, its courtyard MARGIN beyond them on B.CrtYd."""
     (x0, y0), (x1, y1) = yard_corners(dy)
     yard = kipy_rectangle(
         (x0 + dx, y0), (x1 + dx, y1), layer=BL.BL_B_CrtYd, shape_id=f"{fp_id}-crtyd"
     )
     pads = [
         kipy_pad(
-            f"{fp_id}-{n}", net, *shifted(at, dx, dy), layers=(BACK,), number=str(n)
+            f"{fp_id}-{n}",
+            net,
+            *shifted(at, dx, dy),
+            layers=(BACK,),
+            override=override if n == 1 else None,
+            number=str(n),
         )
         for n, (net, at) in enumerate(zip(nets, (LEFT, RIGHT), strict=True), start=1)
     ]
@@ -1554,6 +1565,32 @@ class TestPadsOfOtherFootprints:
         assert CLEARANCE - NM_ROUNDING <= gap < CLEARANCE + COURTYARD_RANGE
         (joined,) = [e for e in ends(result) if near(e[0], J11_PADS[0])]
         assert near(joined[1], image(pose, LEFT))
+
+    @pytest.mark.parametrize("locked", [True, False], ids=["fixed", "moving"])
+    @pytest.mark.parametrize("owner", ["J11", "R37"])
+    def test_a_pad_s_larger_clearance_override_keeps_the_pads_apart(
+        self, monkeypatch: pytest.MonkeyPatch, owner: str, locked: bool
+    ) -> None:
+        # As above, with the pad 1 of `owner` alone of a clearance three
+        # times the netclass's: the pair keeps the larger of the two.
+        override = 3 * CLEARANCE
+        j11 = connector(locked=locked, override=override if owner == "J11" else None)
+        r37 = back_part(override=override if owner == "R37" else None)
+        tracks = fanned_out()
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*tracks, j11, r37], tracks, [j11, r37]),
+            bodies=given,
+        )
+
+        poses = poses_of(given, result)
+        assert sorted(poses) == (["R37"] if locked else ["J11", "R37"])
+        gap = moved(poses["R37"], square(LEFT)).distance(
+            moved(poses.get("J11", UNMOVED), square(J11_PADS[0]))
+        )
+        assert override - NM_ROUNDING <= gap < override + COURTYARD_RANGE
 
     def test_a_part_pulled_to_a_fixed_pad_of_another_net_keeps_clear(
         self, monkeypatch: pytest.MonkeyPatch
