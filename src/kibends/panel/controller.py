@@ -47,7 +47,10 @@ ignored whenever it answers, so the scope line keeps what the run read
 and the board's totals are read again after the commit. The probe counts
 the selected footprints; the scope line names them only while Move
 footprints is on, so that with it off a selection of footprints alone
-reads as one with nothing to smooth.
+reads as one with nothing to smooth. While it is on, the whole board's
+line says its footprints are included, uncounted, so that it needs no
+request of its own, in place of "nothing selected", so that it keeps to
+one line and the report area its height.
 
 Ground nets follow detection until the user types in the field or the
 board's settings file gives a list; a typed list holds until the user
@@ -569,7 +572,12 @@ class Controller:
         vias = counted(totals.vias, "via")
         selected = self._selected
         if selected is None:
-            return Line("Whole board", f": {tracks}, {vias} (nothing selected){busy}")
+            why = (
+                ", footprints included"
+                if self._fields.move_footprints
+                else " (nothing selected)"
+            )
+            return Line("Whole board", f": {tracks}, {vias}{why}{busy}")
         counts = f": {selected.tracks} of {tracks}, {selected.vias} of {vias}"
         what = "tracks or vias"
         if self._fields.move_footprints:

@@ -71,6 +71,7 @@ from kibends.panel.curve import (
 from kibends.panel.window import (
     KICAD_PANEL,
     MIN_WIDTH,
+    MOVE_FOOTPRINTS_CAPTION,
     REPORT_HEIGHT,
     STYLE,
     WIDTH,
@@ -312,6 +313,17 @@ class TestLayout:
         assert w.report.height() >= REPORT_HEIGHT
         assert len(set(heights)) == 1
 
+    def test_the_report_area_keeps_its_height_while_footprints_move(
+        self, window: Make
+    ) -> None:
+        w = window(Scripted())
+
+        w.move_footprints.click()
+        settle()
+
+        assert "footprints included" in w.scope.text()
+        assert w.report.height() >= REPORT_HEIGHT
+
     def test_every_input_has_a_label_and_an_accessible_name(self, window: Make) -> None:
         w = window(Scripted())
         inputs: list[QWidget] = [w.nets, *w.edits.values()]
@@ -517,10 +529,16 @@ class TestEditing:
 
     def test_the_footprint_captions_fit_on_one_line(self, window: Make) -> None:
         w = window(Scripted())
+        assert w.move_caption.isVisible()
+        assert w.move_caption.text() == MOVE_FOOTPRINTS_CAPTION
+        assert w.move_caption in w.captions
         metrics = QFontMetrics(w.rotate_caption.font())
 
         for text in (MOVE_FOOTPRINTS_OFF, ROTATE_FOOTPRINTS_CAPTION):
             assert metrics.horizontalAdvance(text) <= w.rotate_caption.width()
+        assert (
+            metrics.horizontalAdvance(MOVE_FOOTPRINTS_CAPTION) <= w.move_caption.width()
+        )
 
     def test_the_moved_parts_lines_show_in_the_report_to_copy(
         self, window: Make

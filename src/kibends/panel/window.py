@@ -262,6 +262,7 @@ MOVE_FOOTPRINTS_TIP = (
     "run, carrying the selected track ends on their pads. Locked footprints "
     "and those kibends cannot carry stay; the run's log names each and why."
 )
+MOVE_FOOTPRINTS_CAPTION = "Also moves the selected footprints."
 ROTATE_FOOTPRINTS_TIP = (
     "Let moving footprints rotate as well as move, in steps of 0.1°. Off, "
     "every footprint keeps its orientation. A footprint whose Kibends.Rotate "
@@ -659,6 +660,7 @@ class PanelWindow(QWidget):
         self.free_vias = QCheckBox("Add free vias")
         self.free_vias_caption = QLabel()
         self.move_footprints = QCheckBox("Move footprints")
+        self.move_caption = QLabel(MOVE_FOOTPRINTS_CAPTION)
         self.rotate_footprints = QCheckBox("Rotate footprints")
         self.rotate_caption = QLabel()
         self.source = ElidedLine()
@@ -692,6 +694,7 @@ class PanelWindow(QWidget):
             self.ground_caption,
             self.free_vias_caption,
             self.via_in_pad_caption,
+            self.move_caption,
             self.rotate_caption,
             self.source,
         ]
@@ -809,11 +812,12 @@ class PanelWindow(QWidget):
         settings.addWidget(self.via_in_pad, 9, 1)
         settings.addWidget(self.via_in_pad_caption, 10, 1)
         settings.addWidget(self.move_footprints, 11, 1)
-        settings.addWidget(self.rotate_footprints, 12, 1)
-        settings.addWidget(self.rotate_caption, 13, 1)
+        settings.addWidget(self.move_caption, 12, 1)
+        settings.addWidget(self.rotate_footprints, 13, 1)
+        settings.addWidget(self.rotate_caption, 14, 1)
         # A gap, so the line does not read as the caption above it.
-        settings.setRowMinimumHeight(14, SOURCE_GAP)
-        settings.addWidget(self.source, 15, 1)
+        settings.setRowMinimumHeight(15, SOURCE_GAP)
+        settings.addWidget(self.source, 16, 1)
         smooth = self.smooth_card.body
         smooth.addLayout(settings)
         smooth.addWidget(self.disclosure, 0, Qt.AlignmentFlag.AlignLeft)

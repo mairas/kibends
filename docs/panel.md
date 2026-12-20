@@ -58,7 +58,8 @@ once a second:
   12 of 1567 tracks, 3 of 210 vias, 2 footprints. A selection of
   footprints alone then has something to smooth; with Move footprints
   off, it reads as a selection with no tracks or vias.
-- **Whole board**: 1567 tracks, 210 vias (nothing selected).
+- **Whole board**: 1567 tracks, 210 vias (nothing selected). With Move
+  footprints on: 1567 tracks, 210 vias, footprints included.
 
 It also says when KiCad cannot be reached, has no board open, or is busy
 with an open tool or dialog. Smooth and Unhop are disabled until the
@@ -83,7 +84,7 @@ sign beside its arrow.
 | Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
 | Add free vias | on | Also move the unselected stitching vias within Attraction's range of a selected via or a selected track's copper ([Stitching vias](selection.md#stitching-vias)). Ignored, and disabled, while Attraction is 0, and in a whole-board run. |
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
-| Move footprints | off | Also move the selected footprints, or every footprint in a whole-board run, carrying the selected track ends on their pads. Locked footprints, and those kibends cannot carry, stay fixed. |
+| Move footprints | off | Also move the selected footprints, or every footprint in a whole-board run, carrying the selected track ends on their pads. Locked footprints, and those kibends cannot carry, stay fixed; the caption under it says so. |
 | Rotate footprints | on | Let moving footprints rotate as well as move, in steps of 0.1°. Off, every footprint keeps its orientation. A footprint whose `Kibends.Rotate` field is `false` keeps it either way. Ignored, and disabled, while Move footprints is off; the settings file still keeps its value. |
 
 The caption under Ground nets says how the nets were found. Typing in the

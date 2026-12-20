@@ -943,6 +943,23 @@ class TestFootprints:
 
         assert (c.fields.move_footprints, c.fields.rotate_footprints) == (False, True)
 
+    def test_the_whole_board_says_its_parts_are_included_while_they_move(
+        self,
+    ) -> None:
+        board = ten_tracks_four_vias()
+        c = opened(board).controller
+        reads = dict(board.reads)
+
+        c.edit(MOVING)
+
+        assert c.scope_line == Line(
+            "Whole board",
+            f": {TRACKS} tracks, {VIAS} vias, footprints included",
+        )
+        assert board.reads == reads
+        c.edit(PanelFields())
+        assert c.scope_line == WHOLE_BOARD
+
     def test_a_selection_of_parts_names_them_while_they_move(self) -> None:
         c = opened(two_parts()).controller
 
