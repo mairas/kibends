@@ -157,8 +157,8 @@ gives under its key, else the default below.
 | `--equal-weight`, `--no-equal-weight` | off: tracks weigh by width | Weight by width, unchecked | `weight_by_width = false` |
 | `--allow-via-in-pad`, `--no-allow-via-in-pad` | off | Allow via in pad | `allow_via_in_pad` |
 | `--add-free-vias`, `--no-add-free-vias` | off (on in the panel) | Add free vias | `add_free_vias` |
-| `--move-footprints`, `--no-move-footprints` | off | none | `move_footprints` |
-| `--rotate-footprints`, `--no-rotate-footprints` | on | none | `rotate_footprints` |
+| `--move-footprints`, `--no-move-footprints` | off | Move footprints | `move_footprints` |
+| `--rotate-footprints`, `--no-rotate-footprints` | on | Rotate footprints | `rotate_footprints` |
 
 ### Clearances
 

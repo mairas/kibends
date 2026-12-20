@@ -15,7 +15,14 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from conftest import FakeBoard
 from loguru import logger
 from PySide6.QtCore import QCoreApplication, QMimeData, Qt
-from PySide6.QtGui import QColor, QFontMetricsF, QGuiApplication, QImage, QPalette
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QFontMetricsF,
+    QGuiApplication,
+    QImage,
+    QPalette,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -36,11 +43,14 @@ from test_panel_controller import (
     move,
 )
 from test_panel_probe import prober, ten_tracks_four_vias
+from test_present import part, report
 
 from kibends.optimize import Progress
 from kibends.panel.controller import (
     FREE_VIAS_CAPTION,
     MINUS,
+    MOVE_FOOTPRINTS_OFF,
+    ROTATE_FOOTPRINTS_CAPTION,
     SETTINGS_TIP,
     Graph,
     Operation,
@@ -340,6 +350,8 @@ class TestLayout:
             w.weight_by_width,
             w.free_vias,
             w.via_in_pad,
+            w.move_footprints,
+            w.rotate_footprints,
             w.disclosure,
             w.edits[Field.REPULSION],
             w.edits[Field.RANGE],
@@ -460,6 +472,69 @@ class TestEditing:
         assert not w.free_vias.isEnabled()
         assert w.free_vias.isChecked()
         assert w.free_vias_caption.text() == "Ignored while Attraction is 0"
+
+    def test_move_footprints_is_off_without_advanced_and_on_reaches_the_run(
+        self, window: Make
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+        assert not w.move_footprints.isChecked()
+        assert w.move_footprints.isVisible()
+        assert not w.advanced.isVisible()
+
+        w.move_footprints.click()
+        w.smooth_button.click()
+        settle()
+
+        assert w.move_footprints.accessibleName() == "Move footprints"
+        assert w.move_footprints.toolTip() and w.move_footprints.accessibleDescription()
+        assert w.controller.fields == PanelFields(move_footprints=True)
+        (options,) = run.options
+        assert options.move_footprints and options.rotate_footprints
+
+    def test_rotate_footprints_is_greyed_while_move_footprints_is_off(
+        self, window: Make
+    ) -> None:
+        run = Scripted()
+        w = window(run)
+        assert w.rotate_footprints.isVisible() and w.rotate_caption.isVisible()
+        assert not w.rotate_footprints.isEnabled()
+        assert w.rotate_footprints.isChecked()
+        assert w.rotate_caption.text() == MOVE_FOOTPRINTS_OFF
+
+        w.move_footprints.click()
+
+        assert w.rotate_footprints.isEnabled()
+        assert w.rotate_caption.text() == ROTATE_FOOTPRINTS_CAPTION
+        assert w.rotate_footprints.accessibleName() == "Rotate footprints"
+        assert w.rotate_footprints.toolTip()
+        assert w.rotate_footprints.accessibleDescription()
+        w.rotate_footprints.click()
+        w.smooth_button.click()
+        settle()
+        (options,) = run.options
+        assert options.move_footprints and not options.rotate_footprints
+
+    def test_the_footprint_captions_fit_on_one_line(self, window: Make) -> None:
+        w = window(Scripted())
+        metrics = QFontMetrics(w.rotate_caption.font())
+
+        for text in (MOVE_FOOTPRINTS_OFF, ROTATE_FOOTPRINTS_CAPTION):
+            assert metrics.horizontalAdvance(text) <= w.rotate_caption.width()
+
+    def test_the_moved_parts_lines_show_in_the_report_to_copy(
+        self, window: Make
+    ) -> None:
+        moved = report(footprints=(part(moved=True),))
+        w = window(Scripted(outcome=moved))
+        w.move_footprints.click()
+
+        w.smooth_button.click()
+        settle()
+
+        assert w.report.detail.isVisible() and w.report.copy.isVisible()
+        assert w.report.detail.toPlainText().startswith("Footprint R1 moved by ")
+        assert "1 footprint" in texts(w.report)
 
     def test_weight_by_width_is_on_and_shown_without_advanced(
         self, window: Make
@@ -678,10 +753,13 @@ class TestEditing:
                 and not w.weight_by_width.isEnabled()
                 and not w.via_in_pad.isEnabled()
                 and not w.free_vias.isEnabled()
+                and not w.move_footprints.isEnabled()
+                and not w.rotate_footprints.isEnabled()
                 and not w.restore.isEnabled()
             )
 
         run.during = during
+        w.move_footprints.click()
         w.smooth_button.click()
         settle()
 
@@ -704,9 +782,10 @@ class TestSettingsLine:
         w = window(Scripted(), board=in_project(tmp_path, "repulsion = 2\n"))
 
         assert w.smooth_card.content.isAncestorOf(w.source)
-        assert top(w, w.via_in_pad_caption) < top(w, w.source)
+        assert top(w, w.via_in_pad_caption) < top(w, w.move_footprints)
+        assert top(w, w.rotate_caption) < top(w, w.source)
         assert top(w, w.source) < top(w, w.disclosure)
-        assert left(w, w.source) == left(w, w.via_in_pad_caption)
+        assert left(w, w.source) == left(w, w.rotate_caption)
         assert w.source.text() == f"From {SETTINGS_FILE}"
         assert w.source.toolTip() == SETTINGS_TIP
         assert w.edits[Field.REPULSION].text() == "2"
@@ -724,6 +803,25 @@ class TestSettingsLine:
 
         (options,) = run.options
         assert options.move_footprints and not options.rotate_footprints
+
+    def test_a_file_that_moves_footprints_ticks_the_switch(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        text = "move_footprints = true\nrotate_footprints = false\n"
+        w = window(Scripted(), board=in_project(tmp_path, text))
+
+        assert w.move_footprints.isChecked()
+        assert not w.rotate_footprints.isChecked()
+        assert w.rotate_footprints.isEnabled()
+
+    def test_ticking_move_footprints_differs_from_the_file(
+        self, window: Make, tmp_path: Path
+    ) -> None:
+        w = window(Scripted(), board=in_project(tmp_path, "repulsion = 2\n"))
+
+        w.move_footprints.click()
+
+        assert w.source.accessibleDescription() == f"Differs from {SETTINGS_FILE}"
 
     def test_its_text_is_its_accessible_description(
         self, window: Make, tmp_path: Path
