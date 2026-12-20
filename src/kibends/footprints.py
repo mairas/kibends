@@ -22,9 +22,11 @@ the report:
   texts, pads, shapes and 3D models), such as a zone, a rule area, a text
   box or a kind kipy cannot read; copper text, which KiCad renders, the dedicated
   fields on a copper layer included; a shape on the board's edge layer,
-  which would move the board's outline; or a drilled pad.
-- It holds no copper, or copper kibends does not model, such as a bezier
-  copper shape, which the snapshot reads no copper for.
+  which would move the board's outline.
+- It holds no copper, as a footprint of unplated holes alone, on the
+  layers read, or copper kibends does not model, such as a bezier copper
+  shape, which the snapshot reads no copper for. Its pads' holes, plated
+  or not, move with it (`optimize.wall_outline`).
 - A chain whose end it would carry stays as drawn, being a group's, or
   holds a coupled section of a diff pair, whose ends the
   optimizer carries none of (`pair_layout.coupled_chains`).
@@ -149,12 +151,11 @@ def movable_footprints(
         chains,
         [v for v in vias if not may_move(v, nets)],
     )
-    pads = {p.id: p for snapshot in snapshots.values() for p in snapshot.pads}
     judged = Judged([], [])
     for fp in footprints:
         carried = ends[fp.id]
         reason = (
-            _own_reason(fp, pads, snapshots)
+            _own_reason(fp, snapshots)
             or _carried_reason(carried, chains, coupled)
             or _touch_reason(_strangers(fp, carried, chains, snapshots, pieces, joins))
         )
@@ -280,9 +281,7 @@ def _shapes(fp: Footprint, snapshot: LayerSnapshot) -> list[Graphic]:
     return [g for g in snapshot.graphics if g.owner == fp.id and g.id in fp.shape_ids]
 
 
-def _own_reason(
-    fp: Footprint, pads: Mapping[str, Pad], snapshots: Mapping[str, LayerSnapshot]
-) -> str | None:
+def _own_reason(fp: Footprint, snapshots: Mapping[str, LayerSnapshot]) -> str | None:
     """Why `fp` stays fixed whatever touches it, or None: what holds it, or
     what it holds that kibends cannot carry."""
     if fp.locked:
@@ -299,12 +298,12 @@ def _own_reason(
     edge = [i for i, layer in fp.shape_layers.items() if layer == EDGE_LAYER]
     if edge:
         return f"it holds shape {', '.join(edge)} on {EDGE_LAYER}"
-    drilled = [pads[i].name for i in fp.pad_ids if i in pads and pads[i].drill > 0]
-    if drilled:
-        named = "pad" if len(drilled) == 1 else "pads"
-        verb = "is" if len(drilled) == 1 else "are"
-        return f"{named} {', '.join(drilled)} {verb} drilled"
-    if not fp.copper_layers:
+    pad_copper = any(
+        p.owner == fp.id and p.shape is not None and not p.shape.is_empty
+        for s in snapshots.values()
+        for p in s.pads
+    )
+    if not pad_copper and not fp.shape_ids:
         return "it holds no copper"
     read = {g.id for s in snapshots.values() for g in s.graphics if g.owner == fp.id}
     unread = [i for i in fp.shape_ids if i not in read]

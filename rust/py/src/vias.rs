@@ -89,9 +89,11 @@ impl ViaPairs {
     /// The moving `vias`, each a ground via or not and spreading or not,
     /// with its netclass clearance and zones, keeping the distances `apart` gives from each
     /// other; the `statics`, each a ground via or not with its netclass
-    /// clearance; and the plated through-hole pads standing still, by
-    /// their centres, drill diameters, slots (`pairs::PairPad::slot`),
-    /// nets, whether each is on a ground net and their netclass clearances.
+    /// clearance; and the plated through-hole pads, by their centres, drill
+    /// diameters, slots (`pairs::PairPad::slot`), nets, whether each is on
+    /// a ground net, their netclass clearances and, for a pad that moves
+    /// with its footprint, the problem's member of its hole's wall and that
+    /// ring as drawn (`pairs::Carrier`), None for one standing still.
     #[new]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -110,6 +112,7 @@ impl ViaPairs {
         pad_nets: Vec<String>,
         pad_grounds: Vec<bool>,
         pad_clearances: Vec<f64>,
+        pad_carriers: Vec<Option<PadCarrier>>,
         params: Params,
         hole_clearance: f64,
         hole_to_hole: f64,
@@ -133,7 +136,17 @@ impl ViaPairs {
             pad_nets.len(),
             pad_grounds.len(),
             pad_clearances.len(),
+            pad_carriers.len(),
         ])?;
+        let carriers = pad_carriers
+            .into_iter()
+            .map(|c| {
+                c.map(|(member, ring)| {
+                    let ring: Vec<V2> = ring.into_iter().map(|(x, y)| V2::new(x, y)).collect();
+                    pairs::Carrier::new(member, &ring)
+                })
+            })
+            .collect::<Vec<_>>();
         let pads = pad_positions
             .into_iter()
             .zip(pad_drills)
@@ -141,14 +154,18 @@ impl ViaPairs {
             .zip(pad_nets)
             .zip(pad_grounds)
             .zip(pad_clearances)
+            .zip(carriers)
             .map(
-                |((((((x, y), drill), (dx, dy)), net), ground), clearance)| pairs::PairPad {
-                    position: V2::new(x, y),
-                    drill,
-                    slot: V2::new(dx, dy),
-                    net,
-                    ground,
-                    clearance,
+                |(((((((x, y), drill), (dx, dy)), net), ground), clearance), carrier)| {
+                    pairs::PairPad {
+                        position: V2::new(x, y),
+                        drill,
+                        slot: V2::new(dx, dy),
+                        net,
+                        ground,
+                        clearance,
+                        carrier,
+                    }
                 },
             )
             .collect();
@@ -187,21 +204,39 @@ impl ViaPairs {
         self.inner.paired().to_vec()
     }
 
-    /// The term's value with the problem's vias at (n, 2) `positions`, and
+    /// The term's value with the problem's vias at (n, 2) `positions` and
+    /// its members at `polylines`, which a carried pad's wall needs, and
     /// its gradient at each via's centre, every via weighing 1
     /// (`kibends_core::vias::pairs::ViaPairs::weighted_energy`).
+    #[pyo3(signature = (positions, polylines = None))]
     fn energy<'py>(
         &self,
         py: Python<'py>,
         positions: PyReadonlyArray2<'_, f64>,
+        polylines: Option<Vec<PyReadonlyArray2<'_, f64>>>,
     ) -> PyResult<(f64, Points<'py>)> {
         let positions = points_of(&positions)?;
         same_lengths(&[positions.len(), self.inner.via_count()])?;
+        let lines = polylines
+            .unwrap_or_default()
+            .iter()
+            .map(points_of)
+            .collect::<PyResult<Vec<Vec<V2>>>>()?;
+        if self.inner.carriers().any(|m| m >= lines.len()) {
+            return Err(PyValueError::new_err(
+                "a carried pad's wall is not among the polylines",
+            ));
+        }
+        let refs: Vec<&[V2]> = lines.iter().map(Vec::as_slice).collect();
         let ones = vec![1.0; positions.len()];
-        let (value, gradient) = self.inner.weighted_energy(&positions, &ones);
+        let (value, gradient, _) = self.inner.weighted_energy(&refs, &positions, &ones);
         Ok((value, vectors(py, &gradient)?))
     }
 }
+
+/// What carries a moving pad: the problem's member of its hole's wall and
+/// that ring as drawn (`pairs::Carrier`).
+type PadCarrier = (usize, Vec<(f64, f64)>);
 
 /// A carried chain end: its chain's index, whether it is the chain's last
 /// point, and its offset from the via's centre.
@@ -223,8 +258,12 @@ impl MovingVias {
     /// each with its netclass clearance, its zones, and the ends it
     /// carries, each a chain index and whether it is the chain's last
     /// point; and by net, the gap it keeps from the other net of its
-    /// diff pair.
+    /// diff pair. Each of `walls`, one per chain, None but for the wall of a
+    /// moving footprint's hole, is whether its hole is plated and its
+    /// number, which its walls on the other layers share
+    /// (`kibends_core::vias::moves::Hole`).
     #[new]
+    #[pyo3(signature = (nets, layers, widths, clearances, firsts, lasts, vias, via_clearances, zones, ends, hole_clearance, hole_to_hole, pair_gaps, walls = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         nets: Vec<String>,
@@ -240,7 +279,9 @@ impl MovingVias {
         hole_clearance: f64,
         hole_to_hole: f64,
         pair_gaps: HashMap<String, f64>,
+        walls: Option<Vec<Option<(bool, usize)>>>,
     ) -> PyResult<Self> {
+        let walls = walls.unwrap_or_else(|| vec![None; nets.len()]);
         let widths = floats_of(&widths);
         let clearances = floats_of(&clearances);
         let firsts = points_of(&firsts)?;
@@ -252,6 +293,7 @@ impl MovingVias {
             clearances.len(),
             firsts.len(),
             lasts.len(),
+            walls.len(),
         ])?;
         same_lengths(&[vias.len(), via_clearances.len(), zones.len(), ends.len()])?;
         if ends.iter().flatten().any(|&(chain, _)| chain >= nets.len()) {
@@ -265,6 +307,7 @@ impl MovingVias {
                 clearance: clearances[i],
                 first: firsts[i],
                 last: lasts[i],
+                wall: walls[i].map(|(plated, hole)| moves::Hole { plated, hole }),
             })
             .collect();
         let vias = vias
@@ -335,6 +378,12 @@ impl MovingVias {
     /// v's centre.
     fn rings(&self, v: usize) -> PyResult<Vec<(usize, f64)>> {
         Ok(self.inner.rings(index(v, self.inner.via_count(), "via")?))
+    }
+
+    /// The walls of via v's net's plated holes that only stop it, and how
+    /// far each keeps from v's centre.
+    fn stops(&self, v: usize) -> PyResult<Vec<(usize, f64)>> {
+        Ok(self.inner.stops(index(v, self.inner.via_count(), "via")?))
     }
 }
 

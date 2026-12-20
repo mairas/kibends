@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import cast
 
@@ -83,12 +83,15 @@ def judge(
     groups: Sequence[kbt.Group] = (),
     own_groups: Mapping[str, str] | None = None,
     unreadable_children: Mapping[str, list[any_pb2.Any]] | None = None,
+    shapeless: Collection[str] = (),
 ) -> tuple[Judged, list[Chain]]:
     """The selected footprints judged, and the selection's chains, read as
     a run reads them with every selected footprint a candidate: cut at the
     candidates' pads, which pin nothing, and at the selected vias that may
-    move. The rest is `FakeBoard`'s."""
+    move. The rest is `FakeBoard`'s, which gives the `shapeless` pads no
+    copper."""
     fake = FakeBoard(
+        shapeless=set(shapeless),
         selection=list(selection),
         tracks=list[kbt.Track | kbt.ArcTrack](tracks),
         vias=list(vias),
@@ -168,7 +171,28 @@ def stays(
     return reasons(judged)["R1"]
 
 
+def tht_pad() -> kbt.Pad:
+    """A plated through-hole pad 3 of net C at (5, 3), on both sides."""
+    return kipy_pad(
+        "R1-3",
+        "C",
+        5,
+        3,
+        layers=[BL.BL_F_Cu, BL.BL_B_Cu],
+        pad_type=PadType.PT_PTH,
+        drill=0.8,
+        number="3",
+    )
+
+
 class TestMovableFootprints:
+    def test_a_part_with_a_plated_through_hole_pad_moves(self) -> None:
+        fp = part(tht_pad())
+
+        judged, _ = judge([*route(), fp], tracks=route(), footprints=[fp])
+
+        assert [m.footprint.id for m in judged.movable] == ["R1"]
+
     def test_a_part_whose_two_tracks_are_selected_moves_carrying_their_ends(
         self, log: list[str]
     ) -> None:
@@ -304,19 +328,30 @@ class TestFixedFootprints:
 
         assert reason == "it holds copper shape curve, which kibends does not model"
 
-    def test_with_a_drilled_pad(self) -> None:
-        drilled = kipy_pad(
-            "R1-3",
-            "C",
+    def test_holding_only_an_unplated_hole(self) -> None:
+        hole = kipy_pad(
+            "H1-1",
+            "",
             5,
             3,
             layers=[BL.BL_F_Cu, BL.BL_B_Cu],
-            pad_type=PadType.PT_PTH,
-            drill=0.8,
-            number="3",
+            pad_type=PadType.PT_NPTH,
+            drill=1.0,
+        )
+        fp = kipy_footprint("H1", "H1", items=[hole], position=(5, 3))
+
+        judged, _ = judge(
+            [*route(), fp], tracks=route(), footprints=[fp], shapeless={"H1-1"}
         )
 
-        assert stays(drilled) == "pad R1:3 is drilled"
+        assert reasons(judged) == {"H1": "it holds no copper"}
+
+    def test_a_locked_through_hole_part_stays_for_its_lock(self) -> None:
+        fp = part(tht_pad(), locked=True)
+
+        judged, _ = judge([*route(), fp], tracks=route(), footprints=[fp])
+
+        assert reasons(judged) == {"R1": "it is locked"}
 
     def test_holding_copper_text(self) -> None:
         assert stays(kipy_text("logo", 5, 3)) == "it holds copper text 'logo' on F.Cu"

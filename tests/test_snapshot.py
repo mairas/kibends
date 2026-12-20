@@ -2483,7 +2483,11 @@ class TestFootprintRecords:
             "th": 0.8,
         }
 
-    def test_the_layers_its_copper_is_on_are_read(self) -> None:
+    def test_the_layers_its_copper_is_on_are_read_and_every_one_if_drilled(
+        self,
+    ) -> None:
+        # The drilled pad's hole runs through In2.Cu, where it has no
+        # copper.
         through = kipy_pad(
             "th",
             "A",
@@ -2504,7 +2508,7 @@ class TestFootprintRecords:
 
         assert read_footprints(fake).layers == {"F.Cu", "B.Cu"}
         fake.selection = [drilled]
-        assert read_footprints(fake).layers == {"F.Cu", "In1.Cu", "B.Cu"}
+        assert read_footprints(fake).layers == {"F.Cu", "In1.Cu", "In2.Cu", "B.Cu"}
 
     def test_a_field_on_a_copper_layer_is_copper_text(self) -> None:
         fp = part(

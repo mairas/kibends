@@ -3,7 +3,7 @@ result: the chains cut and carried at their pads, and the judges' fixed
 point (`run`)."""
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import NamedTuple, cast
 
@@ -13,6 +13,7 @@ import pytest
 from conftest import (
     NM_ROUNDING,
     PAD_HALF_SIZE,
+    PRESSED,
     FakeBoard,
     FakeKiCad,
     kipy_copper_zone,
@@ -28,9 +29,10 @@ from conftest import (
 )
 from kipy.geometry import Angle, PolygonWithHoles, Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer as BL
+from kipy.proto.board.board_types_pb2 import PadType
 from kipy.wrapper import Wrapper
 from shapely import affinity, relate_pattern
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 import kibends.run as pipeline
@@ -39,12 +41,13 @@ from kibends.chain import NM_PER_MM, Point2
 from kibends.energy import FloatArray
 from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
-from kibends.obstacles import COURTYARD_GAP, Obstacles
+from kibends.obstacles import COURTYARD_GAP, HOLE_CLEARANCE, Obstacles
 from kibends.optimize import BodyInput
 from kibends.pair_blocks import PairBlock
 from kibends.present import SmoothValues, smooth_options
 from kibends.results import BodyResult, ChainResult, RunResult
 from kibends.simplify import simplify_chains
+from kibends.vias import StaticPad
 
 FAST = OptimizerSettings(
     spacing=0.3, coarse_spacings=(), settled_change=0.003, burst_maxiter=30
@@ -96,11 +99,15 @@ def smooth(
     repulsion: float | None = None,
     bodies: list[Sequence[BodyInput]] | None = None,
     scope: pipeline.ScopeOption = pipeline.ScopeOption.SELECTION,
+    hole_clearance: float | None = None,
+    ground: tuple[str, ...] = (),
+    pads: list[Sequence[StaticPad]] | None = None,
 ) -> RunResult:
     """The optimizer's result of a dry run on `fake` in `scope`, moving the
     footprints with `move`, turning them with `turn`, with the weight of
-    `repulsion` where given; the bodies the optimizer was given go into
-    `bodies` where given."""
+    `repulsion`, the `hole_clearance` and the `ground` nets where given;
+    the bodies and the static pads the optimizer was given go into
+    `bodies` and `pads` where given."""
     results: list[RunResult] = []
 
     def kicad(**_options: object) -> FakeKiCad:
@@ -110,7 +117,12 @@ def smooth(
     monkeypatch.setattr(
         pipeline,
         "optimize_chains",
-        spying(pipeline.optimize_chains, results, [] if bodies is None else bodies),
+        spying(
+            pipeline.optimize_chains,
+            results,
+            [] if bodies is None else bodies,
+            [] if pads is None else pads,
+        ),
     )
     options = replace(
         smooth_options(SmoothValues(dry_run=True)),
@@ -118,6 +130,8 @@ def smooth(
         move_footprints=move,
         turn_footprints=turn,
         scope=scope,
+        hole_clearance=hole_clearance,
+        ground_nets=ground,
     )
     if repulsion is not None:
         options = replace(options, params=replace(options.params, repulsion=repulsion))
@@ -132,14 +146,16 @@ def spying[**P](
     real: Callable[P, RunResult],
     results: list[RunResult],
     bodies: list[Sequence[BodyInput]],
+    pads: list[Sequence[StaticPad]],
 ) -> Callable[P, RunResult]:
-    """`real`, keeping each result in `results` and the bodies it was given
-    in `bodies`."""
+    """`real`, keeping each result in `results`, the bodies it was given in
+    `bodies` and the static pads in `pads`."""
 
     def spy(*args: P.args, **kwargs: P.kwargs) -> RunResult:
         result = real(*args, **kwargs)
         results.append(result)
         bodies.append(cast(Sequence[BodyInput], kwargs.get("bodies", ())))
+        pads.append(cast(Sequence[StaticPad], kwargs.get("static_pads", ())))
         return result
 
     return spy
@@ -153,6 +169,8 @@ def board(
     vias: Sequence[kbt.Via] = (),
     zones: Sequence[kbt.Zone] = (),
     pad_shapes: Mapping[str, PolygonWithHoles] | None = None,
+    shapeless: Collection[str] = (),
+    layers: Sequence[BL.ValueType] = (BL.BL_F_Cu, BL.BL_B_Cu),
 ) -> FakeBoard:
     return FakeBoard(
         selection=list(selection),
@@ -161,6 +179,8 @@ def board(
         footprints=list(footprints),
         zones=list(zones),
         pad_shapes=dict(pad_shapes or {}),
+        shapeless=set(shapeless),
+        enabled_layers=list(layers),
     )
 
 
@@ -527,6 +547,28 @@ class TestFixedPoint:
         (pose,) = result.bodies
         assert pose != BodyResult(0.0, (0.0, 0.0))
 
+    def test_a_selection_of_a_part_with_no_copper_stays_committing_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fp = kipy_footprint("L1", "L1", items=[], position=(5, 0))
+        fake = board([fp], [], [fp])
+
+        def kicad(**_options: object) -> FakeKiCad:
+            return FakeKiCad(fake)
+
+        monkeypatch.setattr(pipeline.kipy, "KiCad", kicad)
+        options = replace(
+            smooth_options(SmoothValues()), settings=FAST, move_footprints=True
+        )
+
+        report = pipeline.run_smooth(options)
+
+        assert report.footprints == ()
+        assert report.fixed_footprints == (
+            pipeline.FixedFootprintReport("L1", "it holds no copper"),
+        )
+        assert not report.committed
+
 
 def test_a_moving_pad_keeps_out_of_a_rule_area_keeping_out_pads(
     monkeypatch: pytest.MonkeyPatch,
@@ -551,6 +593,227 @@ def test_a_moving_pad_keeps_out_of_a_rule_area_keeping_out_pads(
 
     assert pads_in_area([]) > 0.01
     assert pads_in_area([keepout]) <= NM_ROUNDING
+
+
+THT_DRILL = 0.3
+"""mm, the drill of `tht_part`'s pads, within the fake board's pads."""
+
+
+def tht_part(*items: Wrapper, drill: float = THT_DRILL) -> kbt.FootprintInstance:
+    """`part` with plated through-hole pads on F.Cu and B.Cu, of `drill`,
+    holding `items` too."""
+    return kipy_footprint(
+        "R1",
+        "R1",
+        items=[
+            *(
+                kipy_pad(
+                    f"R1-{n}",
+                    net,
+                    *at,
+                    layers=(BL.BL_F_Cu, BL.BL_B_Cu),
+                    pad_type=PadType.PT_PTH,
+                    drill=drill,
+                    number=str(n),
+                )
+                for n, (net, at) in enumerate((("A", LEFT), ("B", RIGHT)), start=1)
+            ),
+            *items,
+        ],
+        position=(5, OFF),
+    )
+
+
+def hole(pose: BodyResult, at: Point2, drill: float) -> BaseGeometry:
+    """The round hole of `drill` at `at`, moved by `pose`."""
+    return moved(pose, Point(at).buffer(drill / 2, quad_segs=64))
+
+
+class TestThroughHoleParts:
+    def test_its_tracks_follow_it_on_the_layer_each_is_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tracks = [
+            kipy_track("a", "A", (0, 0), LEFT),
+            kipy_track("b", "B", RIGHT, (10, 0), layer=BL.BL_B_Cu),
+        ]
+        fp = tht_part()
+
+        result = smooth(monkeypatch, board([*tracks, fp], tracks, [fp]))
+
+        (pose,) = result.bodies
+        assert image(pose, LEFT)[1] < OFF - 0.3
+        (_, a_end), (b_start, _) = ends(result)
+        assert near(a_end, image(pose, LEFT))
+        assert near(b_start, image(pose, RIGHT))
+
+    def test_a_pad_s_outline_fills_its_drill(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # KiCad may give a plated pad's copper with its drill as a hole.
+        x, y = LEFT
+        drilled = kipy_rect(x - 0.4, y - 0.4, x + 0.4, y + 0.4)
+        h = THT_DRILL / 2
+        drilled.add_hole(kipy_rect(x - h, y - h, x + h, y + h).outline)
+        fp = tht_part()
+        given: list[Sequence[BodyInput]] = []
+
+        smooth(
+            monkeypatch,
+            board([*route(), fp], route(), [fp], pad_shapes={"R1-1": drilled}),
+            bodies=given,
+        )
+
+        outlines = [o for o in given[0][0].outlines if o.description == "pad R1:1"]
+        assert {o.layer for o in outlines} == {"F.Cu", "B.Cu"}
+        for o in outlines:
+            assert isinstance(o.geometry, Polygon)
+            assert not o.geometry.interiors
+
+    def test_its_holes_keep_their_clearance_on_a_layer_with_no_track_of_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A track of net C on In1.Cu, where the pads have no copper, runs
+        # where the route would pull the holes.
+        inner = kipy_track("c", "C", (3, 0), (7, 0), layer=BL.BL_In1_Cu)
+        fp = tht_part()
+        layers = (BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_B_Cu)
+
+        result = smooth(
+            monkeypatch, board([*route(), fp], [*route(), inner], [fp], layers=layers)
+        )
+
+        (pose,) = result.bodies
+        gap = min(
+            hole(pose, at, THT_DRILL).distance(track_copper(inner))
+            for at in (LEFT, RIGHT)
+        )
+        assert gap >= HOLE_CLEARANCE - NM_ROUNDING
+
+    def test_a_part_with_a_mounting_hole_moves_the_hole_keeping_its_clearance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The unplated hole lies above the pads, below a track of pad 1's
+        # net that the route would pull it across. Without repulsion, which
+        # would hold it well away, the pull presses it against the hole
+        # clearance.
+        at = (5.0, OFF - 0.8)
+        drill = 0.6
+        mount = kipy_pad(
+            "R1-3",
+            "",
+            *at,
+            layers=(BL.BL_F_Cu, BL.BL_B_Cu),
+            pad_type=PadType.PT_NPTH,
+            drill=drill,
+            number="",
+        )
+        above = kipy_track("u", "A", (4, -0.7), (6, -0.7))
+        fp = part(mount)
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), fp], [*route(), above], [fp], shapeless={"R1-3"}),
+            repulsion=0.0,
+        )
+
+        (pose,) = result.bodies
+        assert pose.translation[1] < -0.1
+        gap = hole(pose, at, drill).distance(track_copper(above))
+        assert HOLE_CLEARANCE - NM_ROUNDING <= gap < HOLE_CLEARANCE + PRESSED
+
+    def test_a_pad_in_a_zone_on_one_layer_is_held_there_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The zone of net A on F.Cu reaches pad 1's lower edge only: the
+        # straight route would pull the pad up out of it.
+        region = box(3.5, OFF + 0.1, 4.9, OFF + 1)
+        zone = kipy_copper_zone("plane", "A", kipy_rect(*region.bounds), [BL.BL_F_Cu])
+        fp = tht_part()
+        given: list[Sequence[BodyInput]] = []
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), fp], route(), [fp], zones=[zone]),
+            bodies=given,
+        )
+
+        (pose,) = result.bodies
+        assert region.intersection(moved(pose, square(LEFT))).area > 0
+        held = {
+            o.layer: o.stops is not None
+            for o in given[0][0].outlines
+            if o.description == "pad R1:1"
+        }
+        assert held == {"F.Cu": True, "B.Cu": False}
+
+    def test_a_part_whose_hole_starts_inside_a_clearance_stays(
+        self, monkeypatch: pytest.MonkeyPatch, log: list[str]
+    ) -> None:
+        # Pad 1's copper lies beyond its clearance of the track of net C,
+        # its hole within the hole clearance of it.
+        clearance = 0.6
+        drill = 0.4
+        reach = drill / 2 + clearance - 0.05 + 0.125
+        assert reach > PAD_HALF_SIZE + 0.2 + 0.125
+        above = kipy_track("u", "C", (3, OFF - reach), (5, OFF - reach))
+        fp = tht_part(drill=drill)
+
+        result = smooth(
+            monkeypatch,
+            board([*route(), fp], [*route(), above], [fp]),
+            hole_clearance=clearance,
+        )
+
+        assert result.bodies == ()
+        (line,) = [r for r in fixed_lines(log) if "Footprint R1 " in r]
+        assert "its hole starts inside a clearance at" in line
+        assert "hole of pad R1:1" in line
+
+    def test_a_ground_via_pairs_with_its_ground_pad_where_its_hole_moves(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Pad 1 of the moving part and the pad of J1, which stays, are of
+        # the ground net A, which the moving via is of.
+        via = kipy_via("v", "A", 2, 0)
+        still = kipy_footprint(
+            "J1",
+            "J1",
+            items=[
+                kipy_pad(
+                    "J1-1",
+                    "A",
+                    8,
+                    3,
+                    layers=(BL.BL_F_Cu, BL.BL_B_Cu),
+                    pad_type=PadType.PT_PTH,
+                    drill=THT_DRILL,
+                )
+            ],
+            position=(8, 3),
+        )
+        fp = tht_part()
+        given: list[Sequence[BodyInput]] = []
+        pads: list[Sequence[StaticPad]] = []
+
+        smooth(
+            monkeypatch,
+            board([*route(), via, fp], route(), [fp, still], vias=[via]),
+            ground=("A",),
+            bodies=given,
+            pads=pads,
+        )
+
+        assert [p.position for p in pads[0]] == [(8.0, 3.0)]
+        paired = [
+            o.wall.pair
+            for o in given[0][0].outlines
+            if o.wall is not None and o.description == "hole of pad R1:1"
+        ]
+        assert len(paired) == 2
+        (pair,) = [p for p in paired if p is not None]
+        assert pair.ground
+        assert pair.position == LEFT
 
 
 class TestPadRules:

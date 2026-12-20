@@ -121,7 +121,9 @@ around each burst, the guard and, through a fake KiCad, simplifying.
   off its route with a track and a pad of other nets in range
   (`scenarios.part_in_route`), turning and with its turn held; a QFN-48,
   0.25 x 0.8 mm pads at 0.5 mm pitch around an exposed pad, drawn off the
-  centre and the angle its 48 fanned-out chains pull it to; two 0603s, and
+  centre and the angle its 48 fanned-out chains pull it to; a 2x8
+  through-hole header at 2.54 mm pitch, its holes' walls among its
+  outlines, drawn so off its 16 fanned-out chains' pull; two 0603s, and
   PASSIVES of them, chained pad to pad along a route, drawn off it and
   turned; and WHOLE_ROWS routes of WHOLE_COLUMNS two-pad parts with
   courtyards, chained so along each and drawn off it unturned, run end to
@@ -2067,6 +2069,58 @@ def qfn(*, fixed: bool) -> BodiesScenario:
     return BodiesScenario("qfn", chains, bodies, drawn=() if fixed else (tuple(pads),))
 
 
+HEADER_COLUMNS = 8
+HEADER_PITCH = 2.54
+"""A header's pins in each of its two rows, and their pitch, mm."""
+HEADER_AT = (0.4, -0.3)
+HEADER_TURN = 4.0
+"""Where a header is drawn and how far it is turned, degrees, off where
+its chains pull it."""
+HEADER_REACH = 8.0
+"""How far beyond a header's rows its chains end, mm."""
+HEADER_SPREAD = 1.5
+"""How much its chains fan out along the rows, as a factor of each pin's
+offset."""
+HEADER_BOARD = (
+    (-16.0, -13.0),
+    (16.0, -13.0),
+    (16.0, 13.0),
+    (-16.0, 13.0),
+    (-16.0, -13.0),
+)
+"""The header case's board outline."""
+
+
+def header(*, fixed: bool) -> BodiesScenario:
+    """A through-hole header of two rows of HEADER_COLUMNS plated pins at
+    HEADER_PITCH, each of its own net, at HEADER_AT turned HEADER_TURN
+    degrees, and from each pin a chain out from its row to a far end
+    fanned out about the board's origin, so that the chains pull the
+    header there unturned. With `fixed` its copper is static and no body."""
+    first = -(HEADER_COLUMNS - 1) / 2 * HEADER_PITCH
+    pads: list[snapshot.Pad] = []
+    fars: list[Point2] = []
+    for side, k in itertools.product((-1.0, 1.0), range(HEADER_COLUMNS)):
+        at = (first + k * HEADER_PITCH, side * HEADER_PITCH / 2)
+        pads.append(
+            scenarios.tht_pad(
+                f"J1-{len(pads) + 1}", f"H{len(pads)}", HEADER_AT, HEADER_TURN, at
+            )
+        )
+        fars.append((HEADER_SPREAD * at[0], side * HEADER_REACH))
+    board_snapshot = scenarios.body_board(pads, outline=HEADER_BOARD)
+    board = BodyBoard.of(board_snapshot, () if fixed else [p.id for p in pads])
+    chains = tuple(
+        board.chain(f"pin {k}", pad.net, pad.position, far)
+        for k, (pad, far) in enumerate(zip(pads, fars, strict=True))
+    )
+    ends = tuple(ChainEnd(k, False) for k in range(len(chains)))
+    bodies = () if fixed else (board.body("J1", pads, ends),)
+    return BodiesScenario(
+        "header", chains, bodies, drawn=() if fixed else (tuple(pads),)
+    )
+
+
 def chained_passives(count: int, *, fixed: bool) -> BodiesScenario:
     """`count` 0603 parts in a row along the route from (0, 0), each
     PASSIVE_PITCH from the last, drawn PASSIVE_OFFSET off the route and
@@ -2189,6 +2243,11 @@ def scenario_body_cases() -> dict[str, tuple[Callable[[], BodiesScenario], str |
         "QFN-48 fanned out, turning": (
             partial(qfn, fixed=False),
             "QFN-48 fanned out, fixed",
+        ),
+        "2x8 header fanned out, fixed": (partial(header, fixed=True), None),
+        "2x8 header fanned out, moving": (
+            partial(header, fixed=False),
+            "2x8 header fanned out, fixed",
         ),
         "two 0603s joined, fixed": (partial(chained_passives, 2, fixed=True), None),
         "two 0603s joined, moving": (

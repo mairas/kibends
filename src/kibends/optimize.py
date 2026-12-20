@@ -50,6 +50,19 @@ rigid motion of the board frame, fitted from its drawn to its final
 outlines (`results.BodyResult`). Footprint copper takes no attraction,
 which pulls only between vias and plated through-hole pads.
 
+Each hole a body carries is an outline of it too, its wall on each copper
+layer (`wall_outline`, `members.Wall`): a ring of no width around the
+hole, the hole as a capsule, round or slotted, drawn just outside it, so
+that what keeps clear of the ring keeps clear of the hole. It keeps a
+via's hole's rules alone, the hole clearance from copper of every net but
+of its own where it is plated, and hole-to-hole from every other hole,
+counted on the first copper layer alone: the holes standing still are in
+its field there, a plated one of its net only stopping it, the other
+walls see it there, those of its net too, and a moving via sees each hole
+once, on the first layer of it the via reaches, a plated one of its net
+only stopping it (`via_moves.MovingVias.stops`). The checks judge a wall
+as any outline, what lies wholly inside the hole included.
+
 A body's courtyard on each side is an outline of it too
 (`courtyard_outline`), on its courtyard layer, which holds no copper and
 which no via reaches, of a net of its footprint's own: so it sees the
@@ -76,7 +89,7 @@ from typing import NamedTuple, cast
 import numpy as np
 import shapely
 from loguru import logger
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.geometry.polygon import orient
 
@@ -90,7 +103,7 @@ from kibends.bursts import (
     ScaledObjective,
     run_burst,
 )
-from kibends.chain import NM_PER_MM
+from kibends.chain import NM_PER_MM, Point2
 from kibends.energy import (
     BoolArray,
     EnergyParams,
@@ -110,6 +123,7 @@ from kibends.inside import (
 from kibends.members import (
     Member,
     RigidOutline,
+    Wall,
     body_of,
     core_members,
     positions_array,
@@ -138,7 +152,7 @@ from kibends.results import (
     ViaResult,
 )
 from kibends.seen import Seen, ViaSight
-from kibends.snapshot import Courtyard, ViaZone
+from kibends.snapshot import Courtyard, Pad, PadKind, ViaZone
 from kibends.via_moves import FreeDistances, MovingVias
 from kibends.via_pairs import ViaPairs
 from kibends.vias import ChainEnd, StaticPad, StaticVia, ViaInput
@@ -285,11 +299,16 @@ class Outline:
     """The range its repulsion falls off over, mm, against its field and
     the other members alike, at the run's weight; None for the run's
     (`EnergyParams.falloff_range`). A courtyard's is COURTYARD_RANGE."""
+    wall: Wall | None = None
+    """For the wall of a hole (`wall_outline`), its rule; None for copper
+    or a courtyard."""
 
     @property
     def stops(self) -> ObstacleField | None:
         """What only stops it, without repelling it: the outside of where
-        its `zones` connect it on its layer."""
+        its `zones` connect it on its layer, or a wall's stops."""
+        if self.wall is not None:
+            return self.wall.stops
         return containment(self.zones, self.layer)
 
     @property
@@ -324,6 +343,60 @@ def courtyard_outline(courtyard: Courtyard, field: ObstacleField) -> Outline:
         COURTYARD_GAP,
         field,
         falloff_range=COURTYARD_RANGE,
+    )
+
+
+HOLE_ERROR = 0.005
+"""How far outside its hole, at most, a wall's ring is drawn, mm: the
+5 µm KiCad draws round shapes as polygons within. The ring's edges touch
+the hole, so it keeps clear by that much more than the rules ask at
+most."""
+
+
+def wall_geometry(ends: tuple[Point2, Point2], drill: float) -> BaseGeometry:
+    """The polygon a wall rings: the capsule `drill` wide around the
+    segment between `ends` (`snapshot.Pad.hole_ends`), a disc for a round
+    drill, drawn with each edge touching it from outside, no point further
+    than HOLE_ERROR from it."""
+    radius = drill / 2
+    step = math.acos(radius / (radius + HOLE_ERROR))
+    quad_segs = max(1, math.ceil(math.pi / (4 * step)))
+    outer = radius / math.cos(math.pi / (4 * quad_segs))
+    a, b = ends
+    core = Point(a) if a == b else LineString([a, b])
+    return core.buffer(outer, quad_segs=quad_segs)
+
+
+def wall_outline(
+    pad: Pad,
+    net: str,
+    layer: str,
+    field: ObstacleField,
+    *,
+    hole_clearance: float,
+    hole_to_hole: float | None,
+    stops: ObstacleField | None = None,
+    pair: StaticPad | None = None,
+) -> Outline:
+    """The wall of `pad`'s hole on `layer` as an outline its body carries,
+    of `net`, its pad's for a plated hole, else its own
+    (`obstacles.hole_net`), in `field`
+    (`obstacles.build_wall_obstacles`): keeping `hole_clearance` from
+    copper, and `hole_to_hole` from the other holes where given, on the one
+    layer that counts them, stopped there by `stops`
+    (`obstacles.build_wall_stops`) and carrying `pair`, the pad as the
+    pairwise via term takes it, where it takes part (`members.Wall.pair`)."""
+    ends = pad.hole_ends
+    return Outline(
+        f"hole of pad {pad.name}",
+        net,
+        layer,
+        wall_geometry(ends, pad.drill),
+        hole_clearance,
+        field,
+        wall=Wall(
+            pad.kind is not PadKind.NPTH, ends, pad.drill, hole_to_hole, stops, pair
+        ),
     )
 
 
@@ -370,12 +443,16 @@ def rigid_outlines(
     other net of its diff pair, but where its pad's own clearance replaces
     it, and a pad's stopped by its net's vias standing still unless
     `allow_via_in_pad`. A pad's rings share their pad's number, its
-    outline's place among the bodies' outlines."""
+    outline's place among the bodies' outlines, and a hole's walls their
+    hole's, by its body and ends in the order first met."""
     rigid: list[RigidOutline] = []
+    holes: dict[tuple[int, tuple[Point2, Point2]], int] = {}
     numbered = (
         (b, outline) for b, body in enumerate(bodies) for outline in body.outlines
     )
     for n, (b, outline) in enumerate(numbered):
+        wall = outline.wall
+        hole = None if wall is None else holes.setdefault((b, wall.ends), len(holes))
         stops = outline.stops
         own_net = outline.own_net if outline.pad and not allow_via_in_pad else None
         pad = n if outline.pad else None
@@ -383,7 +460,7 @@ def rigid_outlines(
         gap = pair_gaps.get(outline.net)
         pair = (
             None
-            if outline.own_clearance or other is None or gap is None
+            if outline.own_clearance or wall is not None or other is None or gap is None
             else (other, gap)
         )
         for ring in outline.rings:
@@ -407,6 +484,8 @@ def rigid_outlines(
                     own_net=own_net,
                     pad=pad,
                     falloff_range=outline.falloff_range,
+                    wall=wall,
+                    hole=hole,
                 )
             )
     return rigid
@@ -1204,6 +1283,7 @@ def _problem_via(vias: MovingVias, v: int) -> _Via:
         tuple((e.chain, e.index, e.offset) for e in vias.ends[v]),
         dict(vias.rings(v)),
         apart,
+        vias.stops(v),
     )
 
 
@@ -1222,6 +1302,9 @@ class _Via:
     apart: Mapping[int, float]
     """The other vias it keeps clear of, and how far apart their centres
     keep."""
+    stops: Mapping[int, float]
+    """The walls of its net's plated holes that only stop it, and how far
+    each keeps from its centre (`via_moves.MovingVias.stops`)."""
 
 
 def junctions(chains: Sequence[ChainInput]) -> list[list[End]]:
@@ -1320,6 +1403,7 @@ class _Problem:
             for s in static_vias
             if any(s.via.shares_layer(via.given.via) for via in vias)
         ]
+        first_rigid = len(chains) + len(sections)
         pairs = ViaPairs(
             [via.given for via in vias],
             [via.apart for via in vias],
@@ -1328,6 +1412,11 @@ class _Problem:
             hole_clearance=hole_clearance,
             hole_to_hole=hole_to_hole,
             pads=static_pads,
+            carried=[
+                (i, m.centreline.points, m.wall.pair)
+                for i, m in enumerate(rigid, start=first_rigid)
+                if m.wall is not None and m.wall.pair is not None
+            ],
         )
         self.pairs = None if pairs.empty else pairs
         """The pairwise term (`via_pairs`); None without a pair, so that
@@ -1340,7 +1429,6 @@ class _Problem:
             [(e.chain, -1 if e.last else 0) for e in body.ends] for body in bodies
         ]
         """Per body, the chain ends it carries: the member and 0 or -1."""
-        first_rigid = len(chains) + len(sections)
         self.outlines: list[list[int]] = [[] for _ in bodies]
         """Per body, its rigid outlines by member."""
         for i, outline in enumerate(rigid, start=first_rigid):
@@ -1379,7 +1467,7 @@ class _Problem:
             ],
             count,
         )
-        self.via_stop = ViaSight([{} for _ in vias], own_net, count)
+        self.via_stop = ViaSight([dict(via.stops) for via in vias], own_net, count)
         # A via may not cover a body's pad of its net, as a static pad.
         own_pads = [
             {}

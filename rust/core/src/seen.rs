@@ -5,7 +5,8 @@
 //! rule with sparse exceptions (`Seen`). By the rule it sees every edge, on
 //! its layer, of a track of a net it does not ignore, inflated by the
 //! distance the two kinds keep, a kind being a width and a clearance
-//! (`Seen::table`), but none of a rigid member of its own body. A chain
+//! (`Seen::table`), where the two kinds keep any, but none of a rigid
+//! member of its own body. A chain
 //! ignores its own net and the other net of its diff pair, a coupled
 //! section its two nets, and a rigid member whose diff pair keeps a gap
 //! narrower than the clearance (`members::Rigid::pair`) the other net of
@@ -190,7 +191,10 @@ pub(crate) struct SeenLayer {
 /// and one search per layer that answers every member on it.
 #[derive(Clone, Debug)]
 pub struct Seen {
-    table: Vec<Vec<f64>>,
+    /// How far apart two kinds keep, None where the rule keeps them none,
+    /// as two walls of holes on a layer that does not count holes
+    /// (`members::Wall`).
+    table: Vec<Vec<Option<f64>>>,
     /// Each member's largest inflation.
     within: Vec<f64>,
     pub(crate) layers: Vec<SeenLayer>,
@@ -272,11 +276,11 @@ fn largest(values: impl IntoIterator<Item = f64>, empty: f64) -> f64 {
 impl Seen {
     /// The members as `viewers` and their `exceptions`, in order, seeing
     /// the `tracks`, two tracks of kinds k and l of two nets kept
-    /// table[k][l] apart.
+    /// table[k][l] apart, or not seen by the rule where that is None.
     pub fn new(
         tracks: &[Track],
         viewers: &[Viewer],
-        table: Vec<Vec<f64>>,
+        table: Vec<Vec<Option<f64>>>,
         exceptions: &[Pieces],
     ) -> Self {
         let size = tracks
@@ -369,8 +373,10 @@ impl Seen {
                 let excluded = |n: usize| n == v.net || v.exempt.contains(&n);
                 let mut widest = 0.0f64;
                 for (k, nets) in &nets_of {
-                    if nets.iter().any(|&n| !excluded(n)) {
-                        widest = python_max(widest, table[v.kind][*k]);
+                    if nets.iter().any(|&n| !excluded(n))
+                        && let Some(apart) = table[v.kind][*k]
+                    {
+                        widest = python_max(widest, apart);
                     }
                 }
                 let own = largest(exceptions[i].inflation.iter().copied(), 0.0);
@@ -549,12 +555,12 @@ impl Seen {
                     && !layer.exempt[member].contains(&net)
                     && !own_body =>
             {
-                Some(kind)
+                self.table[layer.viewer_kind[member]][kind]
             }
             _ => None,
         };
-        if let Some(kind) = ruled {
-            found(layer.whole[e], self.table[layer.viewer_kind[member]][kind]);
+        if let Some(inflation) = ruled {
+            found(layer.whole[e], inflation);
             return;
         }
         let slot = member * layer.edges.len() + e;
@@ -1065,7 +1071,7 @@ mod tests {
         let seen = Seen::new(
             &tracks,
             &viewers,
-            vec![vec![0.3]],
+            vec![vec![Some(0.3)]],
             &[Pieces::default(), Pieces::default()],
         );
         let flat = vec![
@@ -1117,7 +1123,7 @@ mod tests {
         let seen = Seen::new(
             &tracks,
             &[viewer.clone(), viewer],
-            vec![vec![0.3]],
+            vec![vec![Some(0.3)]],
             &[Pieces::default(), Pieces::default()],
         );
         let flat = [
@@ -1173,7 +1179,7 @@ mod tests {
                     body: None,
                 },
             ],
-            vec![vec![0.3]],
+            vec![vec![Some(0.3)]],
             &[Pieces::default(), Pieces::default()],
         );
         let queries: [&[V2]; 2] = [&[V2::new(1.0, 0.0)], &[V2::new(1.0, 1.0)]];
@@ -1220,7 +1226,7 @@ mod tests {
             vertex: vec![2],
             inflation: vec![0.4],
         };
-        let seen = Seen::new(&tracks, &viewers, vec![vec![0.3]], &[ring]);
+        let seen = Seen::new(&tracks, &viewers, vec![vec![Some(0.3)]], &[ring]);
         let flat = [
             V2::new(0.0, 0.0),
             V2::new(1.0, 0.0),
@@ -1239,7 +1245,10 @@ mod tests {
     /// Members on one layer, each showing its segment of `shapes` as one
     /// track of its net and kind, and seeing the others by `table`; with
     /// what they show, member i's segment at 2i and 2i + 1.
-    fn showing(table: Vec<Vec<f64>>, shapes: &[([V2; 2], usize, usize)]) -> (Seen, Vec<V2>) {
+    fn showing(
+        table: Vec<Vec<Option<f64>>>,
+        shapes: &[([V2; 2], usize, usize)],
+    ) -> (Seen, Vec<V2>) {
         let mut tracks = Vec::new();
         let mut viewers = Vec::new();
         let mut flat = Vec::new();
@@ -1299,7 +1308,7 @@ mod tests {
     #[test]
     fn a_short_edge_far_from_a_long_one_lists_only_what_is_near_it() {
         let (seen, flat) = showing(
-            vec![vec![0.3]],
+            vec![vec![Some(0.3)]],
             &[
                 (line((0.0, 0.0), (30.0, 0.0)), 0, 0),
                 (line((15.0, 10.0), (15.0, 9.0)), 1, 0),
@@ -1345,7 +1354,7 @@ mod tests {
         let seen = Seen::new(
             &tracks,
             &viewers,
-            vec![vec![0.2, 0.3], vec![0.3, 0.45]],
+            vec![vec![Some(0.2), Some(0.3)], vec![Some(0.3), Some(0.45)]],
             &vec![Pieces::default(); TRACKS],
         );
         let mut flat = Vec::new();
@@ -1388,7 +1397,7 @@ mod tests {
     /// of kind 0 crosses; kind 0 keeps 0.2 mm from either kind.
     fn wide_and_narrow() -> (Seen, Vec<V2>) {
         showing(
-            vec![vec![0.2, 0.2], vec![0.2, 2.0]],
+            vec![vec![Some(0.2), Some(0.2)], vec![Some(0.2), Some(2.0)]],
             &[
                 (line((0.0, 10.0), (1.0, 10.0)), 0, 1),
                 (line((0.0, 1.0), (1.0, 1.0)), 1, 1),
@@ -1443,7 +1452,7 @@ mod tests {
     #[test]
     fn a_long_edge_reports_what_it_crosses_near_its_middle_and_its_end() {
         let (seen, flat) = showing(
-            vec![vec![0.3]],
+            vec![vec![Some(0.3)]],
             &[
                 (line((0.0, 0.0), (30.0, 0.0)), 0, 0),
                 (line((15.0, -0.5), (15.0, 0.5)), 1, 0),
@@ -1590,7 +1599,7 @@ mod tests {
         Seen::new(
             &tracks,
             &viewers,
-            vec![vec![apart]],
+            vec![vec![Some(apart)]],
             &vec![Pieces::default(); tracks.len()],
         )
     }
@@ -1629,7 +1638,7 @@ mod tests {
         let seen = Seen::new(
             &tracks,
             &viewers,
-            vec![vec![0.2, 0.3], vec![0.3, 0.45]],
+            vec![vec![Some(0.2), Some(0.3)], vec![Some(0.3), Some(0.45)]],
             &vec![Pieces::default(); TRACKS],
         );
         let mut flat = Vec::new();

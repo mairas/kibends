@@ -184,11 +184,14 @@ impl Member {
     /// carries whole, a ring of the pad numbered `pad`, if given, keeping
     /// `pair`'s gap, if given, from copper of its other net, stopped by
     /// `stops`, if given, and its pad not covering the vias of its net
-    /// `own_net` holds, if given (`kibends_core::members::Rigid`). Its
+    /// `own_net` holds, if given (`kibends_core::members::Rigid`), and with
+    /// `wall`, whether its hole is plated and the hole-to-hole it keeps
+    /// from other walls on its layer, if any, the wall of a hole
+    /// (`kibends_core::members::Wall`). Its
     /// repulsion falls off over `falloff_range`, if given, else over the
     /// run's range (`kibends_core::members::Member::falloff_range`).
     #[new]
-    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None, own_net = None, pad = None, falloff_range = None))]
+    #[pyo3(signature = (layer, viewer, ignored, shown, field, width, section = None, limit = None, spacing = None, hinged = true, weighs_as = None, body = None, pair = None, stops = None, own_net = None, pad = None, falloff_range = None, wall = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         layer: String,
@@ -208,6 +211,7 @@ impl Member {
         own_net: Option<FieldArg>,
         pad: Option<usize>,
         falloff_range: Option<f64>,
+        wall: Option<(bool, Option<f64>)>,
     ) -> PyResult<Self> {
         let parts = if section.is_some() { 2 } else { 1 };
         if body.is_none() && pair.is_some() {
@@ -215,7 +219,9 @@ impl Member {
                 "only a rigid outline keeps a pair's gap",
             ));
         }
-        if body.is_none() && (stops.is_some() || own_net.is_some() || pad.is_some()) {
+        if body.is_none()
+            && (stops.is_some() || own_net.is_some() || pad.is_some() || wall.is_some())
+        {
             return Err(PyValueError::new_err("only a rigid outline has stops"));
         }
         if body.is_some() && section.is_some() {
@@ -255,6 +261,10 @@ impl Member {
                     }),
                     stops: stops.map(|s| s.0),
                     own_net: own_net.map(|s| s.0),
+                    wall: wall.map(|(plated, hole_to_hole)| members::Wall {
+                        plated,
+                        hole_to_hole,
+                    }),
                 }),
                 falloff_range,
             },
@@ -1022,6 +1032,18 @@ impl Problem {
         check_count("members seen by the stops", stop.members, count)?;
         if let Some(pairs) = &pairs {
             check_count("paired vias", pairs.inner.via_count(), vias)?;
+            let rigid = |i: usize| {
+                members
+                    .inner
+                    .members
+                    .get(i)
+                    .is_some_and(|m| m.rigid.as_ref().is_some_and(|r| r.wall.is_some()))
+            };
+            if !pairs.inner.carriers().all(rigid) {
+                return Err(PyValueError::new_err(
+                    "a carried pad's wall is no hole's wall among the members",
+                ));
+            }
         }
         let vias = diameters
             .into_iter()

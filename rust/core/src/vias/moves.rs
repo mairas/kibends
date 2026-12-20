@@ -12,13 +12,23 @@
 //! and vias moving with it. Copper of the two nets of a diff pair keeps
 //! the pair's gap where its netclass sets one narrower than its clearance
 //! (`rules::PairGap`).
+//!
+//! The walls of a moving footprint's hole, one on each copper layer
+//! (`members::Wall`), are chains of no width to the vias too: a via sees a
+//! hole once, on the first layer of it that it reaches, its ring kept the
+//! hole clearance from it and its hole hole-to-hole
+//! (`rules::via_wall_inflation`), as a moving via's field counts a hole
+//! once. A plated hole of its own net only stops it, at hole-to-hole, as
+//! one standing still does (`MovingVias::stops`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::field::build::{MovingVia, moving_via_obstacles};
 use crate::field::chain::ChainField;
 use crate::geometry::V2;
-use crate::rules::{self, HoleRules, PairGap, Via, Zone, via_via_inflation, zones_on};
+use crate::rules::{
+    self, HoleRules, PairGap, Via, Zone, via_via_inflation, via_wall_inflation, zones_on,
+};
 
 /// A selected chain as the moving vias see it.
 #[derive(Clone, Debug)]
@@ -31,6 +41,17 @@ pub struct Chain {
     pub clearance: f64,
     pub first: V2,
     pub last: V2,
+    /// For the wall of a moving footprint's hole, its hole; None for a
+    /// chain, a section or a rigid outline of copper.
+    pub wall: Option<Hole>,
+}
+
+/// The hole a wall walls: whether it is plated, and its number, which its
+/// walls on the other layers share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hole {
+    pub plated: bool,
+    pub hole: usize,
 }
 
 /// A moving via: its netclass clearance, the zones it stays inside, and
@@ -60,6 +81,8 @@ pub struct MovingVias {
     ends: Vec<Vec<End>>,
     clearances: HashMap<String, f64>,
     chains_near: Vec<Vec<usize>>,
+    /// Per via, the walls of its net's plated holes that only stop it.
+    stopped_by: Vec<Vec<usize>>,
     vias_near: Vec<Vec<usize>>,
     holes: HoleRules,
     /// By net, the gap it keeps from the other net of its diff pair.
@@ -97,17 +120,11 @@ impl MovingVias {
         for v in &vias {
             clearances.insert(v.via.net.clone(), v.clearance);
         }
-        let chains_near: Vec<Vec<usize>> = vias
-            .iter()
-            .map(|v| {
-                (0..chains.len())
-                    .filter(|&i| chains[i].net != v.via.net && v.via.reaches(chains[i].layer))
-                    .collect()
-            })
-            .collect();
+        let (chains_near, stopped_by): (Vec<Vec<usize>>, Vec<Vec<usize>>) =
+            vias.iter().map(|v| near(&chains, &v.via)).unzip();
         let mut vias_near: Vec<Vec<usize>> = vec![Vec::new(); chains.len()];
         for (v, near) in chains_near.iter().enumerate() {
-            for &i in near {
+            for &i in near.iter().filter(|&&i| chains[i].wall.is_none()) {
                 vias_near[i].push(v);
             }
         }
@@ -117,6 +134,7 @@ impl MovingVias {
             ends,
             clearances,
             chains_near,
+            stopped_by,
             vias_near,
             holes,
             pair_gaps,
@@ -145,7 +163,8 @@ impl MovingVias {
     }
 
     /// The vias near chain i, at `positions`, as obstacles to it; None
-    /// when none is one.
+    /// when none is one, as for a wall, which the vias see through their
+    /// rings (`rings`).
     pub fn via_obstacles_for_chain(&self, i: usize, positions: &[V2]) -> Option<ChainField> {
         let chain = &self.chains[i];
         let placed: Vec<Via> = self.vias_near[i]
@@ -201,6 +220,10 @@ impl MovingVias {
             .iter()
             .filter_map(|&i| {
                 let chain = &self.chains[i];
+                if let Some(wall) = chain.wall {
+                    return via_wall_inflation(&moving.via, &chain.net, wall.plated, self.holes)
+                        .map(|ring| (i, ring));
+                }
                 rules::via_chain_inflation(
                     &moving.via,
                     self.clearance_of(&moving.via.net),
@@ -217,6 +240,47 @@ impl MovingVias {
             })
             .collect()
     }
+
+    /// The walls of the plated holes of via v's net it reaches, each once,
+    /// that only stop it, and how far each keeps from its centre:
+    /// hole-to-hole.
+    pub fn stops(&self, v: usize) -> Vec<(usize, f64)> {
+        let via = &self.vias[v].via;
+        self.stopped_by[v]
+            .iter()
+            .filter_map(|&i| {
+                via_wall_inflation(via, &self.chains[i].net, true, self.holes).map(|d| (i, d))
+            })
+            .collect()
+    }
+}
+
+/// The chains `via` sees, and the walls that only stop it, ascending: the
+/// chains of other nets on a layer it spans, and of each hole's walls the
+/// first on such a layer, a stop where its hole is a plated one of its
+/// net.
+fn near(chains: &[Chain], via: &Via) -> (Vec<usize>, Vec<usize>) {
+    let mut seen = Vec::new();
+    let mut stopped = Vec::new();
+    let mut holes: HashSet<usize> = HashSet::new();
+    for (i, chain) in chains.iter().enumerate() {
+        if !via.reaches(chain.layer) {
+            continue;
+        }
+        match chain.wall {
+            None if chain.net != via.net => seen.push(i),
+            None => {}
+            Some(wall) if holes.insert(wall.hole) => {
+                if wall.plated && chain.net == via.net {
+                    stopped.push(i);
+                } else {
+                    seen.push(i);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    (seen, stopped)
 }
 
 #[cfg(test)]
@@ -233,6 +297,7 @@ mod tests {
             clearance: 0.2,
             first: V2::new(0.0, 0.0),
             last: V2::new(5.0, 0.1),
+            wall: None,
         }
     }
 
@@ -313,6 +378,45 @@ mod tests {
             .collect();
         assert!(expected.iter().any(|v| v.len() > 1));
         assert_eq!(found.vias_near, expected);
+    }
+
+    #[test]
+    fn a_via_sees_each_hole_once_and_its_net_s_plated_holes_as_stops() {
+        let wall = |net: &str, layer: i32, plated: bool, hole: usize| Chain {
+            width: 0.0,
+            clearance: HOLE_CLEARANCE,
+            wall: Some(Hole { plated, hole }),
+            ..chain(net, layer)
+        };
+        let chains = vec![
+            wall("GND", 0, true, 0),
+            wall("GND", 1, true, 0),
+            wall("SIG", 0, true, 1),
+            wall("SIG", 1, true, 1),
+            wall("<hole>", 1, false, 2),
+            chain("GND", 1),
+        ];
+        let through = moving("SIG", V2::new(0.0, 0.0), vec![]);
+        let mut blind = moving("SIG", V2::new(3.0, 0.0), vec![]);
+        blind.via.span = Span { low: 1, high: 2 };
+        let holes = HoleRules {
+            hole_clearance: HOLE_CLEARANCE,
+            hole_to_hole: HOLE_TO_HOLE,
+        };
+        let vias = MovingVias::new(chains, vec![through, blind], holes, HashMap::new());
+        let ring = (0.3 + HOLE_CLEARANCE).max(0.15 + HOLE_TO_HOLE);
+        let hole = 0.15 + HOLE_TO_HOLE;
+        // On the first layer of each hole it reaches, the track as before.
+        assert_eq!(
+            vias.rings(0),
+            vec![(0, ring), (4, ring), (5, 0.1 + 0.2 + 0.3)]
+        );
+        assert_eq!(
+            vias.rings(1),
+            vec![(1, ring), (4, ring), (5, 0.1 + 0.2 + 0.3)]
+        );
+        assert_eq!(vias.stops(0), vec![(2, hole)]);
+        assert_eq!(vias.stops(1), vec![(3, hole)]);
     }
 
     #[test]

@@ -15,14 +15,17 @@ of the optimizer's nearest-only via terms and out of a moving via's static
 field (`obstacles.split_via_obstacles`); clearance judging is unchanged:
 the pairs keep the distances `obstacles.via_via_inflation` gives.
 
-A pad's barrel connects the planes as a via does (`vias.StaticPad`). A moving
+A pad's barrel connects the planes as a via does (`vias.StaticPad`), standing
+still or moving with its footprint, which its hole's wall carries
+(`members.Wall.pair`; `kibends_core::vias::pairs::Carrier`). A moving
 via and a pad interact at the barrel distance, the distance to the pad's
 hole, the segment between the centres of a slot's round ends or the
 centre of a round drill, less half the drill: a ground side and a regular
 one attract alone, with no obstacle term, and a via whose net spreads
 spreads from a pad of its net by the repulsion alone; anything else gives
-nothing. The pad stays in the moving via's static field, which keeps
-clearance from its copper.
+nothing. A pad standing still stays in the moving via's static field,
+which keeps clearance from its copper; a moving pad's copper and hole are
+the members'.
 """
 
 from collections.abc import Mapping, Sequence
@@ -49,12 +52,23 @@ class ViaPairs:
         hole_clearance: float,
         hole_to_hole: float,
         pads: Sequence[StaticPad] = (),
+        carried: Sequence[tuple[int, FloatArray, StaticPad]] = (),
     ) -> None:
         """The pairs of the problem's moving `vias`, which keep the
         distances `apart` gives from each other, of them with the `static`
         vias, which keep the distances `via_via_inflation` gives with
-        `hole_clearance` and `hole_to_hole`, and of them with the `pads`."""
+        `hole_clearance` and `hole_to_hole`, of them with the `pads`
+        standing still, and of them with the `carried` pads, each with the
+        problem's member of its hole's wall and that ring as drawn."""
         self.vias = vias
+        every = [*pads, *(pad for _, _, pad in carried)]
+        carriers: list[tuple[int, list[tuple[float, float]]] | None] = [
+            *(None for _ in pads),
+            *(
+                (member, [(float(x), float(y)) for x, y in ring])
+                for member, ring, _ in carried
+            ),
+        ]
         self.core = _core.ViaPairs(
             [core_via(v.via) for v in vias],
             [v.ground for v in vias],
@@ -65,12 +79,13 @@ class ViaPairs:
             [core_via(s.via) for s in static],
             [s.ground for s in static],
             [s.clearance for s in static],
-            [p.position for p in pads],
-            [p.drill for p in pads],
-            [p.slot for p in pads],
-            [p.net for p in pads],
-            [p.ground for p in pads],
-            [p.clearance for p in pads],
+            [p.position for p in every],
+            [p.drill for p in every],
+            [p.slot for p in every],
+            [p.net for p in every],
+            [p.ground for p in every],
+            [p.clearance for p in every],
+            carriers,
             params,
             hole_clearance,
             hole_to_hole,
@@ -82,7 +97,15 @@ class ViaPairs:
     def empty(self) -> bool:
         return self.core.empty
 
-    def energy(self, positions: Sequence[FloatArray]) -> tuple[float, FloatArray]:
-        """The term's value with the problem's vias at `positions`, and its
-        gradient at each via's centre."""
-        return self.core.energy(np.array(positions, dtype=float).reshape(-1, 2))
+    def energy(
+        self,
+        positions: Sequence[FloatArray],
+        polylines: Sequence[FloatArray] = (),
+    ) -> tuple[float, FloatArray]:
+        """The term's value with the problem's vias at `positions` and its
+        members at `polylines`, which a carried pad needs, and its gradient
+        at each via's centre."""
+        return self.core.energy(
+            np.array(positions, dtype=float).reshape(-1, 2),
+            [np.asarray(p, dtype=float) for p in polylines],
+        )

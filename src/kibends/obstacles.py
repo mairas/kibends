@@ -21,7 +21,14 @@ copper, holes, keepouts and the board edge (`build_obstacles`); no copper
 of the chain's net is an obstacle. A rigid outline of a moving body's
 copper gets a chain's field of its net and no width, without track
 keepouts (`build_rigid_obstacles`); a pad's keeps out of the rule areas
-that keep out pads (`build_pad_keepouts`). A moving footprint's courtyard
+that keep out pads (`build_pad_keepouts`). Each hole of a moving body is
+a rigid outline too, its wall on each copper layer (`members.Wall`),
+which keeps a via's hole's rules alone: the hole clearance from the
+copper of every net, but of its own where it is plated, and on one layer
+hole-to-hole from every hole (`build_wall_obstacles`), its net's plated
+holes only stopping a plated one (`build_wall_stops`). An unplated hole
+keeps the hole clearance from copper of every net, so it is of a net of
+its own (`hole_net`). A moving footprint's courtyard
 is a rigid outline too, on its courtyard layer, which no copper is on: its
 field is the courtyards of the footprints standing still there
 (`build_courtyard_obstacles`). What only stops it is held apart, as
@@ -951,6 +958,61 @@ def build_courtyard_obstacles(courtyards: Iterable[Courtyard]) -> Obstacles:
     )
 
 
+def hole_net(pad: str) -> str:
+    """The net the wall of the unplated hole of the pad of id `pad` keeps
+    clear as: its own, which no copper shares, so that copper of every net
+    keeps the hole clearance from it, and which ends in no diff-pair suffix
+    (`pairs.complementary_net`)."""
+    return f"<hole {pad}>"
+
+
+def build_wall_obstacles(
+    snapshot: LayerSnapshot,
+    net: str,
+    *,
+    plated: bool,
+    holes: bool,
+    hole_clearance: float = HOLE_CLEARANCE,
+    hole_to_hole: float = HOLE_TO_HOLE,
+    moving: Collection[str] | None = None,
+    board: Board | None = None,
+) -> Obstacles:
+    """Obstacles for the wall of a moving footprint's hole of `net`,
+    plated or not, on the snapshot's layer, of `board`'s items given one
+    (`kibends_core::field::build::wall_obstacles`): the copper there of
+    every net, but of `net` where `plated`, kept the hole clearance from,
+    and with `holes`, on the one layer that counts them, every hole of the
+    board's layers kept hole-to-hole from, but the plated holes of `net`
+    where `plated` (`build_wall_stops`). No keepout, zone or board edge. The
+    copper in `moving`, or the board's moving copper, is left out."""
+    board = _board(board, None if board else [snapshot], moving)
+    layer = board.index(snapshot)
+    core = _core.build_wall_obstacles(
+        board.core, layer, net, plated, holes, hole_clearance, hole_to_hole
+    )
+    return _named(core, board, layer)
+
+
+def build_wall_stops(
+    snapshot: LayerSnapshot,
+    net: str,
+    *,
+    hole_clearance: float = HOLE_CLEARANCE,
+    hole_to_hole: float = HOLE_TO_HOLE,
+    moving: Collection[str] | None = None,
+    board: Board | None = None,
+) -> Obstacles | None:
+    """What only stops the wall of a moving footprint's plated hole of
+    `net`, counted on the snapshot's layer, of `board`'s items given one, or
+    None if nothing does (`kibends_core::field::build::wall_stops`): the
+    holes of its net's plated pads and vias standing still, kept
+    hole-to-hole from, as a moving via of its net keeps them."""
+    board = _board(board, None if board else [snapshot], moving)
+    layer = board.index(snapshot)
+    core = _core.build_wall_stops(board.core, layer, net, hole_clearance, hole_to_hole)
+    return None if core is None else _named(core, board, layer)
+
+
 def build_rigid_stops(
     snapshot: LayerSnapshot,
     net: str,
@@ -1197,6 +1259,23 @@ def via_via_inflation(
         core_zones(zones),
         core_zones(other_zones),
         dict(pair_gaps),
+    )
+
+
+def via_wall_inflation(
+    via: Via,
+    net: str,
+    *,
+    plated: bool,
+    hole_clearance: float = HOLE_CLEARANCE,
+    hole_to_hole: float = HOLE_TO_HOLE,
+) -> float | None:
+    """The distance `via`'s centre keeps from the wall of a moving
+    footprint's hole of `net`, plated or not, mm: its ring the hole
+    clearance, but from a plated hole of its net, and its hole
+    hole-to-hole (`kibends_core::rules::via_wall_inflation`)."""
+    return _core.via_wall_inflation(
+        core_via(via), net, plated, hole_clearance, hole_to_hole
     )
 
 

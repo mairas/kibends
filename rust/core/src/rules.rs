@@ -11,7 +11,8 @@
 //! copper, and hole-to-hole from other holes. Copper of one net does not
 //! interact (decision `kibends-same-net-no-interaction`): a same-net
 //! plated hole is part of the connection, so only hole-to-hole applies to
-//! it.
+//! it. A moving footprint's hole keeps a via's hole's rules alone, from its
+//! wall, as no copper (`Keeper::wall`).
 //!
 //! On a zone's layers a via also keeps the zone's clearance and margin
 //! from other-net copper where that exceeds the netclass rule
@@ -159,6 +160,9 @@ pub struct Keeper {
     pub zones: Vec<Zone>,
     /// The gap it keeps from the other net of its diff pair, if narrower.
     pub pair: Option<PairGap>,
+    /// For the wall of a hole with no copper of its own (`Keeper::wall`),
+    /// whether the hole is plated; None for copper.
+    pub wall: Option<bool>,
 }
 
 impl Keeper {
@@ -174,6 +178,27 @@ impl Keeper {
             hole_to_hole: HOLE_TO_HOLE,
             zones: Vec::new(),
             pair: None,
+            wall: None,
+        }
+    }
+
+    /// The wall of a hole of `net`, plated or not, of a moving footprint:
+    /// a ring of no width keeping a via's hole's rules alone, the hole
+    /// clearance from copper, but its own net's where `plated`, and
+    /// hole-to-hole from every other hole, its net's too. It has no ring of
+    /// copper, so it keeps no netclass clearance, zone or diff-pair gap:
+    /// its pad's copper keeps those, as an outline of its own.
+    pub fn wall(net: &str, plated: bool, hole_clearance: f64, hole_to_hole: f64) -> Self {
+        Self {
+            net: Some(net.to_owned()),
+            radius: 0.0,
+            clearance: 0.0,
+            hole_clearance,
+            hole_radius: Some(0.0),
+            hole_to_hole,
+            zones: Vec::new(),
+            pair: None,
+            wall: Some(plated),
         }
     }
 
@@ -194,6 +219,7 @@ impl Keeper {
             hole_to_hole,
             zones,
             pair: None,
+            wall: None,
         }
     }
 
@@ -215,6 +241,10 @@ impl Keeper {
     /// Copper of the other net of its pair keeps the pair's gap instead
     /// (`PairGap`); its zones keep their own rule.
     pub fn copper(&self, net: &str, extent: f64, clearance: f64) -> Option<f64> {
+        if let Some(plated) = self.wall {
+            let own = plated && self.net.as_deref() == Some(net);
+            return (!own).then_some(extent + self.hole_clearance);
+        }
         if self.net.as_deref() == Some(net) {
             return None;
         }
@@ -233,8 +263,12 @@ impl Keeper {
     }
 
     /// For a hole of `radius` mm of `net`. A same-net plated hole is part
-    /// of the connection, so only hole-to-hole applies to it.
+    /// of the connection, so only hole-to-hole applies to it; a wall keeps
+    /// hole-to-hole alone from every hole.
     pub fn hole(&self, net: &str, radius: f64, plated: bool) -> Option<f64> {
+        if self.wall.is_some() {
+            return Some(radius + self.hole_to_hole);
+        }
         let mut inflation: Option<f64> = None;
         if self.net.as_deref() != Some(net) || !plated {
             inflation = Some(radius + self.hole_clearance + self.radius);
@@ -309,6 +343,17 @@ pub fn via_inflation(keeper: &Keeper, via: &Via, clearance: f64, zones: &[Zone])
 pub struct HoleRules {
     pub hole_clearance: f64,
     pub hole_to_hole: f64,
+}
+
+/// The distance `via`'s centre keeps from the wall of a moving footprint's
+/// hole of `net`, plated or not (`Keeper::wall`): its ring the hole
+/// clearance, but from a plated hole of its net, and its hole
+/// hole-to-hole. Its zones keep nothing from a hole: the wall is no
+/// copper, and its pad's outline keeps them.
+pub fn via_wall_inflation(via: &Via, net: &str, plated: bool, holes: HoleRules) -> Option<f64> {
+    let wall = Keeper::wall(net, plated, holes.hole_clearance, holes.hole_to_hole);
+    // The wall keeps no netclass clearance, so the via's is never asked.
+    via_inflation(&wall, via, f64::NAN, &[])
 }
 
 /// The distance `via`'s centre keeps from `other`'s, mm, as a moving via's
@@ -424,6 +469,40 @@ mod tests {
         );
         let track = Keeper::track(Some("GND"), 0.25, 0.2, HOLE_CLEARANCE);
         assert_eq!(track.hole("GND", 0.15, true), None);
+    }
+
+    #[test]
+    fn a_hole_s_wall_keeps_the_hole_rules_alone() {
+        let wall = Keeper::wall("GND", true, HOLE_CLEARANCE, HOLE_TO_HOLE);
+        // Copper of another net keeps the hole clearance from the wall,
+        // whatever the netclasses; the wall's own plated net none.
+        assert_eq!(wall.copper("SIG", 0.1, 0.5), Some(0.1 + HOLE_CLEARANCE));
+        assert_eq!(wall.copper("GND", 0.1, 0.5), None);
+        // Every other hole keeps hole-to-hole from it, of its net too.
+        assert_eq!(wall.hole("SIG", 0.15, true), Some(0.15 + HOLE_TO_HOLE));
+        assert_eq!(wall.hole("GND", 0.15, true), Some(0.15 + HOLE_TO_HOLE));
+        assert_eq!(wall.hole("", 0.15, false), Some(0.15 + HOLE_TO_HOLE));
+        // An unplated hole keeps the hole clearance from copper of its net.
+        let unplated = Keeper::wall("GND", false, HOLE_CLEARANCE, HOLE_TO_HOLE);
+        assert_eq!(unplated.copper("GND", 0.1, 0.5), Some(0.1 + HOLE_CLEARANCE));
+    }
+
+    #[test]
+    fn a_via_keeps_its_ring_and_hole_from_a_wall() {
+        let v = via("SIG", 0, 2);
+        let ring = 0.3 + HOLE_CLEARANCE;
+        let hole = 0.15 + HOLE_TO_HOLE;
+        assert_eq!(
+            via_wall_inflation(&v, "GND", true, HOLES),
+            Some(ring.max(hole))
+        );
+        let wide = HoleRules {
+            hole_clearance: HOLE_CLEARANCE,
+            hole_to_hole: 0.5,
+        };
+        assert_eq!(via_wall_inflation(&v, "GND", true, wide), Some(0.15 + 0.5));
+        // Of its net, hole-to-hole alone.
+        assert_eq!(via_wall_inflation(&v, "SIG", true, HOLES), Some(hole));
     }
 
     #[test]
