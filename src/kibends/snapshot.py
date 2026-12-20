@@ -11,11 +11,20 @@ board's vias ahead of the rest (`read_vias`), since extracting the chains
 splits tracks at their centres, and hands them to that read.
 `BoardSnapshot.slice` gives one `LayerSnapshot` per layer without further
 requests. Footprints read without the children of their definitions that
-kipy cannot read, such as KiCad 10's points (`_footprints`); the selection
-reads None for a footprint holding one, as for any item kipy cannot read
-(`selected_items`). KiCad sends a footprint's shapes, rule areas and zones
-only inside its definition, in the board's frame, so the read adds them to
-the board's own.
+kipy cannot read, such as KiCad 10's points (`_footprints`), and
+`selected_items` reads None for a footprint holding one, as for any item
+kipy cannot read; the selection keeps each selected footprint as KiCad
+sent it, every child included (`Selection.footprints`). KiCad sends a
+footprint's shapes, rule areas and zones only inside its definition, in
+the board's frame, so the read adds them to the board's own.
+
+Given the selected footprints, the read records each (`Footprint`): its
+pose, lock and groups, the group of its own that only the board file's
+text shows (`_own_groups`), the type of each child of its definition, its
+copper text, and the copper layers its pads and shapes lie on, which it
+reads besides those asked for. Every pad and copper graphic names the
+footprint holding it (`Pad.owner`, `Graphic.owner`). Which footprints may
+move is not the snapshot's to judge.
 
 For the vias it is asked for, the read keeps the same-net copper that may
 touch them (`ViaCopper`), so that what touches each, its ring and the
@@ -105,7 +114,7 @@ from kipy.proto.common.commands.editor_commands_pb2 import (
     GetSelection,
     SelectionResponse,
 )
-from kipy.proto.common.types import KIID, KiCadObjectType
+from kipy.proto.common.types import KIID, KiCadObjectType, LockedState
 from kipy.util.board_layer import (
     canonical_name,
     is_copper_layer,
@@ -181,6 +190,8 @@ class Pad:
     slot: Point2 = (0.0, 0.0)
     """Half the segment between the centres of its hole's round ends, from
     `position`, mm in the board frame; none for a round drill."""
+    owner: str | None = None
+    """The id of the footprint holding it, None for none."""
 
     @property
     def hole_ends(self) -> tuple[Point2, Point2]:
@@ -466,6 +477,53 @@ class Graphic:
     id: str = ""
     """A shape's KiCad id, a text item's net (`text_net`), by which a run
     names the copper that moves (`obstacles.board_items`)."""
+    owner: str | None = None
+    """The id of the footprint holding it, None for the board."""
+
+
+@dataclass(frozen=True, eq=False)
+class Footprint:
+    """A selected footprint as read: its pose, what it holds and its message.
+    Facts only: whether it may move is for a judge to say."""
+
+    id: str
+    reference: str
+    position: NmPoint
+    angle: float
+    """Its orientation, degrees as KiCad gives it, counterclockwise as the
+    board shows it."""
+    layer: str
+    locked: bool
+    grouped: bool
+    """Whether a group of the board holds it, at any depth (`grouped_ids`)."""
+    own_group: bool
+    """Whether it holds a group of its own, which its message leaves out
+    (`_own_groups`)."""
+    pad_ids: tuple[str, ...]
+    shape_layers: Mapping[str, str]
+    """By id of each shape it holds, the layer the shape is drawn on."""
+    children: tuple[str, ...]
+    """The `Any` type URL of each child of its definition as KiCad sent it,
+    those kipy cannot read included, empty for one sent without a type.
+    The reference, value, datasheet and description fields are held apart
+    from these, and are fields."""
+    copper_texts: tuple[str, ...]
+    """What it renders as copper text: each text, text box and visible
+    field, its reference, value, datasheet and description included, on a
+    copper layer."""
+    copper_layers: frozenset[str]
+    """The board's copper layers its pads and shapes have copper on."""
+    message: FootprintProto
+    """As KiCad sent it; never changed."""
+
+    @property
+    def shape_ids(self) -> tuple[str, ...]:
+        """The ids of its shapes on copper layers."""
+        return tuple(i for i, layer in self.shape_layers.items() if _is_copper(layer))
+
+
+def _is_copper(layer: str) -> bool:
+    return is_copper_layer(layer_from_canonical_name(layer))
 
 
 @dataclass(frozen=True, eq=False)
@@ -606,6 +664,8 @@ class BoardSnapshot:
     """By id of each track the read was given as moving to another layer
     (`moved_tracks`), whether a zone region of its net on its own layer
     meets its copper (`_moved_zones`)."""
+    footprints: Mapping[str, Footprint]
+    """By id, the selected footprints the read was given, in their order."""
     edge_arcs: EdgeArcs = NO_EDGE_ARCS
 
     @classmethod
@@ -620,6 +680,7 @@ class BoardSnapshot:
         every_copper_layer: bool = False,
         with_pad_connections: bool = False,
         moved_tracks: Collection[str] = (),
+        selected_footprints: Sequence[FootprintProto] = (),
     ) -> BoardSnapshot:
         """Read the board once for the copper layers `layers`, or for every
         copper layer the board enables, and the same-net copper of
@@ -631,10 +692,22 @@ class BoardSnapshot:
         (`read_vias`), and `board_tracks` every track and arc (`get_tracks`),
         when the caller has read them already. `moved_tracks` are the ids of the
         tracks a run would move to another copper layer, for
-        `moved_zones`."""
-        enabled = set(board.get_enabled_layers()) if every_copper_layer else None
+        `moved_zones`. For `selected_footprints` (`Selection.footprints`)
+        it also reads every copper layer they have copper on, and records
+        each (`footprints`)."""
+        enabled = (
+            set(board.get_enabled_layers())
+            if every_copper_layer or selected_footprints
+            else None
+        )
+        candidates = _read_footprints(board, selected_footprints, enabled or set())
+        every = enabled if every_copper_layer else None
         wanted = sorted(
-            {*layers, *(canonical_name(L) for L in enabled or () if is_copper_layer(L))}
+            {
+                *layers,
+                *(L for f in candidates for L in f.copper_layers),
+                *(canonical_name(L) for L in every or () if is_copper_layer(L)),
+            }
         )
         footprints = _footprints(board)
         all_tracks = board.get_tracks() if board_tracks is None else board_tracks
@@ -645,6 +718,11 @@ class BoardSnapshot:
             *(s for f in footprints for s in f.definition.shapes),
         ]
         texts = _texts(board, footprints)
+        owners = {
+            c.id.value: f.id.value
+            for f in footprints
+            for c in (*f.definition.pads, *f.definition.shapes)
+        }
         zones = [
             *board.get_zones(),
             *(
@@ -656,7 +734,7 @@ class BoardSnapshot:
         ]
         zone_layers = _zone_layers(zones)
         default_clearance = _default_clearance(board)
-        shapeless = _read_pads(kipy_pads, footprints)
+        shapeless = _read_pads(kipy_pads, footprints, owners)
         pads_by_layer: dict[str, tuple[Pad, ...]] = {}
         pad_shapes: dict[str, dict[str, BaseGeometry]] = {}
         for layer in wanted:
@@ -667,7 +745,7 @@ class BoardSnapshot:
             )
         graphics = {
             layer: (
-                *_read_copper_shapes(shapes, layer),
+                *_read_copper_shapes(shapes, layer, owners),
                 *_read_copper_text(board, texts, layer),
             )
             for layer in wanted
@@ -731,6 +809,7 @@ class BoardSnapshot:
                 else {}
             ),
             moved_zones=_moved_zones(zone_regions, all_tracks, moved_tracks),
+            footprints={f.id: f for f in candidates},
         )
 
     @cached_property
@@ -877,6 +956,113 @@ def _footprints(board: kipy.board.Board) -> list[kbt.FootprintInstance]:
         children.extend(readable)
         footprints.append(kbt.FootprintInstance(proto=proto))
     return footprints
+
+
+def _read_footprints(
+    board: kipy.board.Board,
+    messages: Sequence[FootprintProto],
+    enabled: Collection[BoardLayer.ValueType],
+) -> list[Footprint]:
+    """`messages` as records, on the board's `enabled` copper layers; the
+    board file's text is read once, for groups, only when there are any."""
+    if not messages:
+        return []
+    text = board.get_as_string()
+    grouped = grouped_ids(board, board_text=text)
+    own = _own_groups(text, [m.id.value for m in messages])
+    return [
+        _footprint_record(m, m.id.value in grouped, m.id.value in own, enabled)
+        for m in messages
+    ]
+
+
+def _footprint_record(
+    message: FootprintProto,
+    grouped: bool,
+    own_group: bool,
+    enabled: Collection[BoardLayer.ValueType],
+) -> Footprint:
+    children = [
+        c for item in message.definition.items if (c := _unwrapped(item)) is not None
+    ]
+    pads = [c for c in children if isinstance(c, kbt.Pad)]
+    shapes = [c for c in children if isinstance(c, kbt.BoardShape)]
+    fields = (
+        message.reference_field,
+        message.value_field,
+        message.datasheet_field,
+        message.description_field,
+    )
+    texts = _rendered(
+        [
+            *(
+                c
+                for c in children
+                if isinstance(c, kbt.BoardText | kbt.BoardTextBox | kbt.Field)
+            ),
+            *(kbt.Field(proto_ref=f) for f in fields),
+        ]
+    )
+    copper = {
+        *(L for p in pads for L in p.padstack.layers),
+        *(s.layer for s in shapes),
+    }
+    return Footprint(
+        id=message.id.value,
+        reference=kbt.Field(proto_ref=message.reference_field).text.value,
+        position=(message.position.x_nm, message.position.y_nm),
+        angle=message.orientation.value_degrees,
+        layer=canonical_name(message.layer),
+        locked=message.locked == LockedState.LS_LOCKED,
+        grouped=grouped,
+        own_group=own_group,
+        pad_ids=tuple(p.id.value for p in pads),
+        shape_layers={s.id.value: canonical_name(s.layer) for s in shapes},
+        children=tuple(item.type_url for item in message.definition.items),
+        copper_texts=tuple(
+            f"copper text '{t.value}' on {canonical_name(t.layer)}"
+            for t in texts
+            if is_copper_layer(t.layer)
+        ),
+        copper_layers=frozenset(
+            canonical_name(L) for L in copper if is_copper_layer(L) and L in enabled
+        ),
+        message=message,
+    )
+
+
+_FOOTPRINT_UUID = '(uuid "{}")'
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\((\w*)|\)')
+"""A string, an opening parenthesis with the word after it, or a closing
+one, in KiCad's board file text."""
+
+
+def _own_groups(text: str, ids: Iterable[str]) -> frozenset[str]:
+    """The footprints of `ids` that hold a group of their own in the board
+    file's `text`: KiCad sends no such group in a footprint's message, and
+    an update from the message drops it."""
+    found: set[str] = set()
+    for fp_id in ids:
+        at = text.find(_FOOTPRINT_UUID.format(fp_id))
+        start = text.rfind("(footprint ", 0, at) if at >= 0 else -1
+        if start >= 0 and _holds_group(text, start):
+            found.add(fp_id)
+    return frozenset(found)
+
+
+def _holds_group(text: str, start: int) -> bool:
+    """Whether the block opening at `start` in `text` holds a group."""
+    depth = 0
+    for token in _TOKEN.finditer(text, start):
+        if token[0] == ")":
+            depth -= 1
+            if depth == 0:
+                return False
+        elif token[0].startswith("("):
+            depth += 1
+            if depth == 2 and token[1] == "group":
+                return True
+    return False
 
 
 def _footprint_message(item: AnyMessage) -> FootprintProto:
@@ -1183,9 +1369,12 @@ def _clearance_override(proto_owner: Message, field_name: str) -> float | None:
 
 
 def _read_pads(
-    pads: Sequence[kbt.Pad], footprints: Sequence[kbt.FootprintInstance]
+    pads: Sequence[kbt.Pad],
+    footprints: Sequence[kbt.FootprintInstance],
+    owners: Mapping[str, str],
 ) -> tuple[Pad, ...]:
-    """Every pad with no `shape` yet; the caller sets each layer's copper."""
+    """Every pad with no `shape` yet; the caller sets each layer's copper.
+    Its owner is the footprint `owners` gives it, else its parent."""
     refs = {f.id.value: f.reference_field.text.value for f in footprints}
     fp_overrides = {
         f.id.value: _clearance_override(f.proto.overrides, "copper_clearance")
@@ -1210,6 +1399,7 @@ def _read_pads(
                 shape=None,
                 clearance_override=override,
                 slot=slot,
+                owner=owners.get(p.id.value, parent),
             )
         )
     return tuple(out)
@@ -1337,7 +1527,11 @@ def _shape_geometry(
     return outline if not outline.is_empty else None
 
 
-def _read_copper_shapes(shapes: Iterable[kbt.BoardShape], layer: str) -> list[Graphic]:
+def _read_copper_shapes(
+    shapes: Iterable[kbt.BoardShape], layer: str, owners: Mapping[str, str]
+) -> list[Graphic]:
+    """The copper shapes on `layer`, each owned by the footprint `owners`
+    gives it."""
     graphics: list[Graphic] = []
     for s in shapes:
         if canonical_name(s.layer) != layer:
@@ -1350,14 +1544,17 @@ def _read_copper_shapes(shapes: Iterable[kbt.BoardShape], layer: str) -> list[Gr
             )
             continue
         description = f"copper shape {s.id.value}"
+        owner = owners.get(s.id.value)
         arc = _arc_of(s)
         if arc is None:
-            graphics.append(Graphic(description, s.net.name, geometry, id=s.id.value))
+            graphics.append(
+                Graphic(description, s.net.name, geometry, id=s.id.value, owner=owner)
+            )
             continue
         centre, radius = arc
         inner = radius - s.attributes.stroke.width / NM_PER_MM / 2
         graphics.append(
-            Graphic(description, s.net.name, geometry, centre, inner, s.id.value)
+            Graphic(description, s.net.name, geometry, centre, inner, s.id.value, owner)
         )
     return graphics
 
@@ -1376,34 +1573,46 @@ def _arc_of(shape: kbt.BoardShape) -> tuple[Point2, float] | None:
             return None
 
 
+Text = kbt.BoardText | kbt.BoardTextBox
+
+
 def _texts(
     board: kipy.board.Board, footprints: Sequence[kbt.FootprintInstance]
-) -> list[kbt.BoardText | kbt.BoardTextBox]:
-    texts: list[kbt.BoardText | kbt.BoardTextBox] = list(board.get_text())
+) -> list[tuple[Text, str | None]]:
+    """Every text and visible field, each with the id of the footprint
+    holding it, None for the board."""
+    texts: list[tuple[Text, str | None]] = [(t, None) for t in board.get_text()]
     for f in footprints:
-        for t in f.texts_and_fields:
-            if isinstance(t, kbt.Field):
-                if t.visible:
-                    texts.append(t.text)
-            else:
-                texts.append(t)
+        texts += [(t, f.id.value) for t in _rendered(f.texts_and_fields)]
     return texts
+
+
+def _rendered(texts: Iterable[Text | kbt.Field]) -> list[Text]:
+    """`texts` as KiCad renders them: a field only if visible."""
+    return [
+        t.text if isinstance(t, kbt.Field) else t
+        for t in texts
+        if not isinstance(t, kbt.Field) or t.visible
+    ]
 
 
 def _read_copper_text(
     board: kipy.board.Board,
-    all_texts: Sequence[kbt.BoardText | kbt.BoardTextBox],
+    all_texts: Sequence[tuple[Text, str | None]],
     layer: str,
 ) -> list[Graphic]:
     """Copper text on `layer` as polygons, rendered by KiCad's GetTextAsShapes,
-    each item of the net of its index among `all_texts` (`text_net`)."""
+    each item of the net of its index among `all_texts` (`text_net`) and
+    owned by the footprint given with it."""
     texts = [
-        (k, t) for k, t in enumerate(all_texts) if canonical_name(t.layer) == layer
+        (k, t, owner)
+        for k, (t, owner) in enumerate(all_texts)
+        if canonical_name(t.layer) == layer
     ]
     if not texts:
         return []
     command = base_commands_pb2.GetTextAsShapes()
-    for _, t in texts:
+    for _, t, _ in texts:
         entry = command.text.add()
         if isinstance(t, kbt.BoardText):
             entry.text.CopyFrom(t.as_text().proto)
@@ -1422,7 +1631,7 @@ def _read_copper_text(
         )
         return []
     graphics: list[Graphic] = []
-    for (k, t), rendered in zip(texts, reply.text_with_shapes, strict=True):
+    for (k, t, owner), rendered in zip(texts, reply.text_with_shapes, strict=True):
         stroke = t.attributes.stroke_width / NM_PER_MM
         parts = [
             _shape_geometry(s, stroke)
@@ -1431,7 +1640,9 @@ def _read_copper_text(
         geometry = unary_union([p for p in parts if p is not None])
         if not geometry.is_empty:
             net = text_net(k)
-            graphics.append(Graphic(f"copper text '{t.value}'", net, geometry, id=net))
+            graphics.append(
+                Graphic(f"copper text '{t.value}'", net, geometry, id=net, owner=owner)
+            )
     return graphics
 
 

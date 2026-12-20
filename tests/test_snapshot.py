@@ -57,6 +57,7 @@ from kipy.proto.board.board_types_pb2 import (
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.types import KIID
 from kipy.util.board_layer import iter_copper_layers
+from kipy.wrapper import Wrapper
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
@@ -2218,6 +2219,246 @@ def test_footprints_holding_no_zones_read_as_if_absent() -> None:
     held = read(fake(kipy_footprint("fp", items=[silk])))
 
     assert plain(held) == plain(read(fake()))
+
+
+def read_footprints(
+    fake: FakeBoard, layers: Sequence[str] = ("F.Cu",)
+) -> BoardSnapshot:
+    """The board read for `layers` and the selected footprints."""
+    selection = read_selection(board(fake), footprints_alone=True)
+    return BoardSnapshot.read(
+        board(fake), layers, selected_footprints=selection.footprints
+    )
+
+
+def part(
+    *items: Wrapper,
+    fp_id: str = "fp",
+    ref: str = "R1",
+    position: tuple[float, float] = (0.0, 0.0),
+    angle: float = 0.0,
+    locked: bool = False,
+) -> kbt.FootprintInstance:
+    """A footprint holding a pad of net A at (1, 0) and `items`."""
+    pad = kipy_pad(f"{fp_id}-1", "A", 1, 0, number="1")
+    return kipy_footprint(
+        fp_id,
+        ref,
+        items=[pad, *items],
+        position=position,
+        angle=angle,
+        locked=locked,
+    )
+
+
+class TestFootprintRecords:
+    def test_a_footprint_and_its_tracks_give_one_record_owning_its_copper(
+        self,
+    ) -> None:
+        copper = kipy_segment((0, 1), (2, 1), net="A", shape_id="cu")
+        silk = kipy_segment((0, 2), (2, 2), layer=BL.BL_F_SilkS, shape_id="silk")
+        fp = part(
+            kipy_pad("fp-2", "B", 3, 0, number="2"),
+            copper,
+            silk,
+            position=(2, 0),
+            angle=90,
+        )
+        track = kipy_track("a", "A", (1, 0), (1, -3))
+        fake = FakeBoard(
+            selection=[track, fp],
+            tracks=[track],
+            pads=[kipy_pad("loose", "A", 9, 9)],
+            shapes=[kipy_segment((5, 5), (6, 5), net="A", shape_id="board")],
+            footprints=[fp],
+        )
+
+        snap = read_footprints(fake)
+
+        (record,) = snap.footprints.values()
+        assert (record.id, record.reference, record.position, record.angle) == (
+            "fp",
+            "R1",
+            (nm(2), 0),
+            90.0,
+        )
+        assert (record.layer, record.locked, record.grouped, record.own_group) == (
+            "F.Cu",
+            False,
+            False,
+            False,
+        )
+        assert record.pad_ids == ("fp-1", "fp-2")
+        assert record.shape_ids == ("cu",)
+        assert record.shape_layers == {"cu": "F.Cu", "silk": "F.SilkS"}
+        assert record.message.id.value == "fp"
+        assert {p.id: p.owner for p in snap.pads["F.Cu"]} == {
+            "loose": None,
+            "fp-1": "fp",
+            "fp-2": "fp",
+        }
+        assert {g.id: g.owner for g in snap.graphics["F.Cu"]} == {
+            "board": None,
+            "cu": "fp",
+        }
+
+    def test_no_footprint_selected_reads_no_more(self) -> None:
+        track = kipy_track("a", "A", (1, 0), (1, -3))
+        fp = part(kipy_segment((0, 1), (2, 1), layer=BL.BL_B_Cu, shape_id="cu"))
+        fake = FakeBoard(selection=[track], tracks=[track], footprints=[fp])
+
+        snap = read_footprints(fake)
+
+        assert snap.footprints == {}
+        assert snap.layers == {"F.Cu"}
+        assert not {"get_as_string", "get_groups", "get_enabled_layers"} & set(
+            fake.reads
+        )
+
+    def test_every_child_s_type_is_recorded_those_kipy_cannot_read_included(
+        self,
+    ) -> None:
+        fp = part(kipy_field("note", 0, 3, layer=BL.BL_F_Fab))
+        fake = FakeBoard(
+            selection=[fp],
+            footprints=[fp],
+            unreadable_children={"fp": [UNKNOWN_TYPE, TYPELESS]},
+        )
+
+        (record,) = read_footprints(fake).footprints.values()
+
+        assert record.children == (
+            PAD_URL,
+            f"{URL}Field",
+            UNKNOWN_TYPE.type_url,
+            "",
+        )
+        assert [c.type_url for c in record.message.definition.items] == [
+            PAD_URL,
+            f"{URL}Field",
+            UNKNOWN_TYPE.type_url,
+            "",
+        ]
+
+    def test_a_group_of_its_own_is_read_from_the_board_text(self) -> None:
+        own, other = part(fp_id="own"), part(fp_id="other", ref="R2")
+        fake = FakeBoard(
+            selection=[own, other], footprints=[own, other], own_groups={"own": "g"}
+        )
+
+        snap = read_footprints(fake)
+
+        assert {i: f.own_group for i, f in snap.footprints.items()} == {
+            "own": True,
+            "other": False,
+        }
+        assert fake.reads["get_as_string"] == 1
+
+    def test_lock_and_group_are_read(self) -> None:
+        locked, grouped = part(fp_id="locked", locked=True), part(fp_id="grouped")
+        free = part(fp_id="free")
+        fake = FakeBoard(
+            selection=[locked, grouped, free],
+            footprints=[locked, grouped, free],
+            groups=[kipy_group("g", [grouped])],
+        )
+
+        snap = read_footprints(fake)
+
+        assert {i: (f.locked, f.grouped) for i, f in snap.footprints.items()} == {
+            "locked": (True, False),
+            "grouped": (False, True),
+            "free": (False, False),
+        }
+
+    def test_a_drilled_pad_a_3d_model_and_a_text_box_are_read(self) -> None:
+        drilled = kipy_pad(
+            "th",
+            "A",
+            4,
+            0,
+            layers=[BL.BL_F_Cu, BL.BL_B_Cu],
+            pad_type=PadType.PT_PTH,
+            drill=0.8,
+        )
+        model = kbt.Footprint3DModel()
+        model.filename = "part.step"
+        box_text = kbt.BoardTextBox()
+        box_text.layer = BL.BL_F_Fab
+        fp = part(drilled, model, box_text)
+        fake = FakeBoard(selection=[fp], footprints=[fp])
+
+        snap = read_footprints(fake)
+
+        (record,) = snap.footprints.values()
+        assert record.children == (
+            PAD_URL,
+            PAD_URL,
+            f"{URL}Footprint3DModel",
+            f"{URL}BoardTextBox",
+        )
+        assert {p.id: p.drill for p in snap.pads["F.Cu"] if p.owner == "fp"} == {
+            "fp-1": 0.0,
+            "th": 0.8,
+        }
+
+    def test_the_layers_its_copper_is_on_are_read(self) -> None:
+        through = kipy_pad(
+            "th",
+            "A",
+            4,
+            0,
+            layers=[BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In7_Cu, BL.BL_B_Cu],
+            pad_type=PadType.PT_PTH,
+            drill=0.8,
+        )
+        back = kipy_segment((0, 1), (2, 1), layer=BL.BL_B_Cu, shape_id="cu")
+        on_back = part(back, fp_id="back")
+        drilled = part(through, fp_id="drilled")
+        fake = FakeBoard(
+            selection=[on_back],
+            footprints=[on_back, drilled],
+            enabled_layers=[BL.BL_F_Cu, BL.BL_In1_Cu, BL.BL_In2_Cu, BL.BL_B_Cu],
+        )
+
+        assert read_footprints(fake).layers == {"F.Cu", "B.Cu"}
+        fake.selection = [drilled]
+        assert read_footprints(fake).layers == {"F.Cu", "In1.Cu", "B.Cu"}
+
+    def test_a_field_on_a_copper_layer_is_copper_text(self) -> None:
+        fp = part(
+            kipy_field("note", 0, 3, layer=BL.BL_B_Cu),
+            kipy_field("hidden", 0, 4, visible=False),
+            kipy_text("logo", 0, 5),
+            kipy_text("fab", 0, 6, layer=BL.BL_F_Fab),
+        )
+        fp.reference_field.text.layer = BL.BL_F_Cu
+        fp.reference_field.visible = True
+        fp.value_field.text.value = "10k"
+        fp.value_field.text.layer = BL.BL_F_Fab
+        fp.value_field.visible = True
+        fake = FakeBoard(selection=[fp], footprints=[fp])
+
+        (record,) = read_footprints(fake).footprints.values()
+
+        assert record.copper_texts == (
+            "copper text 'note' on B.Cu",
+            "copper text 'logo' on F.Cu",
+            "copper text 'R1' on F.Cu",
+        )
+
+    def test_copper_text_is_owned_by_its_footprint(self) -> None:
+        fp = part(kipy_text("logo", 0, 5))
+        fake = FakeBoard(
+            selection=[fp], footprints=[fp], texts=[kipy_text("board", 5, 5)]
+        )
+
+        snap = read_footprints(fake)
+
+        assert {g.description: g.owner for g in snap.graphics["F.Cu"]} == {
+            "copper text 'board'": None,
+            "copper text 'logo'": "fp",
+        }
 
 
 class TestGeometryHelpers:
