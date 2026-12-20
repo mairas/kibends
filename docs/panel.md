@@ -84,8 +84,8 @@ sign beside its arrow.
 | Weight by width | on | Wide tracks weigh more, so thin tracks give way to them ([Track width](#track-width)). Off, every track weighs the same. |
 | Add free vias | on | Also move the unselected stitching vias within Attraction's range of a selected via or a selected track's copper ([Stitching vias](selection.md#stitching-vias)). Ignored, and disabled, while Attraction is 0, and in a whole-board run. |
 | Allow via in pad | off | Let a moving via settle inside a pad of its own net. Use it only where the fabricator fills and caps vias in pads ([Vias](selection.md#vias)). |
-| Move footprints | off | Also move the selected footprints, or every footprint in a whole-board run, carrying the selected track ends on their pads. Locked footprints, and those kibends cannot carry, stay fixed; the caption under it says so. |
-| Rotate footprints | on | Let moving footprints rotate as well as move, in steps of 0.1°. Off, every footprint keeps its orientation. A footprint whose `Kibends.Rotate` field is `false` keeps it either way. Ignored, and disabled, while Move footprints is off; the settings file still keeps its value. |
+| Move footprints | off | Also move the selected footprints, or every footprint in a whole-board run, carrying the selected track ends on their pads. Locked footprints, and those kibends cannot carry, stay fixed ([Moving footprints](footprints.md)). |
+| Rotate footprints | on | Let moving footprints rotate as well as move, in steps of 0.1°. Off, every footprint keeps its orientation. A footprint whose `Kibends.Rotate` field is `false` keeps it either way ([Footprints that keep their angle](footprints.md#footprints-that-keep-their-angle)). Ignored, and disabled, while Move footprints is off; the settings file still keeps its value. |
 
 The caption under Ground nets says how the nets were found. Typing in the
 field makes the list yours, and so does a list from the board's settings

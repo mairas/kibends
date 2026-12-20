@@ -136,7 +136,7 @@ gives one warning, and the run goes on without it.
 | `--all` | Smooth every track, arc and via on the board, whatever is selected, shown or filtered in KiCad. Group members stay as drawn. The run adds nothing to KiCad's selection. |
 | `--dry-run`, `-n` | Optimize and report without changing the board. |
 | `--plot FILE` | Draw each original and smoothed chain over the area it must avoid, one subplot per chain titled with its length before and after; the format follows the extension. Needs the `plot` extra: `uv tool install --python 3.14 'kibends[gui,plot]'`. |
-| `--verbose`, `-v` | Show progress after every iteration and the debug lines, such as why a selected via stays where it is. Overrides the `LOGURU_LEVEL` environment variable. |
+| `--verbose`, `-v` | Show progress after every iteration and the debug lines, such as why a selected via or footprint stays where it is. Overrides the `LOGURU_LEVEL` environment variable. |
 | `--ignore-settings` | Do not read the board's settings file: the options it would set take their built-in defaults ([The board's settings file](#the-boards-settings-file)). |
 
 ### Shape
@@ -159,6 +159,9 @@ gives under its key, else the default below.
 | `--add-free-vias`, `--no-add-free-vias` | off (on in the panel) | Add free vias | `add_free_vias` |
 | `--move-footprints`, `--no-move-footprints` | off | Move footprints | `move_footprints` |
 | `--rotate-footprints`, `--no-rotate-footprints` | on | Rotate footprints | `rotate_footprints` |
+
+[Moving footprints](footprints.md) describes what the two footprint
+switches move, what stays fixed and why.
 
 ### Clearances
 
