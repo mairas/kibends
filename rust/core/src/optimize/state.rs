@@ -321,9 +321,9 @@ pub struct Shared {
     pub body_ends: Vec<Vec<End>>,
     /// The rigid members' outlines (`outlines`).
     pub outlines: Vec<Outline>,
-    /// The stop terms between their pads and the vias of their nets, and
-    /// where each pair starts, at the inputs (`outlines::PadStops`); None
-    /// if no pad has a via of its net it may not cover.
+    /// The stop terms between their pads and the vias of their nets
+    /// (`outlines::PadStops`); None if no pad has a via of its net it may
+    /// not cover.
     pub pad_stops: Option<Arc<PadStops>>,
     /// Each vertex of a rigid member that something only stops, by its
     /// member and its place there (`members::Rigid::stops`).
@@ -1257,21 +1257,7 @@ impl State {
             &setup.energy.rings,
             &setup.energy.own_pads,
         );
-        // A rigid member's inputs are its drawn vertices (`Shared::inputs`).
-        let originals: Vec<&[V2]> = setup
-            .members
-            .iter()
-            .map(|m| m.original.as_slice())
-            .collect();
-        let starts: Vec<V2> = setup.vias.iter().map(|v| v.start).collect();
-        let pad_stops = PadStops::new(
-            &outlines,
-            &setup.energy,
-            &originals,
-            &starts,
-            INSIDE_TOLERANCE,
-        )
-        .map(Arc::new);
+        let pad_stops = PadStops::new(&outlines, &setup.energy).map(Arc::new);
         let mut stopped = Vec::new();
         let mut stopped_parts = Vec::new();
         for (i, member) in setup.energy.members.members.iter().enumerate() {
@@ -5375,35 +5361,34 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_stop_is_a_via_s_stop_hinge_from_where_its_pair_starts() {
+    fn a_pad_stop_is_a_via_s_stop_hinge_from_touching() {
         let params = params();
         // The via's diameter times its weight, 1, as its stop term weighs.
         let hinge = |gap: f64| 0.6 * Integrand::hinge(&params).at(gap).0;
         let far = V2::new(0.0, 9.0);
-        // Its ring starts 0.8 mm into the pad: the pad going deeper meets
-        // the hinge's wall there, its standoff on the shallow side.
+        // Its ring starts 0.8 mm into the pad, or 0.1 mm clear of it: the
+        // wall is touching either way, its standoff on the clear side.
         let over = pad_over_vias(V2::new(0.5, 0.0), far);
-        // Its ring starts 0.1 mm clear of the pad: the wall is touching.
         let apart = pad_over_vias(V2::new(1.4, 0.0), far);
-        for (p, start) in [(&over, 0.0), (&apart, 0.1)] {
-            for gap in [params.standoff, 0.5 * params.standoff, 0.0, -0.1] {
+        for (p, start) in [(&over, -0.8), (&apart, 0.1)] {
+            for gap in [params.standoff, 0.5 * params.standoff, 0.0, -0.1, -0.8] {
                 let energy = energy_with_body_at(p, V2::new(start - gap, 0.0));
                 assert!((energy - hinge(gap)).abs() < 1e-12, "{gap}: {energy}");
             }
         }
-        assert_eq!(energy_with_body_at(&over, V2::new(-0.2, 0.0)), 0.0);
+        assert_eq!(energy_with_body_at(&over, V2::new(-0.9, 0.0)), 0.0);
     }
 
     #[test]
     fn the_pad_stops_gradient_matches_central_differences() {
-        // The moving via's ring starts 0.8 mm into the pad past its right
-        // edge, the still one's 0.6 mm past its top.
-        let p = pad_over_vias(V2::new(0.5, 0.0), V2::new(0.0, 0.7));
+        // The moving via's ring starts 0.02 mm clear of the pad's right
+        // edge, the still one's 0.6 mm into it past its top.
+        let p = pad_over_vias(V2::new(1.32, 0.0), V2::new(0.0, 0.7));
         let (objective, mut x) = objective_of(&p);
         let body = &objective.layout.bodies[0];
         let via = objective.layout.via_index[0];
-        // The moving via 0.02 mm shallower than it started, within the
-        // hinge's quadratic part, and the still one 0.02 mm deeper.
+        // The moving via 0.02 mm farther, within the hinge's quadratic
+        // part, and the still one 0.02 mm deeper, on its linear part.
         x[2 * body.translation] = 0.03;
         x[2 * body.translation + 1] = 0.02;
         x[2 * body.turn] = 0.001;
@@ -5433,28 +5418,28 @@ mod tests {
 
     #[test]
     fn a_via_centred_on_a_pad_s_edge_is_pushed_along_the_edge_s_normal() {
-        // Its centre on the pad's right edge, its ring 0.3 mm in, as deep
-        // as it starts: the hinge's wall, where its slope is the weight's.
+        // Its centre on the pad's right edge, its ring 0.3 mm in: the
+        // hinge's linear part, where its slope is the weight's.
         let p = pad_over_vias(V2::new(1.0, 0.0), V2::new(0.0, 9.0));
         let (objective, x) = objective_of(&p);
         let via = objective.layout.via_index[0];
         let (_, gradient) = objective.evaluate(&x, None).expect("finite");
-        let (_, slope) = Integrand::hinge(&params()).at(0.0);
+        let (_, slope) = Integrand::hinge(&params()).at(-0.3);
         assert_eq!(gradient[2 * via], 0.6 * slope);
         assert_eq!(gradient[2 * via + 1], 0.0);
     }
 
     #[test]
-    fn a_via_of_its_net_a_pad_moved_apart_from_may_return_as_deep_as_it_started() {
-        // The via's ring starts 0.8 mm into the pad; the pad has since
-        // moved 0.3 mm away, and its ring is 0.5 mm in.
+    fn a_via_of_its_net_a_pad_moved_apart_from_goes_no_deeper_than_the_burst_starts() {
+        // The via's ring starts the run 0.8 mm into the pad; the pad has
+        // since moved 0.3 mm away, and the burst starts with it 0.5 mm in.
         let mut p = owned_pad(hole_at(V2::new(0.5, 0.0)));
         for point in &mut p.now.points[0] {
             *point = *point + V2::new(-0.3, 0.0);
         }
-        // 0.7 mm in, then 0.85.
-        assert_eq!(moved_back(&p, V2::new(0.2, 0.0)).0, Vec::<usize>::new());
-        let (moved, layout) = moved_back(&p, V2::new(0.35, 0.0));
+        // 0.4 mm in, then 0.7.
+        assert_eq!(moved_back(&p, V2::new(-0.1, 0.0)).0, Vec::<usize>::new());
+        let (moved, layout) = moved_back(&p, V2::new(0.2, 0.0));
         let body = &layout.bodies[0];
         assert_eq!(moved, vec![body.translation, body.turn]);
     }

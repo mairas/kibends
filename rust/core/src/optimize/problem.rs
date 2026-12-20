@@ -39,9 +39,9 @@
 //! points and their torque about its pivot (`Layout::gradient`). Each
 //! evaluation counts in `stats`. It adds to the problem's energy the stop
 //! terms between the pads of moving bodies and the vias of their nets, the
-//! clearance hinge alone, whose limits are where the run started
-//! (`outlines::PadStops`); a problem without bodies has none, and its
-//! energy is the problem's to the bit.
+//! clearance hinge alone, its wall at touching (`outlines::PadStops`); a
+//! problem without bodies has none, and its energy is the problem's to the
+//! bit.
 
 use std::sync::Arc;
 
@@ -110,9 +110,9 @@ pub struct Problem {
     /// Per via, the rigid members of its net's pads on a layer it reaches,
     /// and its radius: its ring may not newly overlap any of those pads,
     /// each judged apart with its rings (`members::Rigid::pad`), nor
-    /// overlap one deeper than it started; none with Allow via in pad. The
-    /// pads' stop terms hold them (`outlines::PadStops`), and the checks
-    /// judge them by area (`outlines`).
+    /// overlap one deeper; none with Allow via in pad. The pads' stop
+    /// terms hold them (`outlines::PadStops`), and the checks judge them by
+    /// area (`outlines`).
     pub own_pads: Vec<Vec<(usize, f64)>>,
     /// The pairwise term, None without a pair, so that the energy is the
     /// one without ground vias term for term.

@@ -772,9 +772,8 @@ PARTLY_OFF = 1.2
 however the pad turns: its centre at most 1.5 mm from the edge, half the
 pad's diagonal, and at least 1 mm, half its side."""
 MOVES = 0.5
-"""mm a body pulled over a via of its net that it may not cover deeper
-moves at least, where nothing else holds it and the via does not lock
-it in place."""
+"""mm a body pulled past a via of its net that it may not cover moves at
+least, where nothing else holds it."""
 
 
 class TestViaInPad:
@@ -836,32 +835,30 @@ class TestViaInPad:
         assert pad.distance(Point(via.position)) >= VIA_RADIUS - NM_ROUNDING
 
     def test_a_via_of_its_net_its_pad_starts_over_is_no_refusal(self) -> None:
-        # Its chain pulls the pad's anchor onto the via, deeper over it.
+        # Its chain pulls the pad's anchor onto the via, deeper over it; the
+        # via pushes the pad off, as a pad standing still pushes a via.
         scenario = scenarios.pad_to_via(scenarios.OVER_THE_VIA)
         first, _ = scenario.drawn[0]
         assert copper(first).contains(Point(scenarios.VIA_BESIDE))
 
         result = run(scenario)
 
-        before = overlap(copper(first), scenarios.VIA_BESIDE)
         after = overlap(moved(result.bodies[0], copper(first)), scenarios.VIA_BESIDE)
-        assert after >= before - NM_ROUNDING
+        assert after >= -NM_ROUNDING
 
-    def test_a_moving_via_of_its_net_its_pad_starts_over_goes_no_deeper(
+    def test_a_moving_via_of_its_net_its_pad_starts_over_is_pushed_out(
         self,
     ) -> None:
         # The via's chains pull it to the pad's middle, deeper inside it.
         x, y = scenarios.BIG_PAD_AT
         start = (x, y + VIA_RADIUS)
         scenario = scenarios.via_onto_pad(start=start, net="A")
-        (pad,) = scenario.drawn[0]
+        assert overlap(copper(scenario.drawn[0][0]), start) < 0.0
 
         result = run(scenario)
 
         (via,) = result.vias
-        before = overlap(copper(pad), start)
-        after = overlap(pad_at_end(result, scenario), via.position)
-        assert after >= before - NM_ROUNDING
+        assert overlap(pad_at_end(result, scenario), via.position) >= -NM_ROUNDING
 
     def test_a_via_of_its_net_leaves_a_moving_pad_as_it_leaves_a_still_one(
         self,
@@ -876,7 +873,7 @@ class TestViaInPad:
         assert overlap(pad_at_end(result, scenario), via.position) >= -NM_ROUNDING
         assert via.position[1] <= left.position[1] + REPORTED
 
-    def test_a_pad_starting_over_a_still_via_of_its_net_moves_partly_off_it(
+    def test_a_pad_starting_over_a_still_via_of_its_net_is_pushed_off_it(
         self,
     ) -> None:
         # The pad starts centred on the via, and its chain pulls its centre
@@ -890,8 +887,7 @@ class TestViaInPad:
 
         result = run(scenario)
 
-        (pose,) = result.bodies
-        assert math.dist(image(pose, at), scenarios.SLIDE_TO) < 2 * MIN_TRACK_LENGTH
+        assert overlap(pad_at_end(result, scenario), at) >= -NM_ROUNDING
 
     def test_a_moving_via_passes_over_a_moving_copper_shape_of_its_net(
         self,
@@ -959,32 +955,25 @@ class TestViaInPad:
         lower_at_end = moved(result.bodies[0], copper(lower))
         assert overlap(lower_at_end, via.position) >= -NM_ROUNDING
 
-    def test_a_body_pulled_further_over_a_moving_via_of_its_net_moves(
-        self,
-    ) -> None:
-        # The via's ring reaches 0.5 mm into the pad; the pull, +x, would
-        # take it deeper.
+    def test_a_body_pulled_past_a_moving_via_of_its_net_moves(self) -> None:
+        # The via's ring starts 0.1 mm right of the pad; the pull, +x, takes
+        # the pad onto it.
         pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
-        scenario = scenarios.pulled_over_via((pad,), (4.8, 2.0))
+        scenario = scenarios.pulled_over_via((pad,), (5.4, 2.0))
 
         result = run(scenario)
 
         (pose,) = result.bodies
         (via,) = result.vias
         assert pose.translation[0] > MOVES
-        assert (
-            overlap(moved(pose, copper(pad)), via.position)
-            >= overlap(copper(pad), (4.8, 2.0)) - NM_ROUNDING
-        )
+        assert overlap(moved(pose, copper(pad)), via.position) >= -NM_ROUNDING
 
-    def test_a_body_pulled_further_over_a_still_via_of_its_net_slides(
-        self,
-    ) -> None:
-        # The via's ring reaches 0.5 mm into the pad past its right edge.
-        # The pull, mostly +x, would take it deeper there; the pad may slide
-        # down by the pull's 0.8 mm, which keeps its top edge no nearer.
+    def test_a_body_pulled_past_a_still_via_of_its_net_slides(self) -> None:
+        # The via's ring starts 0.1 mm right of the pad. The pull, mostly
+        # +x, presses the pad onto it, and the pad slides down along it by
+        # the pull's 0.8 mm.
         pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
-        at = (4.8, 2.0)
+        at = (5.4, 2.0)
         scenario = scenarios.pulled_over_via(
             (pad,), at, still=True, pull_from=(9.0, 3.2)
         )
@@ -993,10 +982,7 @@ class TestViaInPad:
 
         (pose,) = result.bodies
         assert pose.translation[1] < -MOVES
-        assert (
-            overlap(moved(pose, copper(pad)), at)
-            >= overlap(copper(pad), at) - NM_ROUNDING
-        )
+        assert overlap(moved(pose, copper(pad)), at) >= -NM_ROUNDING
 
     def test_with_it_on_a_body_pulled_over_a_moving_via_moves_as_without_it(
         self,
@@ -1012,6 +998,130 @@ class TestViaInPad:
         assert pose.translation[0] == pytest.approx(
             unhindered.translation[0], abs=REPORTED
         )
+
+    @pytest.mark.parametrize("still", [False, True])
+    def test_a_via_across_two_touching_pads_of_its_net_goes_deeper_into_neither(
+        self, still: bool
+    ) -> None:
+        # The via's centre lies on the edge the pads share, its ring 0.3 mm
+        # into each; the pull, +x, would take it deeper into the left one.
+        left = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        right = scenarios.big_pad("R1-2", "A", (6.0, 2.0))
+        at = (5.0, 2.0)
+
+        result = run(scenarios.pulled_over_via((left, right), at, still=still))
+
+        (pose,) = result.bodies
+        via = at if still else result.vias[0].position
+        for pad in (left, right):
+            after = overlap(moved(pose, copper(pad)), via)
+            assert after >= overlap(copper(pad), at) - NM_ROUNDING
+
+    def test_a_pad_over_vias_of_its_net_wholly_inside_takes_none_deeper(
+        self,
+    ) -> None:
+        # A grid of four vias, each 0.4 mm inside an edge; the pull, +x.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 1.0), (2.4, 2.4))
+        grid = ((3.2, 1.0), (4.8, 1.0), (4.0, 0.2), (4.0, 1.8))
+        scenario = scenarios.pulled_over_via(
+            (pad,), grid[0], still=True, also_still=grid[1:]
+        )
+
+        (pose,) = run(scenario).bodies
+
+        for at in grid:
+            after = overlap(moved(pose, copper(pad)), at)
+            assert after >= overlap(copper(pad), at) - NM_ROUNDING
+
+    @pytest.mark.parametrize("still", ["pad", "via"])
+    def test_a_pad_and_a_via_of_its_net_pressed_together_end_touching(
+        self, still: str
+    ) -> None:
+        # The via's ring starts 0.3 mm right of the pad: the via's chains
+        # press it onto the still pad, or the pad's pull presses the pad
+        # onto the still via.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (5.6, 2.0)
+        if still == "pad":
+            result = run(scenarios.via_to_still_pad(pad, at))
+            (via,) = result.vias
+            ends = copper(pad).distance(Point(via.position))
+        else:
+            result = run(scenarios.pulled_over_via((pad,), at, still=True))
+            (pose,) = result.bodies
+            ends = moved(pose, copper(pad)).distance(Point(at))
+
+        assert ends >= VIA_RADIUS - NM_ROUNDING
+        assert ends < VIA_RADIUS + PRESSED
+
+    def test_a_moving_via_held_on_a_moving_pad_of_its_net_ends_touching(
+        self,
+    ) -> None:
+        # The via's ring starts 0.1 mm right of the pad, its chains holding
+        # it in x. The pull, mostly +x, presses the pad onto it, pushing it
+        # against its chains, and the pad slides down along it by the
+        # pull's 0.8 mm.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (5.4, 2.0)
+        scenario = scenarios.pulled_over_via(
+            (pad,), at, held_at=at, pull_from=(9.0, 3.2)
+        )
+
+        result = run(scenario)
+
+        (pose,) = result.bodies
+        (via,) = result.vias
+        ends = moved(pose, copper(pad)).distance(Point(via.position))
+        assert ends >= VIA_RADIUS - NM_ROUNDING
+        assert ends < VIA_RADIUS + PRESSED
+        assert pose.translation[1] < -MOVES
+
+    def test_a_rerun_from_a_pad_pressed_on_a_moving_via_of_its_net_moves_nothing(
+        self,
+    ) -> None:
+        # The pad's pull presses it onto the via, which its chains hold in
+        # x. The rerun starts where the first run left them: the via, its
+        # chains' far ends and the pull's moved back by the pad's
+        # translation.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (5.4, 2.0)
+        first = run(scenarios.pulled_over_via((pad,), at, held_at=at))
+        (pose,) = first.bodies
+        tx, ty = pose.translation
+        vx, vy = first.vias[0].position
+        x, y = scenarios.PULLED_FROM
+        start = (vx - tx, vy - ty)
+        again = scenarios.pulled_over_via(
+            (pad,),
+            start,
+            held_at=(at[0] - tx, at[1] - ty),
+            pull_from=(x - tx, y - ty),
+        )
+
+        result = run(again)
+
+        (rerun,) = result.bodies
+        assert math.hypot(*rerun.translation) < REPORTED
+        assert math.dist(result.vias[0].position, start) < REPORTED
+
+    def test_a_rerun_from_a_pad_pushed_off_a_via_of_its_net_moves_nothing(
+        self,
+    ) -> None:
+        # The via's ring starts 0.5 mm into the pad past its right edge. The
+        # rerun starts where the first run left the pad: the via and the
+        # pull's far end moved back by the pad's translation.
+        pad = scenarios.big_pad("R1-1", "A", (4.0, 2.0))
+        at = (4.8, 2.0)
+        (pose,) = run(scenarios.pulled_over_via((pad,), at, still=True)).bodies
+        tx, ty = pose.translation
+        x, y = scenarios.PULLED_FROM
+        again = scenarios.pulled_over_via(
+            (pad,), (at[0] - tx, at[1] - ty), still=True, pull_from=(x - tx, y - ty)
+        )
+
+        (rerun,) = run(again).bodies
+
+        assert math.hypot(*rerun.translation) < REPORTED
 
     def test_a_pad_in_its_zone_slides_over_no_static_via_of_its_net(self) -> None:
         via = scenarios.through_via("a", "A", scenarios.IN_THE_WAY)
