@@ -72,7 +72,7 @@ places name as added by the option that added them
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import pairwise
 from types import MappingProxyType
@@ -149,6 +149,9 @@ class Violation:
     """The clearance required there, between copper of two nets, mm; None
     where no single clearance applies, as for a hole, the board edge or
     two vias of one net."""
+    bodies: frozenset[int] = frozenset()
+    """The moving bodies whose copper is inside or too close, by their
+    index among the problem's (`optimize.BodyInput`)."""
 
     @property
     def distance(self) -> float | None:
@@ -443,19 +446,39 @@ def violations(
     asks. A place on an arc's concave side is allowed the arc's offset
     from the chord it lies along (`Chord.allowance`), and one inside by no
     more than START_TOLERANCE is left out. A point a moving outline holds
-    whole is judged by the outline's copper (`_in_outline`, `_covered`)."""
+    whole is judged by the outline's copper (`_in_outline`, `_covered`).
+    Each place names the bodies whose copper it involves
+    (`Violation.bodies`)."""
     clearance_of = {v.via.net: v.clearance for v in vias}
     named = (
-        _violation(i, members, vias, rules, clearance_of.__getitem__) for i in insides
+        (_violation(i, members, vias, rules, clearance_of.__getitem__), i)
+        for i in insides
     )
     # Two members, or a via and a member, are judged by their whole copper,
     # which gives the same place for each place the optimizer finds between
     # them.
     unique: dict[tuple[str, str, Point2], Violation] = {}
-    for v in named:
+    for v, inside in named:
         if v is not None:
-            unique.setdefault((v.subject, v.obstacle, v.at), v)
+            unique.setdefault(
+                (v.subject, v.obstacle, v.at),
+                replace(v, bodies=_bodies(inside, members)),
+            )
     return list(unique.values())
+
+
+def _bodies(inside: _core.Inside, members: Sequence[Member]) -> frozenset[int]:
+    """The bodies whose rigid outlines among `members` `inside` names."""
+    other = (
+        inside.other
+        if inside.against in (_core.InsideOf.MEMBER, _core.InsideOf.OUTLINE)
+        else None
+    )
+    return frozenset(
+        m.body
+        for i in (inside.member, other)
+        if i is not None and isinstance(m := members[i], RigidOutline)
+    )
 
 
 def _violation(
