@@ -81,11 +81,13 @@ from kibends.panel.window import (
     KICAD_PANEL,
     MIN_WIDTH,
     MOVE_FOOTPRINTS_CAPTION,
+    PLACES_NOTE,
     REPORT_HEIGHT,
     STYLE,
     WIDTH,
     PanelWindow,
     Poster,
+    error_colour,
     start_thread,
 )
 from kibends.present import Field, PanelFields
@@ -1321,7 +1323,8 @@ def click(w: PanelWindow, place: int) -> None:
     QTest.mouseClick(
         w.report.detail.viewport(), Qt.MouseButton.LeftButton, pos=spot(w, place)
     )
-    settle()
+    settle()  # the click's end, which sends a probe
+    settle()  # the probe's answer
 
 
 def formats(w: PanelWindow, line: str) -> list[QTextCharFormat]:
@@ -1438,6 +1441,27 @@ class TestPlaces:
         click(w, 0)
         assert marked(w) == [self.LINES[0]]
 
+    def test_the_buttons_turn_off_at_a_click_and_on_once_the_scope_is_read(
+        self, window: Make
+    ) -> None:
+        shown = Shown()
+        w = refusing(window, shown)
+        enabled: list[bool] = []
+
+        def during() -> None:
+            for button in (w.smooth_button, w.unhop_button):
+                enabled.append(button.isEnabled())
+                button.click()
+            w.attempt_run()
+
+        shown.during = during
+
+        click(w, 0)
+
+        assert enabled == [False, False]
+        assert w.controller.state is State.FAILED and marked(w) == [self.LINES[0]]
+        assert w.smooth_button.isEnabled() and w.unhop_button.isEnabled()
+
     def test_marking_a_place_lays_the_list_out_once(self, window: Make) -> None:
         w = refusing(window)
         edits: list[bool] = []
@@ -1489,15 +1513,72 @@ class TestPlaces:
         mime = QGuiApplication.clipboard().mimeData()
         assert mime.text() == outcome.detail and not mime.hasHtml()
 
-    def test_a_failed_click_keeps_the_refusal(self, window: Make) -> None:
-        w = refusing(window, Shown(error=SelectionError("The items are gone")))
+    def test_a_failed_click_shows_in_place_of_the_note_and_keeps_the_refusal(
+        self, window: Make
+    ) -> None:
+        shown = Shown(error=SelectionError("Net <b>A</b> is gone"))
+        w = refusing(window, shown)
         text = w.report.detail.toPlainText()
+        scope = w.scope.text()
 
         click(w, 0)
 
-        assert w.scope.text() == "The items are gone"
+        failed = w.report.click_failed
+        assert failed.isVisible() and not w.report.places_note.isVisible()
+        assert failed.text.text() == "Net <b>A</b> is gone"
+        assert failed.text.textFormat() == Qt.TextFormat.PlainText
+        assert failed.text.palette().windowText().color() == error_colour(w.palette())
+        assert w.report.detail.accessibleDescription() == "Net <b>A</b> is gone"
+        assert w.scope.text() == scope
         assert "<b>Starts inside a clearance</b> — nothing committed" in texts(w.report)
         assert w.report.detail.toPlainText() == text
+
+        shown.error = None
+        click(w, 2)
+
+        assert not failed.isVisible() and w.report.places_note.isVisible()
+        assert w.report.detail.accessibleDescription() == PLACES_NOTE
+
+    def test_the_warnings_hide_a_failed_click_and_give_it_back(
+        self, window: Make
+    ) -> None:
+        run = Scripted(outcome=refusal(), stages=STAGES[:3])
+        run.during = lambda _stage: logger.warning("No copper on net GND3")
+        w = window(run, show=Shown(error=SelectionError("gone")))
+        w.smooth_button.click()
+        settle()
+        click(w, 0)
+
+        w.report.toggle_warnings()
+        assert not w.report.click_failed.isVisible()
+        assert not w.report.places_note.isVisible()
+
+        w.report.toggle_warnings()
+        assert w.report.click_failed.isVisible()
+        assert not w.report.places_note.isVisible()
+
+    @pytest.mark.parametrize(
+        "message", ["The items at this place are gone. " * 8, "x" * 400]
+    )
+    def test_a_long_failure_wraps_and_the_report_area_keeps_its_shape(
+        self, window: Make, message: str
+    ) -> None:
+        w = refusing(window, Shown(error=SelectionError(message)))
+        w.resize(w.width(), w.minimumHeight())
+        settle()
+        width = w.width()
+
+        click(w, 0)
+        settle()
+
+        report, failed = w.report, w.report.click_failed
+        label = failed.text
+        assert w.width() == width and w.minimumWidth() == MIN_WIDTH
+        assert report.height() >= report.minimumSizeHint().height()
+        assert report.detail.height() >= report.detail.minimumHeight()
+        assert label.height() >= label.heightForWidth(label.width())
+        assert not failed.geometry().intersects(report.copy.geometry())
+        assert report.rect().contains(failed.geometry())
 
     def test_the_same_refusal_again_shows_no_mark(self, window: Make) -> None:
         w = refusing(window)

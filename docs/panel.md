@@ -397,10 +397,13 @@ the list and then from link to link, and Return follows the link. A place
 that names no item KiCad can select is plain text. The list grows with the
 window.
 
-While a click is being carried out, further clicks do nothing, and a run
-started then begins once it is done. A click that fails, as when KiCad is
-busy or the items are gone from the board, says so in the scope line until
-the panel next reads the board; the list stays.
+While a click is being carried out, further clicks do nothing. Smooth and
+Unhop are disabled from the click until the panel has read the selection it
+left, usually a moment, so that a run always covers what the scope line
+shows; while KiCad is busy or cannot be reached they stay disabled. A click
+that fails, as when KiCad is busy or the items are gone from the board, says
+why under the list, in place of the note there, until the next click or run;
+the list stays.
 
 Each run logs what it did to a file of its own, and the detail of a
 failure shown with the error icon ends with the file's path; [Run logs](cli.md#run-logs) says where

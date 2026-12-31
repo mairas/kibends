@@ -29,7 +29,8 @@ the elapsed time and the status lines' ages moving.
 The report area's box (`DetailBox`) lists a refused start's places as
 links, those that name KiCad items; a click, or Return on the one Tab has
 reached, goes to `Controller.show_place`, and the place clicked last
-stays marked without the list scrolling.
+stays marked without the list scrolling. The note under the list says what
+a click does, or why the latest one failed (`Controller.click_failure`).
 
 Return activates the focused button or checkbox and otherwise does
 nothing, as in kistitch; it never activates Stop or Next level, so it
@@ -443,13 +444,14 @@ class ElidedLine(QLabel):
 
 
 class Message(QWidget):
-    """An invalid field's message: a warning icon and the text, in the
-    error colour."""
+    """An invalid field's message, or a failed click's: a warning icon and
+    the plain text, in the error colour."""
 
     def __init__(self) -> None:
         super().__init__()
         self.icon = QLabel()
         self.text = QLabel()
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
         self.text.setWordWrap(True)
         self.text.setFont(small(self.text.font()))
         row = QHBoxLayout(self)
@@ -601,6 +603,12 @@ class ReportArea(QWidget):
         self.places_note = QLabel(PLACES_NOTE)
         self.places_note.setWordWrap(True)
         self.places_note.setFont(small(self.places_note.font()))
+        self.click_failed = Message()
+        """Why the latest click on a place failed, in place of the note."""
+        # No word of it widens the window.
+        policy = self.click_failed.text.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.click_failed.text.setSizePolicy(policy)
         self.copy = QPushButton("Copy")
         self.copy.clicked.connect(
             lambda: QGuiApplication.clipboard().setText(self.detail.toPlainText())
@@ -625,6 +633,8 @@ class ReportArea(QWidget):
         under = QHBoxLayout()
         under.setSpacing(GRID_GAP)
         under.addWidget(self.places_note, 1)
+        # Centred as one, or its icon would sit above the line it belongs to.
+        under.addWidget(self.click_failed, 1, Qt.AlignmentFlag.AlignVCenter)
         under.addStretch()
         under.addWidget(self.copy, 0, Qt.AlignmentFlag.AlignTop)
         column.addLayout(under)
@@ -727,6 +737,27 @@ class ReportArea(QWidget):
         self.marked = place
         self.detail.mark(None if self.warnings_shown else place)
 
+    def set_click_failure(self, message: str) -> None:
+        """Show why the latest click on a place failed, or, with no
+        message, the note again."""
+        if message != self.click_failed.text.text():
+            self.click_failed.text.setText(message)
+            self._show_note()
+
+    def _show_note(self) -> None:
+        """The note under the box, while it lists a place with items."""
+        outcome = self.outcome
+        links = (
+            isinstance(outcome, Outcome)
+            and not self.warnings_shown
+            and any(p.ids for p in outcome.places)
+        )
+        failure = self.click_failed.text.text()
+        self.places_note.setVisible(links and not failure)
+        self.click_failed.setVisible(links and bool(failure))
+        self.detail.setAccessibleDescription((failure or PLACES_NOTE) if links else "")
+        self.updateGeometry()
+
     def _show_detail(self) -> None:
         """Fill the box with the warnings if they are shown, else with the
         outcome's detail."""
@@ -740,16 +771,15 @@ class ReportArea(QWidget):
         self.detail.show_text(text, places)
         self.mark(self.marked)
         shown = bool(text or places)
-        links = any(p.ids for p in places)
         self.detail.setVisible(shown)
-        self.detail.setAccessibleDescription(PLACES_NOTE if links else "")
         self.copy.setVisible(shown)
-        self.places_note.setVisible(links)
+        self._show_note()
 
     def recolour(self) -> None:
         muted = secondary(self.palette())
         for label in (self.hint, self.places_note, *self.keys):
             tinted(label, muted)
+        tinted(self.click_failed.text, error_colour(self.palette()))
 
 
 class PanelWindow(QWidget):
@@ -1203,6 +1233,7 @@ class PanelWindow(QWidget):
             self.graph.setAccessibleDescription(c.graph_description)
         self.report.set_outcome(c.report)
         self.report.mark(c.shown_place)
+        self.report.set_click_failure(c.click_failure)
         label = c.stop_label
         self.stop_button.setText(f"&{label}" if label == STOP else label)
         self.stop_button.setToolTip(c.stop_tip)

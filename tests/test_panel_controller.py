@@ -2690,105 +2690,198 @@ class TestPlaces:
         ],
         ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else "",
     )
-    def test_a_failed_click_shows_in_the_scope_line_until_a_probe_answers(
+    def test_a_failed_click_shows_beside_the_list_and_probes_leave_it(
         self, error: BaseException, says: str, log: list[str]
     ) -> None:
         clock = Manual()
         p = refused(clock=clock)
         c = p.controller
         report = c.report
-        c.tick()
+        assert c.click_failure == ""
         p.shown.error = error
-        clock.now = 5.0
 
         c.show_place(0)
 
-        assert c.scope_line == Line("", says)
-        assert c.report == report and c.state is State.FAILED
-        assert c.smooth_enabled
-        assert any("Traceback" in line for line in log) == isinstance(error, Panic)
-        clock.now = 5.9
-        c.tick()
-        assert c.scope_line == Line("", says)
-        clock.now = 6.0
-        c.tick()
+        assert c.click_failure == says
         assert c.scope_line == WHOLE_BOARD
-        assert c.report == report and c.shown_place == 0
+        assert c.report == report and c.state is State.FAILED
+        assert any("Traceback" in line for line in log) == isinstance(error, Panic)
+        clock.now = 60.0
+        c.tick()
+        assert c.click_failure == says and c.shown_place == 0
 
-    def test_a_probe_sent_before_a_click_failed_does_not_clear_it(self) -> None:
+    def test_the_next_click_clears_a_failure_as_it_is_made(self) -> None:
         spawned = Spawned()
         p = refused(spawn=spawned)
-        p.controller.tick()
-        probe = spawned.waiting.pop()
         p.shown.error = SelectionError("gone")
         p.controller.show_place(0)
         spawned.finish()
+        assert p.controller.click_failure == "gone"
 
-        probe()
+        p.controller.show_place(2)
 
-        assert p.controller.scope_line == Line("", "gone")
+        assert p.controller.click_failure == ""
 
-    def test_the_selection_is_read_again_at_once_after_a_click(self) -> None:
+    def test_a_new_run_clears_a_failed_click(self) -> None:
+        p = refused()
+        p.shown.error = SelectionError("gone")
+        p.controller.show_place(0)
+        during: list[str] = []
+        p.scripted.during = lambda _stage: during.append(p.controller.click_failure)
+
+        p.controller.smooth()
+
+        assert during and not any(during)
+        assert p.controller.click_failure == ""
+
+    def test_a_board_switch_clears_a_failed_click(self) -> None:
         clock = Manual()
         board = ten_tracks_four_vias()
         p = refused(probe=prober(board), clock=clock)
+        p.shown.error = SelectionError("gone")
+        p.controller.show_place(0)
+        board.document = DocumentSpecifier(board_filename="other.kicad_pcb")
+        clock.now = 60.0
+
         p.controller.tick()
+
+        assert p.controller.title.endswith("other.kicad_pcb")
+        assert p.controller.click_failure == ""
+
+    @pytest.mark.parametrize("error", [None, SelectionError("gone"), Panic("boom")])
+    def test_no_run_starts_from_a_click_until_a_probe_sent_after_it_answers(
+        self, error: BaseException | None
+    ) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        c = p.controller
+        c.tick()
+        spawned.finish()
+        assert c.smooth_enabled and c.unhop_enabled
+        p.shown.error = error
+
+        def refuses() -> bool:
+            runs = len(p.scripted.options), p.unhopping.calls
+            assert not c.smooth_enabled and not c.unhop_enabled
+            assert not c.smooth() and not c.unhop()
+            return (len(p.scripted.options), p.unhopping.calls) == runs
+
+        c.show_place(0)
+        assert refuses()
+        (click,) = spawned.waiting
+        spawned.waiting.clear()
+        click()
+
+        assert refuses()
+        # The click's end sent the probe, with no tick.
+        (probe,) = spawned.waiting
+        spawned.waiting.clear()
+        probe()
+        assert c.smooth_enabled and c.unhop_enabled
+        assert c.smooth()
+
+    @pytest.mark.parametrize("answers_first", [True, False])
+    def test_a_probe_sent_before_a_click_ends_does_not_enable_a_run(
+        self, answers_first: bool
+    ) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        c = p.controller
+        c.tick()
+        c.show_place(0)
+        probe, click = spawned.waiting
+        spawned.waiting.clear()
+
+        for work in (probe, click) if answers_first else (click, probe):
+            work()
+            assert not c.smooth_enabled and not c.unhop_enabled
+
+        c.tick()
+        (fresh,) = spawned.waiting
+        spawned.waiting.clear()
+        fresh()
+        assert c.smooth_enabled and c.unhop_enabled
+
+    def test_no_probe_is_sent_while_a_click_is_out(self) -> None:
+        spawned = Spawned()
+        clock = Manual()
+        p = refused(spawn=spawned, clock=clock)
+        p.controller.tick()
+        spawned.finish()
+        p.controller.show_place(0)
+        clock.now = 60.0
+
+        p.controller.tick()
+
+        assert len(spawned.waiting) == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ApiError("busy", code=ApiStatusCode.AS_BUSY),
+            KiCadConnectionError("down"),
+            ApiError("nope"),
+        ],
+        ids=["busy", "unreachable", "refused"],
+    )
+    def test_a_failed_probe_after_a_click_keeps_runs_off_until_one_succeeds(
+        self, error: BaseException
+    ) -> None:
+        clock = Manual()
+        read = prober(ten_tracks_four_vias())
+        failing: list[BaseException] = []
+
+        def probe(known: BoardId | None) -> Probe:
+            if failing:
+                raise failing[0]
+            return read(known)
+
+        p = refused(probe=probe, clock=clock)
+        c = p.controller
+        failing.append(error)
+
+        c.show_place(0)
+        for clock.now in (60.0, 120.0):
+            c.tick()
+            assert not c.smooth_enabled and not c.unhop_enabled
+
+        failing.clear()
+        clock.now = 180.0
+        c.tick()
+        assert c.smooth_enabled and c.unhop_enabled
+
+    def test_a_worker_that_cannot_start_leaves_no_button_off(self) -> None:
+        full: list[bool] = []
+
+        def spawn(work: Callable[[], None], *, daemon: bool) -> None:
+            if full:
+                raise RuntimeError("can't start new thread")
+            work()
+
+        clock = Manual()
+        p = refused(spawn=spawn, clock=clock)
+        c = p.controller
+        full.append(True)
+
+        c.show_place(0)
+
+        assert "can't start new thread" in c.click_failure
+        assert not c.smooth_enabled
+        full.clear()
+        clock.now = 60.0
+        c.tick()
+        assert c.smooth_enabled and c.unhop_enabled
+        c.show_place(2)
+        assert p.shown.asked == [("v1", "t2")]
+
+    def test_the_selection_is_read_again_at_once_after_a_click(self) -> None:
+        board = ten_tracks_four_vias()
+        p = refused(probe=prober(board), clock=Manual())
         p.shown.during = lambda: setattr(board, "selection", [board.vias[0]])
 
         p.controller.show_place(0)
-        p.controller.tick()
 
         assert p.controller.scope_line.bold == "Selection"
-
-    @pytest.mark.parametrize("operation", Operation)
-    def test_a_run_reads_kicad_only_once_the_click_before_it_has_ended(
-        self, operation: Operation
-    ) -> None:
-        held = threading.Event()
-        threads: list[threading.Thread] = []
-        order: list[str] = []
-        threaded: list[bool] = []
-
-        def spawn(work: Callable[[], None], *, daemon: bool) -> None:
-            if not threaded:
-                work()
-                return
-            threads.append(threading.Thread(target=work, daemon=True))
-            threads[-1].start()
-
-        def during() -> None:
-            held.wait(10)
-            order.append("shown")
-
-        p = refused(spawn=spawn)
-        threaded.append(True)
-        p.shown.during = during
-        p.scripted.during = p.unhopping.during = lambda s: order.append(s.value)
-        c = p.controller
-        c.show_place(0)
-
-        start = c.smooth if operation is Operation.SMOOTH else c.unhop
-        assert start()
-        assert c.state is State.RUNNING and order == []
-        held.set()
-        for thread in threads:
-            thread.join(10)
-
-        assert order[0] == "shown" and len(order) > 1
-
-    def test_a_click_that_fails_once_a_run_has_started_says_nothing(self) -> None:
-        spawned = Spawned()
-        p = refused(spawn=spawned)
-        p.shown.error = SelectionError("gone")
-        p.controller.show_place(0)
-        p.controller.smooth()
-
-        spawned.waiting.pop(0)()
-
-        assert p.controller.state is State.RUNNING
-        spawned.finish()
-        assert p.controller.state is State.FAILED
-        assert p.controller.scope_line == WHOLE_BOARD
 
     def test_a_click_during_a_run_is_ignored(self) -> None:
         p = refused()

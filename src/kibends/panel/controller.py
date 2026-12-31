@@ -92,10 +92,13 @@ the KiCad ids of the items it names. A click on one (`show_place`) has
 `show`, `zoom.select_and_zoom` in the app, select them in KiCad and zoom to
 them, on a daemon worker with a connection of its own. The place clicked
 last stays marked (`shown_place`) until the outcome goes. A click while an
-earlier one is still out, or during a run, is ignored, and a run started
-while one is out waits for it on its worker before it reads KiCad, so that
-no click changes the selection under a run. A failed click shows in the
-scope line, as a failed probe does, until a probe sent after it answers.
+earlier one is still out, or during a run, is ignored. A click changes the
+selection, even one that fails, so both operations are disabled from the
+click until a probe sent after it ended has succeeded, and a run always
+starts from the scope the scope line shows. No probe starts while a click
+is out, one sent before it is ignored, and the next goes out as it ends. A
+failed click's message (`click_failure`) stays beside the list until the
+next click or until the outcome goes.
 
 Each operation's status line (`status`) holds its latest result and how
 long ago (`ago`): a smooth's ending and what it changed, an unhop's
@@ -518,13 +521,16 @@ class Controller:
         self._probing = False
         self._last_probe = -float("inf")
         self._epoch = 0
-        """How many runs have started and clicks on a place have ended; a
-        probe sent before the latest answers with what that may have
-        changed, and is ignored."""
-        self._showing: threading.Event | None = None
-        """Set once the click on a place that is out has left KiCad; None
-        while none is out."""
+        """How many runs and clicks on a place have started; a probe sent
+        before the latest answers with what that may have changed, and is
+        ignored."""
+        self._showing = False
+        """Whether a click on a place is out."""
+        self._scope_stale = False
+        """Whether no probe has succeeded since the latest click on a place,
+        so that the scope line may not say what KiCad has selected."""
         self._shown_place: int | None = None
+        self._click_failure = ""
         self._operation = Operation.SMOOTH
         """The operation of the latest run, or Smooth before any."""
         self._results: dict[Operation, tuple[str, float]] = {}
@@ -738,7 +744,9 @@ class Controller:
 
     @property
     def _can_run(self) -> bool:
-        return self._state in _SETTLED and not (self._blocked or self._totals is None)
+        return self._state in _SETTLED and not (
+            self._blocked or self._totals is None or self._scope_stale
+        )
 
     @property
     def smooth_enabled(self) -> bool:
@@ -938,6 +946,11 @@ class Controller:
         """The place clicked last, by its index among the outcome's."""
         return self._shown_place
 
+    @property
+    def click_failure(self) -> str:
+        """Why the latest click on a place failed, empty if it did not."""
+        return self._click_failure
+
     # What the window asks.
 
     def tick(self) -> None:
@@ -946,6 +959,7 @@ class Controller:
         if (
             self._closed
             or self._probing
+            or self._showing
             or self._state in _IN_RUN
             or now - self._last_probe < PROBE_INTERVAL
         ):
@@ -969,7 +983,10 @@ class Controller:
 
         # A probe out when the window closes must not keep the process
         # alive for the IPC timeout.
-        self._spawn(work, daemon=True)
+        try:
+            self._spawn(work, daemon=True)
+        except RuntimeError as e:  # No thread to be had: retry later.
+            self._probe_failed(epoch, e)
 
     def show_place(self, index: int) -> None:
         """Select the items of the outcome's place `index` in KiCad, in place
@@ -977,15 +994,18 @@ class Controller:
         items, and nothing while a click is out or a run is in progress,
         when no outcome shows."""
         report = self.report
-        if self._closed or self._showing is not None or not isinstance(report, Outcome):
+        if self._closed or self._showing or not isinstance(report, Outcome):
             return
         if index >= len(report.places) or not report.places[index].ids:
             return
         ids = report.places[index].ids
         show = self._show
-        epoch = self._epoch
-        done = self._showing = threading.Event()
+        self._epoch += 1
+        self._showing = True
+        self._scope_stale = True
         self._shown_place = index
+        self._click_failure = ""
+        self._notify()
 
         def work() -> None:
             error: BaseException | None = None
@@ -995,13 +1015,13 @@ class Controller:
                 error = e
                 if not isinstance(e, MAPPED_ERRORS):
                     logger.opt(exception=e).error("Showing a place in KiCad failed")
-            finally:
-                done.set()
-            self._post(partial(self._place_shown, epoch, error))
+            self._post(partial(self._place_shown, error))
 
         # As a probe's worker, it must not outlive a closed window.
-        self._spawn(work, daemon=True)
-        self._notify()
+        try:
+            self._spawn(work, daemon=True)
+        except RuntimeError as e:  # as the probe's
+            self._place_shown(e)
 
     def edit(self, fields: PanelFields) -> None:
         """Take the fields as typed; Ground nets only through
@@ -1124,6 +1144,7 @@ class Controller:
         self._ended = None
         self._outcome = None
         self._shown_place = None
+        self._click_failure = ""
         self._notify()
 
     def _launch(
@@ -1137,11 +1158,8 @@ class Controller:
         stop = self._stop
         post = self._post
         operation = self._operation.value.lower()
-        showing = self._showing
 
         def work() -> None:
-            if showing is not None:
-                showing.wait()
             thread = threading.get_ident()
             warnings: list[str] = []
             sink = logger.add(
@@ -1231,6 +1249,7 @@ class Controller:
             if new:
                 self._read_settings(load=not first_save)
         self._selected = probe.selected
+        self._scope_stale = False
         self._problem = None
         self._blocked = False
         self._busy = False
@@ -1252,6 +1271,7 @@ class Controller:
         self._graph_description = ""
         self._outcome = None
         self._shown_place = None
+        self._click_failure = ""
         self._no_points = NO_RUN_YET
         self._started = None
         self._results.clear()
@@ -1311,20 +1331,18 @@ class Controller:
         self._known = False
         self._notify()
 
-    def _place_shown(self, epoch: int, error: BaseException | None) -> None:
-        """A click on a place has ended, with `error` if it failed, which a
-        run started since leaves unsaid."""
-        self._showing = None
-        if self._closed or epoch != self._epoch:
+    def _place_shown(self, error: BaseException | None) -> None:
+        """A click on a place has ended, with `error` if it failed: read the
+        selection it left at once, or, while a probe from before the click
+        is out, at the first tick after that one answers."""
+        self._showing = False
+        if self._closed:
             return
-        self._epoch += 1
-        if error is None:
-            # The selection changed: read it at the next tick.
-            self._last_probe = -float("inf")
-            return
-        self._problem = error_message(error)
-        self._last_probe = self._clock()
-        self._notify()
+        self._last_probe = -float("inf")
+        if error is not None:
+            self._click_failure = error_message(error)
+            self._notify()
+        self.tick()
 
     def _staged(self, stage: Stage) -> None:
         if stage is Stage.COMMITTING or self._state is State.COMMITTING:
