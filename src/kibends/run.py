@@ -131,7 +131,8 @@ in.
 import importlib
 import math
 import secrets
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
@@ -177,7 +178,12 @@ from kibends.footprints import (
     stays,
 )
 from kibends.footprints import owned_ends as footprint_ends
-from kibends.inside import START_TOLERANCE, InsideClearanceError, arc_chords
+from kibends.inside import (
+    START_TOLERANCE,
+    InsideClearanceError,
+    Violation,
+    arc_chords,
+)
 from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
 from kibends.obstacles import (
@@ -1478,7 +1484,9 @@ def _bodies(read: _Read, board: Board, options: SmoothOptions) -> list[BodyInput
             if c.footprint == fp.id
         ]
         rotates = options.rotate_footprints and not fp.rotation_held
-        bodies.append(BodyInput(fp.reference, tuple(outlines), moving.ends, rotates))
+        bodies.append(
+            BodyInput(fp.reference, tuple(outlines), moving.ends, rotates, fp.id)
+        )
     return bodies
 
 
@@ -1574,12 +1582,59 @@ def _optimize(
             arc_chords=arc_chords(read.arcs),
         )
     except InsideClearanceError as e:
-        raise e.in_frame(read.frame, read.added) from None
+        narrowed = InsideClearanceError(_at_tracks(e.violations, read.selected))
+        raise narrowed.in_frame(read.frame, read.added) from None
     except StoppedInSetupError:
         return None
     _log_gave_up(run.gave_up)
     elapsed = monotonic() - started
     return _Optimized(built, run, elapsed)
+
+
+def _at_tracks(
+    violations: Iterable[Violation], selected: Sequence[Segment]
+) -> list[Violation]:
+    """`violations` with each chain or section among their ids narrowed from
+    all its tracks, of the `selected`, to the one nearest the place
+    (`_nearest_tracks`)."""
+    by_id: dict[str, list[Segment]] = defaultdict(list)
+    for segment in selected:
+        by_id[segment.id].append(segment)
+    return [
+        replace(
+            v,
+            subject_ids=_nearest_tracks(v.subject_ids, by_id, v.at),
+            obstacle_ids=_nearest_tracks(v.obstacle_ids, by_id, v.at),
+        )
+        for v in violations
+    ]
+
+
+def _nearest_tracks(
+    ids: tuple[str, ...], selected: Mapping[str, Sequence[Segment]], at: Point2
+) -> tuple[str, ...]:
+    """Of the tracks among `ids`, one item's, the one of each net nearest
+    `at`, mm, the first of several as near: one of a chain, one of each of
+    a section's two. A stub's place gives the track it hangs off, whose id
+    it has. An id of none of the `selected` tracks, by id, is another
+    item's and stays."""
+    nearest: dict[str, tuple[float, str]] = {}
+    others: list[str] = []
+    for i in ids:
+        if i not in selected:
+            others.append(i)
+            continue
+        for segment in selected[i]:
+            distance = _distance_to(segment, at)
+            if segment.net not in nearest or distance < nearest[segment.net][0]:
+                nearest[segment.net] = (distance, i)
+    return (*others, *(i for _, i in nearest.values()))
+
+
+def _distance_to(segment: Segment, at: Point2) -> float:
+    """How far `at` is from the centreline of `segment`, mm."""
+    ends = [(x / NM_PER_MM, y / NM_PER_MM) for x, y in (segment.start, segment.end)]
+    return float(LineString(ends).distance(Point(at)))
 
 
 def _placed(read: _Read, optimized: _Optimized) -> _Optimized:
@@ -1873,6 +1928,7 @@ def _chain_inputs(
             snapshot.clearance(chain.net),
             np.array(chain.points),
             chain.weighs_as,
+            chain.segment_ids,
         )
         inputs.append(
             ChainInput(

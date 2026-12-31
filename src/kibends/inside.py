@@ -92,7 +92,9 @@ clearance all the same, on their copper layer.
 (`Violation`); `run.run_smooth` gives it the run's frame, in which its
 message prints positions, and the free vias the run added, which its
 places name as added by the option that added them
-(`InsideClearanceError.places`).
+(`InsideClearanceError.places`). Each place also carries the KiCad ids of
+the items it names (`Violation.subject_ids`, `Violation.obstacle_ids`),
+which its text and the judging leave alone.
 """
 
 import math
@@ -178,6 +180,14 @@ class Violation:
     bodies: frozenset[int] = frozenset()
     """The moving bodies whose copper is inside or too close, by their
     index among the problem's (`optimize.BodyInput`)."""
+    subject_ids: tuple[str, ...] = ()
+    """The KiCad ids of the subject: a via's, a moving footprint's, or of a
+    chain or a section all its tracks', which the run narrows to the track
+    nearest `at`, a section's to one of each of its two (`run._at_tracks`).
+    Empty where they are not known."""
+    obstacle_ids: tuple[str, ...] = ()
+    """The KiCad ids of the obstacle: as the subject's, or a static item's
+    (`Obstacle.id`). Empty where it is no item, as the board edge."""
 
     @property
     def distance(self) -> float | None:
@@ -385,6 +395,20 @@ def _member_name(member: Member) -> str:
             f"{member.given.b.description}"
         )
     return member.centreline.description
+
+
+def _member_ids(member: Member) -> tuple[str, ...]:
+    """The KiCad ids of what `member` is drawn as, a section's those of both
+    its tracks (`ChainCentreline.ids`)."""
+    if isinstance(member, PairBlock):
+        return member.given.a.ids + member.given.b.ids
+    return member.centreline.ids
+
+
+def _item_ids(item: Obstacle | None) -> tuple[str, ...]:
+    """The KiCad id of `item`, none for one built from no one item or for
+    None, what no item names."""
+    return () if item is None or item.id is None else (item.id,)
 
 
 def _via_name(via_id: str) -> str:
@@ -716,7 +740,13 @@ def _in_outline(
                 return None
             keep, required = inflation, inflation - via.via.diameter / 2
         return Violation(
-            _via_name(via.via.id), _member_name(ring), at, keep + depth, required
+            _via_name(via.via.id),
+            _member_name(ring),
+            at,
+            keep + depth,
+            required,
+            subject_ids=(via.via.id,),
+            obstacle_ids=_member_ids(ring),
         )
     assert member is not None
     track = min(
@@ -731,6 +761,8 @@ def _in_outline(
         at,
         keep + depth + reach,
         _copper_clearance(member, ring, keep),
+        subject_ids=_member_ids(member),
+        obstacle_ids=_member_ids(ring),
     )
 
 
@@ -762,23 +794,32 @@ def _covered(
         return None
     ring, depth = held
     point = Point(at)
-    # Each: how far it lies from the point, its name, its inflation and the
-    # copper clearance it keeps.
-    found: list[tuple[float, str, float, float | None]] = []
+    # Each: how far it lies from the point, its item, None for the board
+    # edge, its inflation and the copper clearance it keeps.
+    found: list[tuple[float, Obstacle | None, float, float | None]] = []
     for static in _statics(ring.field):
         distances = _distances(static, point)
         k = int(np.argmin(distances))
         item = static.items[k]
         required = None if item.net is None else item.inflation - item.extent
-        found.append((float(distances[k]), item.description, item.inflation, required))
+        found.append((float(distances[k]), item, item.inflation, required))
     for outline, inflation in _board_edges(ring.field):
-        found.append(
-            (float(outline.boundary.distance(point)), BOARD_EDGE, inflation, None)
-        )
+        found.append((float(outline.boundary.distance(point)), None, inflation, None))
+    ids = _member_ids(ring)
     if not found:
-        return Violation(_member_name(ring), STATIC_COPPER, at, depth, None)
-    _, name, inflation, required = min(found, key=lambda f: f[0])
-    return Violation(_member_name(ring), name, at, inflation + depth, required)
+        return Violation(
+            _member_name(ring), STATIC_COPPER, at, depth, None, subject_ids=ids
+        )
+    _, item, inflation, required = min(found, key=lambda f: f[0])
+    return Violation(
+        _member_name(ring),
+        BOARD_EDGE if item is None else item.description,
+        at,
+        inflation + depth,
+        required,
+        subject_ids=ids,
+        obstacle_ids=_item_ids(item),
+    )
 
 
 def _via_and_member(
@@ -820,7 +861,13 @@ def _via_and_member(
     depth, keep, track = worst
     required = keep - track.width / 2 - via.via.diameter / 2
     return Violation(
-        _via_name(via.via.id), _member_name(member), via.via.position, depth, required
+        _via_name(via.via.id),
+        _member_name(member),
+        via.via.position,
+        depth,
+        required,
+        subject_ids=(via.via.id,),
+        obstacle_ids=_member_ids(member),
     )
 
 
@@ -864,7 +911,13 @@ def _via_and_wall(via: ViaInput, wall: RigidOutline, rules: Rules) -> Violation 
     if depth <= START_TOLERANCE:
         return None
     return Violation(
-        _via_name(via.via.id), _member_name(wall), via.via.position, depth, required
+        _via_name(via.via.id),
+        _member_name(wall),
+        via.via.position,
+        depth,
+        required,
+        subject_ids=(via.via.id,),
+        obstacle_ids=_member_ids(wall),
     )
 
 
@@ -901,6 +954,8 @@ def _two_vias(
         via.via.position,
         depth,
         required,
+        subject_ids=(via.via.id,),
+        obstacle_ids=(other.via.id,),
     )
 
 
@@ -912,14 +967,15 @@ def _via_and_stops(
     net standing still (`ViaInput.own_vias`), judged for hole-to-hole; its
     net's pads only stop it."""
     centre = Point(via.via.position)
-    worst: tuple[float, str] | None = None
+    # Its depth, name and ids.
+    worst: tuple[float, str, tuple[str, ...]] | None = None
     for static in _statics(via.own_net):
         for item in static.items:
             if item.kind is not ObstacleKind.HOLE:
                 continue
             depth = item.inflation - float(item.geometry.distance(centre))
             if worst is None or depth > worst[0]:
-                worst = (depth, item.description)
+                worst = (depth, item.description, _item_ids(item))
     for other in via.own_vias:
         keep = via_via_inflation(
             via.via,
@@ -933,11 +989,19 @@ def _via_and_stops(
             continue
         depth = keep - math.dist(via.via.position, other.position)
         if worst is None or depth > worst[0]:
-            worst = (depth, _via_name(other.id))
+            worst = (depth, _via_name(other.id), (other.id,))
     if worst is None or worst[0] <= START_TOLERANCE:
         return None
-    depth, obstacle = worst
-    return Violation(_via_name(via.via.id), obstacle, via.via.position, depth, None)
+    depth, obstacle, ids = worst
+    return Violation(
+        _via_name(via.via.id),
+        obstacle,
+        via.via.position,
+        depth,
+        None,
+        subject_ids=(via.via.id,),
+        obstacle_ids=ids,
+    )
 
 
 def _via_and_static(via: ViaInput) -> Violation | None:
@@ -993,13 +1057,23 @@ def _via_and_static(via: ViaInput) -> Violation | None:
         if depth <= START_TOLERANCE:
             return None
     obstacle = _unnamed(field, statics)
+    ids: tuple[str, ...] = ()
     required: float | None = None
     if found is not None and found[1] < -START_TOLERANCE:
         item, _ = found
         obstacle = item.description
+        ids = _item_ids(item)
         if item.net is not None:
             required = item.inflation - via.via.diameter / 2 - item.extent
-    return Violation(_via_name(via.via.id), obstacle, via.via.position, depth, required)
+    return Violation(
+        _via_name(via.via.id),
+        obstacle,
+        via.via.position,
+        depth,
+        required,
+        subject_ids=(via.via.id,),
+        obstacle_ids=ids,
+    )
 
 
 def _static_allowance(item: Obstacle, at: Point2, toward: Point2) -> float:
@@ -1133,6 +1207,8 @@ def _two_members(
         at,
         depth,
         _copper_clearance(member, other, keep),
+        subject_ids=_member_ids(member),
+        obstacle_ids=_member_ids(other),
     )
 
 
@@ -1152,7 +1228,8 @@ for the allowance."""
 class _Inside:
     """Where a place's copper is inside one obstacle's clearance."""
 
-    obstacle: str
+    obstacle: Obstacle | None
+    """None for the board edge."""
     samples: tuple[Sample, ...]
     """Each deeper than START_TOLERANCE."""
     required: float | None
@@ -1332,7 +1409,7 @@ def _insides(
             inside = _item_samples(
                 item, float(keeps[k]), copper, samples, track, chords
             )
-            found.append(_Inside(item.description, tuple(inside), required))
+            found.append(_Inside(item, tuple(inside), required))
     edge = field.edge
     if edge is not None and len(samples):
         outline, inflation = edge
@@ -1350,7 +1427,7 @@ def _insides(
             partial(_board_edge_allowance, field),
         )
         if inside:
-            found.append(_Inside(BOARD_EDGE, tuple(inside), None))
+            found.append(_Inside(None, tuple(inside), None))
     return found
 
 
@@ -1440,7 +1517,8 @@ def _member_and_static(
         # A wall's field keeps clear of its ring, at the hole's edge.
         offset = -tracks[0].width / 2 if _is_wall(member) else 0.0
     section = isinstance(member, PairBlock)
-    worst: tuple[float, str, Point2, float | None] | None = None
+    # Its depth, the obstacle's name and ids, the place and the clearance.
+    worst: tuple[float, str, tuple[str, ...], Point2, float | None] | None = None
     for track, copper in coppers:
         if copper.is_empty:
             continue
@@ -1449,12 +1527,22 @@ def _member_and_static(
         ):
             judged = _worst(found.samples, track.points, rules.chords)
             if judged is not None and (worst is None or judged[0] > worst[0]):
-                worst = (judged[0], found.obstacle, judged[1], found.required)
+                item = found.obstacle
+                name = BOARD_EDGE if item is None else item.description
+                worst = (judged[0], name, _item_ids(item), judged[1], found.required)
     for depth, at, toward in _unmeasured(field, _samples(place)):
         judged = depth - _centreline_allowance(member, at, toward, rules.chords)
         if worst is None or judged > worst[0]:
-            worst = (judged, STATIC_COPPER, at, None)
+            worst = (judged, STATIC_COPPER, (), at, None)
     if worst is None or worst[0] <= START_TOLERANCE:
         return None
-    depth, obstacle, at, required = worst
-    return Violation(_member_name(member), obstacle, at, depth, required)
+    depth, obstacle, ids, at, required = worst
+    return Violation(
+        _member_name(member),
+        obstacle,
+        at,
+        depth,
+        required,
+        subject_ids=_member_ids(member),
+        obstacle_ids=ids,
+    )

@@ -23,9 +23,11 @@ from conftest import (
     kipy_rect,
     kipy_rectangle,
     kipy_segment,
+    kipy_text,
     kipy_track,
     kipy_via,
     kipy_zone,
+    netclass,
     rotate_field,
 )
 from kipy.geometry import Angle, PolygonWithHoles, Vector2
@@ -40,6 +42,7 @@ import kibends.run as pipeline
 from kibends.bursts import INSIDE_TOLERANCE, OptimizerSettings
 from kibends.chain import NM_PER_MM, Point2
 from kibends.energy import FloatArray
+from kibends.inside import INSIDE_MESSAGE, InsideClearanceError
 from kibends.members import RigidOutline
 from kibends.neighbours import ChainInput
 from kibends.obstacles import COURTYARD_GAP, COURTYARD_RANGE, HOLE_CLEARANCE, Obstacles
@@ -1716,3 +1719,235 @@ class TestPadsOfOtherFootprints:
             for other, against in pads[k + 1 :]:
                 if owner != other:
                     assert copper.distance(against) >= CLEARANCE - SNAPPED
+
+
+BENT = [
+    kipy_track("a", "SIG", (0, 0), (5, 0)),
+    kipy_track("b", "SIG", (5, 0), (10, 5)),
+    kipy_track("c", "SIG", (10, 5), (15, 5)),
+]
+"""A chain of three tracks."""
+
+
+def beside_a_pad() -> FakeBoard:
+    return FakeBoard(
+        selection=list(BENT),
+        tracks=list(BENT),
+        pads=[kipy_pad("q", "GND", 12.5, 5.5)],
+    )
+
+
+def stub_in_a_keepout() -> FakeBoard:
+    """Track a ends 0.2 mm short of its pad's anchor, and the stub to it
+    alone reaches into the rule area."""
+    tracks = [
+        kipy_track("b", "SIG", (0, -5), (0, 0)),
+        kipy_track("a", "SIG", (0, 0), (5, 0)),
+    ]
+    return FakeBoard(
+        selection=list(tracks),
+        tracks=list(tracks),
+        pads=[kipy_pad("p", "SIG", 5.2, 0)],
+        zones=[kipy_zone(kipy_rect(5.25, -1, 6, 1), [BL.BL_F_Cu], zone_id="area")],
+    )
+
+
+def beside_a_fixed_via() -> FakeBoard:
+    tracks = [
+        kipy_track("a", "SIG", (0, 0), (5, 1)),
+        kipy_track("b", "SIG", (5, 1), (10, 0), layer=BL.BL_B_Cu),
+    ]
+    moving = kipy_via("v", "SIG", 5, 1)
+    return FakeBoard(
+        selection=[*tracks, moving],
+        tracks=list(tracks),
+        vias=[moving, kipy_via("w", "GND", 5, 1.7)],
+    )
+
+
+def beside_the_edge() -> FakeBoard:
+    tracks = [
+        kipy_track("a", "SIG", (0, 0.8), (5, 0.8)),
+        kipy_track("b", "SIG", (5, 0.8), (10, 5)),
+    ]
+    edge = kipy_rectangle(
+        (-5, 0.5), (20, 20), layer=BL.BL_Edge_Cuts, width=0.05, shape_id="edge"
+    )
+    return FakeBoard(selection=list(tracks), tracks=list(tracks), shapes=[edge])
+
+
+def two_chains() -> FakeBoard:
+    """Track e of one chain ends 0.3 mm from the inside of track b of
+    another."""
+    tracks = [
+        kipy_track("a", "SIG", (0, 0), (5, 0)),
+        kipy_track("b", "SIG", (5, 0), (10, 0)),
+        kipy_track("d", "GND", (0, 4), (7, 4)),
+        kipy_track("e", "GND", (7, 4), (7, 0.3)),
+    ]
+    return FakeBoard(selection=list(tracks), tracks=list(tracks))
+
+
+def pair_beside_a_pad() -> FakeBoard:
+    """A pair whose tracks p2 and n2 run past a pad of GND."""
+    tracks = [
+        kipy_track("p1", "D_P", (0, 0), (5, 0)),
+        kipy_track("p2", "D_P", (5, 0), (10, 0)),
+        kipy_track("p3", "D_P", (10, 0), (13, -3)),
+        kipy_track("n1", "D_N", (0, 0.45), (4, 0.45)),
+        kipy_track("n2", "D_N", (4, 0.45), (10, 0.45)),
+        kipy_track("n3", "D_N", (10, 0.45), (13, 3.45)),
+    ]
+    return FakeBoard(
+        selection=list(tracks),
+        tracks=list(tracks),
+        netclasses={net: netclass("dp", 0.2, 0.2) for net in ("D_P", "D_N")},
+        pads=[kipy_pad("q", "GND", 7.0, 0.95)],
+    )
+
+
+def beside_a_locked_track() -> FakeBoard:
+    tracks = [
+        kipy_track("a", "SIG", (0, 0), (10, 0)),
+        kipy_track("l", "GND", (3, 0.4), (7, 0.4), locked=True),
+    ]
+    return FakeBoard(selection=list(tracks), tracks=list(tracks))
+
+
+def across_text() -> FakeBoard:
+    track = kipy_track("a", "SIG", (0, 0), (10, 0))
+    return FakeBoard(selection=[track], tracks=[track], texts=[kipy_text("LOGO", 5, 0)])
+
+
+Named = tuple[str, tuple[str, ...], tuple[str, ...]]
+"""A place's line, its subject's ids and its obstacle's."""
+
+
+@pytest.mark.parametrize(
+    ("fake", "places"),
+    [
+        pytest.param(
+            beside_a_pad,
+            [
+                (
+                    "at (12.250, 5.000) mm: SIG on F.Cu from (0.000, 0.000) is "
+                    "0.125 mm from pad q, 0.200 mm required",
+                    ("c",),
+                    ("q",),
+                )
+            ],
+            id="the nearest track and a pad",
+        ),
+        pytest.param(
+            stub_in_a_keepout,
+            [
+                (
+                    "at (5.200, 0.000) mm: SIG on F.Cu from (0.000, -5.000) is "
+                    "0.075 mm inside its clearance of track keepout",
+                    ("a",),
+                    ("area",),
+                )
+            ],
+            id="a stub's track and a rule area",
+        ),
+        pytest.param(
+            beside_a_fixed_via,
+            [
+                (
+                    "at (5.000, 1.000) mm: via v is 0.100 mm from via w, "
+                    "0.200 mm required",
+                    ("v",),
+                    ("w",),
+                )
+            ],
+            id="two vias",
+        ),
+        pytest.param(
+            beside_the_edge,
+            [
+                (
+                    "at (0.000, 0.800) mm: SIG on F.Cu from (0.000, 0.800) is "
+                    "0.125 mm inside its clearance of the board edge",
+                    ("a",),
+                    (),
+                )
+            ],
+            id="a track alone at the board edge",
+        ),
+        pytest.param(
+            two_chains,
+            [
+                (
+                    "at (7.000, 0.300) mm: GND on F.Cu from (0.000, 4.000) is "
+                    "0.050 mm from SIG on F.Cu from (0.000, 0.000), "
+                    "0.200 mm required",
+                    ("e",),
+                    ("b",),
+                ),
+                (
+                    "at (7.000, 0.000) mm: SIG on F.Cu from (0.000, 0.000) is "
+                    "0.050 mm from GND on F.Cu from (0.000, 4.000), "
+                    "0.200 mm required",
+                    ("b",),
+                    ("e",),
+                ),
+            ],
+            id="the nearest track of each of two chains",
+        ),
+        pytest.param(
+            pair_beside_a_pad,
+            [
+                (
+                    "at (6.775, 0.450) mm: the section of D_N on F.Cu from "
+                    "(0.000, 0.450) and D_P on F.Cu from (0.000, 0.000) is "
+                    "0.125 mm from pad q, 0.200 mm required",
+                    ("n2", "p2"),
+                    ("q",),
+                )
+            ],
+            id="the nearest track of each net of a pair",
+        ),
+        pytest.param(
+            beside_a_locked_track,
+            [
+                (
+                    "at (3.275, 0.000) mm: SIG on F.Cu from (0.000, 0.000) is "
+                    "0.150 mm from track l, 0.200 mm required",
+                    ("a",),
+                    ("l",),
+                )
+            ],
+            id="a selected locked track",
+        ),
+        pytest.param(
+            across_text,
+            [
+                (
+                    "at (4.650, 0.000) mm: SIG on F.Cu from (0.000, 0.000) "
+                    "overlaps copper text 'LOGO' by 0.625 mm, 0.200 mm required",
+                    ("a",),
+                    ("text-LOGO",),
+                )
+            ],
+            id="copper text",
+        ),
+    ],
+)
+def test_a_refusal_carries_the_ids_of_what_each_place_names(
+    monkeypatch: pytest.MonkeyPatch, fake: Callable[[], FakeBoard], places: list[Named]
+) -> None:
+    def kicad(**_options: object) -> FakeKiCad:
+        return FakeKiCad(fake())
+
+    monkeypatch.setattr(pipeline.kipy, "KiCad", kicad)
+
+    with pytest.raises(InsideClearanceError) as raised:
+        pipeline.run_smooth(smooth_options(SmoothValues(dry_run=True)))
+
+    assert str(raised.value).splitlines() == [
+        INSIDE_MESSAGE,
+        *(f"  {line}" for line, _, _ in places),
+    ]
+    assert [(v.subject_ids, v.obstacle_ids) for v in raised.value.violations] == [
+        (subject, obstacle) for _, subject, obstacle in places
+    ]

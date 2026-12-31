@@ -1254,7 +1254,8 @@ class BodyBoard:
         fixed: Sequence[Courtyard] = (),
         pairs: Mapping[str, StaticPad] = MappingProxyType({}),
     ) -> BodyInput:
-        """A body of `pads`, their holes' walls and `graphics` carrying
+        """A body of id `description`, of `pads`, their holes' walls and
+        `graphics`, carrying
         `ends`, each outline held by the `zones` of its net and each pad's
         stopped by its net's vias, and of `courtyard`, kept apart from the
         `fixed` courtyards on its layer; each pad of `pairs`, by id, takes
@@ -1272,7 +1273,9 @@ class BodyBoard:
             others = [c for c in fixed if c.layer == courtyard.layer]
             field = build_courtyard_obstacles(others)
             outlines.append(courtyard_outline(courtyard, field))
-        return BodyInput(description, tuple(outlines), tuple(ends), rotates)
+        return BodyInput(
+            description, tuple(outlines), tuple(ends), rotates, id=description
+        )
 
 
 @dataclass(frozen=True)

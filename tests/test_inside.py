@@ -225,7 +225,15 @@ def test_the_chords_sagitta_is_how_far_they_sit_inside_the_arc() -> None:
 
 
 def test_the_refusal_prints_each_place_in_the_run_s_frame() -> None:
-    near = Violation("chain", "pad q", (5.0, 1.0), 0.05, PAIR_CLEARANCE)
+    near = Violation(
+        "chain",
+        "pad q",
+        (5.0, 1.0),
+        0.05,
+        PAIR_CLEARANCE,
+        subject_ids=("t",),
+        obstacle_ids=("q",),
+    )
     over = Violation("chain", "track t", (6.0, 1.0), 0.3, PAIR_CLEARANCE)
     deep = Violation("via v", "via keepout", (2.0, 3.0), 0.1, None)
     frame = UserFrame((1.0, 2.0))
@@ -240,6 +248,11 @@ def test_the_refusal_prints_each_place_in_the_run_s_frame() -> None:
         "  at (1.000, 1.000) mm: via v is 0.100 mm inside its clearance of via keepout",
     ]
     assert error.violations == (near, over, deep)
+    assert [(v.subject_ids, v.obstacle_ids) for v in error.violations] == [
+        (("t",), ("q",)),
+        ((), ()),
+        ((), ()),
+    ]
     assert near.depth > INSIDE_TOLERANCE
 
 
@@ -1321,6 +1334,7 @@ def test_a_via_inside_hole_to_hole_of_a_still_via_of_its_net_is_refused() -> Non
     (violation,) = refused(via_beside_its_net(STILL_APART))
 
     assert (violation.subject, violation.obstacle) == ("via v", "via u")
+    assert (violation.subject_ids, violation.obstacle_ids) == (("v",), ("u",))
     assert violation.depth == pytest.approx(required - STILL_APART)
 
 
@@ -1349,7 +1363,12 @@ def via_over_its_pad(*, drilled: bool) -> Callable[[], RunResult]:
         scenarios.VIA_DIAMETER / 2,
     )
     hole = Obstacle(
-        "hole of pad 1", Point(0.0, 0.0), keep, kind=ObstacleKind.HOLE, owner="G"
+        "hole of pad 1",
+        Point(0.0, 0.0),
+        keep,
+        kind=ObstacleKind.HOLE,
+        owner="G",
+        id="p",
     )
     items = [stop, hole] if drilled else [stop]
     via = scenarios.through_via("v", "G", (x, 0.0))
@@ -1366,6 +1385,7 @@ def test_a_via_inside_hole_to_hole_of_its_net_s_pad_drill_is_refused() -> None:
     (violation,) = refused(via_over_its_pad(drilled=True))
 
     assert violation.obstacle == "hole of pad 1"
+    assert violation.obstacle_ids == ("p",)
     assert violation.depth == pytest.approx(DRILL_INSIDE)
 
 
@@ -2641,6 +2661,7 @@ def test_a_via_wholly_inside_a_moving_pad_is_refused_naming_both() -> None:
     (violation,) = refused(lambda: start_bodies(scenario))
 
     assert (violation.subject, violation.obstacle) == ("via v", "pad R1-1")
+    assert (violation.subject_ids, violation.obstacle_ids) == (("v",), ("R1",))
     assert violation.at == inside
     assert violation.required == pytest.approx(PAIR_CLEARANCE)
     # Its copper reaches its radius past its centre's depth in the pad.
@@ -2665,33 +2686,36 @@ def test_a_moving_pad_over_another_net_s_chain_whole_is_refused() -> None:
     assert violation.distance == pytest.approx(-overlap)
 
 
-def held_static(what: str) -> tuple[scenarios.BodiesScenario, str]:
+def held_static(what: str) -> tuple[scenarios.BodiesScenario, str, str | None]:
     """`scenarios.sliding_pad` with `what` at HELD_AT, static, inside its
-    pad as drawn, and the name the start check gives it."""
+    pad as drawn, the name the start check gives it, and its
+    id, None for what is not one item."""
     x, y = HELD_AT
     if what == "via":
         via = Via("s", "S", HELD_AT, scenarios.VIA_DIAMETER, 0.3, ("F.Cu", "In1.Cu"))
-        return scenarios.sliding_pad(vias=(via,)), "via s"
+        return scenarios.sliding_pad(vias=(via,)), "via s", "s"
     if what == "cutout":
         cutout = box(x - 0.2, y - 0.2, x + 0.2, y + 0.2)
-        return scenarios.sliding_pad(cutouts=(cutout,)), ("the board edge")
+        return scenarios.sliding_pad(cutouts=(cutout,)), "the board edge", None
     if what == "pad":
         small = scenarios.big_pad("U1-1", "D", HELD_AT, (0.2, 0.2))
-        return scenarios.sliding_pad(pads=(small,)), "pad U1-1"
+        return scenarios.sliding_pad(pads=(small,)), "pad U1-1", "U1-1"
     slot = (0.15, 0.0) if what == "slot" else (0.0, 0.0)
     hole = Pad("H1", "H1", "", PadKind.NPTH, HELD_AT, 0.3, None, slot=slot)
-    return scenarios.sliding_pad(pads=(hole,)), "hole of pad H1"
+    return scenarios.sliding_pad(pads=(hole,)), "hole of pad H1", "H1"
 
 
 @pytest.mark.parametrize("what", ["via", "round hole", "slot", "cutout", "pad"])
 def test_static_copper_wholly_inside_a_moving_pad_is_refused_naming_both(
     what: str,
 ) -> None:
-    scenario, name = held_static(what)
+    scenario, name, item = held_static(what)
 
     found = refused(lambda: start_bodies(scenario))
 
     assert {(v.subject, v.obstacle) for v in found} == {("pad R1-1", name)}
+    ids = () if item is None else (item,)
+    assert {(v.subject_ids, v.obstacle_ids) for v in found} == {(("R1",), ids)}
 
 
 def test_another_net_s_pad_anchored_under_a_moving_pad_outside_its_copper_starts() -> (
@@ -2750,6 +2774,11 @@ def test_a_pad_inside_the_pair_gap_of_its_pair_s_track_is_refused_by_the_gap() -
     assert {(v.subject, v.obstacle) for v in found} == {
         ("D_P beside", "pad R1-2"),
         ("pad R1-2", "D_P beside"),
+    }
+    # The footprint of the moving pad, on whichever side it is named.
+    assert {(v.subject, v.subject_ids, v.obstacle_ids) for v in found} == {
+        ("D_P beside", (), ("R1",)),
+        ("pad R1-2", ("R1",), ()),
     }
     for v in found:
         assert v.required == pytest.approx(gap)

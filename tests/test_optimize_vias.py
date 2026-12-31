@@ -446,6 +446,7 @@ class TestViaKeepout:
         (violation,) = refused(lambda: run(below_keepout(top)))
 
         assert (violation.subject, violation.obstacle) == ("via v", "via keepout")
+        assert (violation.subject_ids, violation.obstacle_ids) == (("v",), ("area",))
         assert violation.at == scenarios.DETOUR_VIA
         assert violation.depth == pytest.approx(
             KEEPOUT_DEPTH + scenarios.VIA_DIAMETER / 2
