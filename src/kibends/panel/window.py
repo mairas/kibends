@@ -538,13 +538,15 @@ class DetailBox(QTextBrowser):
     def _colour(self) -> None:
         """Colour the links, and the marked one as a selected row, from the
         palette, in place, which keeps the scroll position and the focused
-        link."""
+        link, and in one edit block, so that Qt lays the list out once, not
+        once a place."""
         palette = self.palette()
         # The active colours: a click in KiCad deactivates the panel.
         colour = partial(palette.color, QPalette.ColorGroup.Active)
         role = QPalette.ColorRole
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
         for i, (place, start, end) in enumerate(self._places):
-            cursor = QTextCursor(self.document())
             cursor.setPosition(start)
             cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
             marked = i == self._marked
@@ -559,6 +561,7 @@ class DetailBox(QTextBrowser):
             if marked:
                 block.setBackground(QBrush(colour(role.Highlight)))
             cursor.setBlockFormat(block)
+        cursor.endEditBlock()
 
     def createMimeDataFromSelection(self) -> QMimeData:
         # As plain text alone: a link leads nowhere outside the panel.

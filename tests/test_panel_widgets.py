@@ -1438,6 +1438,15 @@ class TestPlaces:
         click(w, 0)
         assert marked(w) == [self.LINES[0]]
 
+    def test_marking_a_place_lays_the_list_out_once(self, window: Make) -> None:
+        w = refusing(window)
+        edits: list[bool] = []
+        w.report.detail.document().contentsChanged.connect(lambda: edits.append(True))
+
+        click(w, 0)
+
+        assert marked(w) == [self.LINES[0]] and edits == [True]
+
     def test_a_click_on_a_place_without_ids_does_nothing(self, window: Make) -> None:
         shown = Shown()
         w = refusing(window, shown)
