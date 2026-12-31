@@ -1765,6 +1765,29 @@ def beside_a_fixed_via() -> FakeBoard:
     )
 
 
+def via_beside_a_chain() -> FakeBoard:
+    """A moving via of SIG nearest track e of a chain of GND."""
+    tracks = [
+        kipy_track("a", "SIG", (0, 0), (5, 1)),
+        kipy_track("b", "SIG", (5, 1), (10, 0), layer=BL.BL_B_Cu),
+        kipy_track("d", "GND", (-2, 5), (3, 1.5)),
+        kipy_track("e", "GND", (3, 1.5), (10, 1.5)),
+    ]
+    via = kipy_via("v", "SIG", 5, 1)
+    return FakeBoard(selection=[*tracks, via], tracks=list(tracks), vias=[via])
+
+
+def two_moving_vias() -> FakeBoard:
+    tracks = [
+        kipy_track("a", "SIG", (0, 0), (5, 1)),
+        kipy_track("b", "SIG", (5, 1), (10, 0), layer=BL.BL_B_Cu),
+        kipy_track("d", "GND", (0, 3), (5, 1.7)),
+        kipy_track("e", "GND", (5, 1.7), (10, 3), layer=BL.BL_B_Cu),
+    ]
+    vias = [kipy_via("v", "SIG", 5, 1), kipy_via("w", "GND", 5, 1.7)]
+    return FakeBoard(selection=[*tracks, *vias], tracks=list(tracks), vias=vias)
+
+
 def beside_the_edge() -> FakeBoard:
     tracks = [
         kipy_track("a", "SIG", (0, 0.8), (5, 0.8)),
@@ -1860,7 +1883,31 @@ Named = tuple[str, tuple[str, ...], tuple[str, ...]]
                     ("w",),
                 )
             ],
-            id="two vias",
+            id="a moving via and a fixed one",
+        ),
+        pytest.param(
+            via_beside_a_chain,
+            [
+                (
+                    "at (5.000, 1.000) mm: via v is 0.075 mm from GND on F.Cu "
+                    "from (-2.000, 5.000), 0.200 mm required",
+                    ("v",),
+                    ("e",),
+                )
+            ],
+            id="a moving via and the nearest track of a chain",
+        ),
+        pytest.param(
+            two_moving_vias,
+            [
+                (
+                    "at (5.000, 1.000) mm: via v is 0.100 mm from via w, "
+                    "0.200 mm required",
+                    ("v",),
+                    ("w",),
+                )
+            ],
+            id="two moving vias",
         ),
         pytest.param(
             beside_the_edge,
