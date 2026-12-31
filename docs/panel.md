@@ -386,6 +386,22 @@ failed and what to do, with any long detail in a box with a Copy button;
 the operation's button tries again. "KiCad is busy" means a tool or
 dialog is open in the PCB editor: close it and run again.
 
+"Starts inside a clearance" lists each place where the selected copper is
+too close to something. A place shown in the link colour is a link: a
+click on it selects the items it names in KiCad, the track, via or
+footprint there and what it is too close to, and zooms the editor to them,
+showing at least about 5 mm of the board. The click replaces the selection
+in KiCad, and nothing restores it, so select again before the next Smooth.
+The place clicked last stays highlighted. From the keyboard, Tab moves to
+the list and then from link to link, and Return follows the link. A place
+that names no item KiCad can select is plain text. The list grows with the
+window.
+
+While a click is being carried out, further clicks do nothing, and a run
+started then begins once it is done. A click that fails, as when KiCad is
+busy or the items are gone from the board, says so in the scope line until
+the panel next reads the board; the list stays.
+
 Each run logs what it did to a file of its own, and the detail of a
 failure shown with the error icon ends with the file's path; [Run logs](cli.md#run-logs) says where
 the files are and how many are kept.
