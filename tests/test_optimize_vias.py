@@ -75,7 +75,7 @@ from kibends.obstacles import (
 from kibends.optimize import MAX_ABNORMAL_BURSTS, optimize_chains
 from kibends.pair_blocks import PairInput, pair_block
 from kibends.results import RunResult, Termination
-from kibends.snapshot import LayerSnapshot, Pad, PadKind, Via, ViaZone
+from kibends.snapshot import LayerSnapshot, Pad, PadKind, RuleArea, Via, ViaZone
 from kibends.via_moves import MovingVias
 from kibends.vias import ChainEnd, StaticPad, StaticVia, ViaInput, pairs_with
 
@@ -390,8 +390,8 @@ class TestInsideAZone:
 
 def layer(
     name: str,
-    via_keepouts: tuple[BaseGeometry, ...] = (),
-    track_keepouts: tuple[BaseGeometry, ...] = (),
+    via_keepouts: tuple[RuleArea, ...] = (),
+    track_keepouts: tuple[RuleArea, ...] = (),
 ) -> LayerSnapshot:
     return LayerSnapshot(
         layer=name,
@@ -413,7 +413,8 @@ def below_keepout(top: float, on: str = "B.Cu") -> ViasScenario:
     whose top edge is at y = `top`, across the straight route at y = 0."""
     via = scenarios.through_via("v", "N", scenarios.DETOUR_VIA)
     keepout = box(3, -1, 7, top)
-    layers = [layer(name, (keepout,) if name == on else ()) for name in via.span]
+    area = RuleArea("area", keepout)
+    layers = [layer(name, (area,) if name == on else ()) for name in via.span]
     return ViasScenario(
         "via-keepout",
         scenarios.route("N", scenarios.DETOUR_VIA),
@@ -457,7 +458,7 @@ def beside_track_keepout(keepout: BaseGeometry, on: str) -> ViasScenario:
     holds it where it is on F.Cu."""
     via = scenarios.through_via("v", "N", scenarios.DETOUR_VIA)
     layers = [
-        layer(name, track_keepouts=(keepout,) if name == on else ())
+        layer(name, track_keepouts=(RuleArea("area", keepout),) if name == on else ())
         for name in ("F.Cu", "In1.Cu", "B.Cu")
     ]
     top = build_obstacles(layers[0], "N", scenarios.PAIR_WIDTH)

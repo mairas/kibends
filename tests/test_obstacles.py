@@ -55,15 +55,17 @@ from kibends.obstacles import (
     CompositeField,
     Obstacle,
     Obstacles,
+    build_courtyard_obstacles,
     build_obstacles,
     build_pad_keepouts,
+    build_pad_obstacles,
     build_pair_obstacles,
     build_rigid_obstacles,
     build_rigid_stops,
     containment,
 )
 from kibends.seen import ViaSight
-from kibends.snapshot import ViaZone
+from kibends.snapshot import Courtyard, ViaZone
 from kibends.via_moves import free_distances
 
 LAYER = "F.Cu"
@@ -687,6 +689,69 @@ class TestRigidObstacles:
         distance, _ = keepouts.signed_distance(points((2.9, 0), (3.5, 0)))
         assert distance.tolist() == pytest.approx([0.1, -0.5])
         assert build_pad_keepouts(layer_snapshot(self.board(), LAYER)) is None
+        assert [o.id for o in keepouts.items] == ["no pads"]
+
+
+class TestItemIds:
+    """The KiCad id of the item each obstacle was built from."""
+
+    def test_a_built_field_gives_each_item_s_own(self) -> None:
+        fake = FakeBoard(
+            pads=[
+                kipy_pad("p", "GND", 0, 0, pad_type=PadType.PT_PTH, drill=0.3),
+                kipy_pad("bare", "GND", 5, 0, pad_type=PadType.PT_NPTH, drill=0.3),
+            ],
+            tracks=[kipy_track("t", "GND", (0, 3), (5, 3))],
+            vias=[kipy_via("v", "GND", 8, 0)],
+            shapes=[
+                kipy_segment((0, 8), (5, 8), shape_id="line"),
+                *edge_segments([(-9, -9), (20, -9), (20, 20), (-9, 20)]),
+            ],
+            texts=[kipy_text("LOGO", 8, 8)],
+            zones=[kipy_zone(kipy_rect(0, 5, 2, 7), [BL.BL_F_Cu], zone_id="area")],
+        )
+
+        field = obstacles_of(fake)
+
+        found = {(o.description.split(" ")[0], o.id) for o in field.items}
+        assert found >= {
+            ("pad", "p"),
+            ("hole", "p"),
+            ("hole", "bare"),
+            ("track", "t"),
+            ("track", "area"),
+            ("via", "v"),
+            ("hole", "v"),
+        }
+        assert {o.id for o in field.items if o.description.startswith("copper")} == {
+            "line",
+            "text-LOGO",
+        }
+
+    def test_two_texts_keep_nets_of_their_own_beside_their_ids(self) -> None:
+        fake = FakeBoard(texts=[kipy_text("A", 0, 0), kipy_text("B", 9, 0)])
+        snap = layer_snapshot(fake, LAYER)
+
+        assert [g.kicad_id for g in snap.graphics] == ["text-A", "text-B"]
+        # What a run names moving copper by stays the text's own net.
+        assert [g.id for g in snap.graphics] == [g.net for g in snap.graphics]
+        assert len({g.net for g in snap.graphics}) == 2
+
+    def test_a_courtyard_gives_its_footprint_and_a_still_pad_itself(self) -> None:
+        yard = Courtyard("fp", "R1", "F.CrtYd", box(0, 0, 1, 1))
+        part = kipy_footprint("fp", items=[kipy_pad("p", "GND", 0, 0)])
+        snap = layer_snapshot(FakeBoard(footprints=[part]), LAYER)
+
+        yards = build_courtyard_obstacles([yard])
+        pads = build_pad_obstacles(snap, DEFAULT_CLEARANCE, moving=())
+
+        assert [o.id for o in yards.items] == ["fp"]
+        assert [o.id for o in pads.items] == ["p"]
+
+    def test_an_id_does_not_tell_obstacles_apart(self) -> None:
+        square = box(0, 0, 1, 1)
+
+        assert Obstacle("a", square, 0.1, id="1") == Obstacle("a", square, 0.1, id="2")
 
 
 class TestBoardEdge:

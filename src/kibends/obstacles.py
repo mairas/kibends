@@ -67,7 +67,7 @@ import enum
 import math
 import threading
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
@@ -223,6 +223,11 @@ class Obstacle:
     """With `arc_centre`, the radius of the arc its chords on that side
     stand for: a track's arc's, a copper arc's or circle's inside of its
     stroke (`snapshot.Graphic.arc_radius`)."""
+    id: str | None = field(default=None, compare=False)
+    """The KiCad id of the one item it was built from, a hole's its pad's or
+    via's, a keepout's its rule area's and a courtyard's its footprint's, by
+    which a refusal names it (`inside.Violation.obstacle_ids`); None where
+    it is not one item. It tells no two obstacles apart."""
 
 
 _NAMING = threading.Lock()
@@ -447,6 +452,10 @@ class ChainCentreline:
     """The width in mm it weighs as when tracks are weighed by width, where
     that is not `width`: a stub's, the width of the track it hangs off
     (`chain.Chain.weighs_as`). None for `width`."""
+    ids: tuple[str, ...] = ()
+    """The KiCad ids of what it is drawn as, by which a refusal names it
+    (`inside.Violation`): a chain's tracks (`chain.Chain.segment_ids`), or
+    for a rigid outline its footprint."""
 
 
 class ChainField:
@@ -622,8 +631,8 @@ def _read_layer(snapshot: LayerSnapshot) -> _core.BoardLayer:
         [g.id for g in snapshot.graphics],
         [g.net for g in snapshot.graphics],
         plain_shapes(g.geometry for g in snapshot.graphics),
-        plain_shapes(snapshot.track_keepouts),
-        plain_shapes(snapshot.via_keepouts),
+        plain_shapes(k.outline for k in snapshot.track_keepouts),
+        plain_shapes(k.outline for k in snapshot.via_keepouts),
         None if outline is None else plain_shapes([outline]),
         dict(snapshot.clearances),
         snapshot.default_clearance,
@@ -766,7 +775,13 @@ def _items_of(
                 pad = s.pads[index]
                 assert pad.shape is not None
                 item = Obstacle(
-                    f"pad {pad.name}", pad.shape, inflation, pad.net, 0.0, on
+                    f"pad {pad.name}",
+                    pad.shape,
+                    inflation,
+                    pad.net,
+                    0.0,
+                    on,
+                    id=pad.id,
                 )
             case _Source.TRACK:
                 t = s.tracks[index]
@@ -779,6 +794,7 @@ def _items_of(
                     on,
                     arc_centre=t.arc_centre,
                     arc_radius=_arc_radius(t),
+                    id=t.id,
                 )
             case _Source.VIA_RING:
                 v = s.vias[index]
@@ -789,6 +805,7 @@ def _items_of(
                     v.net,
                     v.diameter / 2,
                     on,
+                    id=v.id,
                 )
             case _Source.GRAPHIC:
                 g = s.graphics[index]
@@ -801,20 +818,25 @@ def _items_of(
                     on,
                     arc_centre=g.arc_centre,
                     arc_radius=g.arc_radius,
+                    id=g.kicad_id,
                 )
             case _Source.TRACK_KEEPOUT:
+                area = s.track_keepouts[index]
                 item = Obstacle(
                     "track keepout",
-                    s.track_keepouts[index],
+                    area.outline,
                     inflation,
                     kind=ObstacleKind.KEEPOUT,
+                    id=area.id,
                 )
             case _Source.VIA_KEEPOUT:
+                area = s.via_keepouts[index]
                 item = Obstacle(
                     "via keepout",
-                    s.via_keepouts[index],
+                    area.outline,
                     inflation,
                     kind=ObstacleKind.KEEPOUT,
+                    id=area.id,
                 )
             case _Source.PAD_HOLE:
                 pad = s.pads[index]
@@ -825,6 +847,7 @@ def _items_of(
                     inflation,
                     kind=ObstacleKind.HOLE,
                     owner=None if pad.kind is PadKind.NPTH else pad.net,
+                    id=pad.id,
                 )
             case _Source.VIA_HOLE:
                 v = s.vias[index]
@@ -834,11 +857,12 @@ def _items_of(
                     inflation,
                     kind=ObstacleKind.HOLE,
                     owner=v.net,
+                    id=v.id,
                 )
             case _Source.PAD_STOP:
                 pad = s.pads[index]
                 assert pad.shape is not None
-                item = Obstacle(f"pad {pad.name}", pad.shape, inflation)
+                item = Obstacle(f"pad {pad.name}", pad.shape, inflation, id=pad.id)
         items.append(item)
     return tuple(items)
 
@@ -933,7 +957,13 @@ def build_pad_keepouts(snapshot: LayerSnapshot) -> Obstacles | None:
         return None
     return Obstacles(
         [
-            Obstacle("pad keepout", area, 0.0, kind=ObstacleKind.KEEPOUT)
+            Obstacle(
+                "pad keepout",
+                area.outline,
+                0.0,
+                kind=ObstacleKind.KEEPOUT,
+                id=area.id,
+            )
             for area in snapshot.pad_keepouts
         ]
     )
@@ -959,6 +989,7 @@ def build_courtyard_obstacles(courtyards: Iterable[Courtyard]) -> Obstacles:
                 COURTYARD_GAP,
                 net=courtyard_net(c.footprint),
                 layer=c.layer,
+                id=c.footprint,
             )
             for c in courtyards
         ]
@@ -996,6 +1027,7 @@ def build_pad_obstacles(
                 ),
                 net=pad_net(p.owner),
                 layer=layer,
+                id=p.id,
             )
             for p in snapshot.pads
             if p.owner is not None and p.owner not in moving and p.shape is not None
