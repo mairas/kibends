@@ -1757,6 +1757,8 @@ class TestCourtyards:
             else ("courtyard of R2", "courtyard of R1", frozenset({0, 1}))
         )
         assert {(v.subject, v.obstacle, v.bodies) for v in found} == {expected}
+        ids = (("R1",), ("R2",)) if fixed else (("R2",), ("R1",))
+        assert {(v.subject_ids, v.obstacle_ids) for v in found} == {ids}
 
 
 def pads_apart(gap: float, *, fixed: bool = False) -> BodiesScenario:

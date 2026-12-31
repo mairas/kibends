@@ -451,6 +451,9 @@ class BodyInput:
     """Pinned ends of the chains given to `optimize_chains`."""
     rotates: bool = True
     """Whether it rotates; one that does not only translates."""
+    id: str | None = None
+    """Its footprint's KiCad id, by which a refusal names it
+    (`inside.Violation`); None for none."""
 
     def __post_init__(self) -> None:
         if not any(outline.rings for outline in self.outlines):
@@ -489,6 +492,8 @@ def rigid_outlines(
         (b, outline) for b, body in enumerate(bodies) for outline in body.outlines
     )
     for n, (b, outline) in enumerate(numbered):
+        body_id = bodies[b].id
+        ids = () if body_id is None else (body_id,)
         wall = outline.wall
         hole = None if wall is None else holes.setdefault((b, wall.ends), len(holes))
         stops = outline.stops
@@ -511,6 +516,7 @@ def rigid_outlines(
                         0.0,
                         outline.clearance,
                         points,
+                        ids=ids,
                     ),
                     outline.layer,
                     np.ones(len(points), dtype=bool),

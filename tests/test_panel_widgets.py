@@ -14,7 +14,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from conftest import FakeBoard
 from loguru import logger
-from PySide6.QtCore import QCoreApplication, QMimeData, Qt
+from PySide6.QtCore import QCoreApplication, QMimeData, QPoint, Qt
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
@@ -22,6 +22,8 @@ from PySide6.QtGui import (
     QGuiApplication,
     QImage,
     QPalette,
+    QTextCharFormat,
+    QTextCursor,
 )
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -35,16 +37,22 @@ from test_panel_controller import (
     LEVELLED,
     PROGRESS,
     SETTINGS_FILE,
+    STAGES,
     STOPPED,
+    THREE_PLACES,
     UNHOP_STAGES,
     Scripted,
     ScriptedUnhop,
+    Shown,
     in_project,
     move,
+    refusal,
 )
 from test_panel_probe import prober, ten_tracks_four_vias
 from test_present import part, report
 
+from kibends.coords import UserFrame
+from kibends.inside import InsideClearanceError, Violation
 from kibends.optimize import Progress
 from kibends.panel.controller import (
     FREE_VIAS_CAPTION,
@@ -54,6 +62,7 @@ from kibends.panel.controller import (
     SETTINGS_TIP,
     Graph,
     Operation,
+    Outcome,
     State,
 )
 from kibends.panel.curve import (
@@ -72,11 +81,13 @@ from kibends.panel.window import (
     KICAD_PANEL,
     MIN_WIDTH,
     MOVE_FOOTPRINTS_CAPTION,
+    PLACES_NOTE,
     REPORT_HEIGHT,
     STYLE,
     WIDTH,
     PanelWindow,
     Poster,
+    error_colour,
     start_thread,
 )
 from kibends.present import Field, PanelFields
@@ -111,6 +122,7 @@ class Make(Protocol):
         unhop: ScriptedUnhop | None = None,
         *,
         board: FakeBoard | None = None,
+        show: Shown | None = None,
     ) -> PanelWindow: ...
 
 
@@ -123,11 +135,13 @@ def window(app: QApplication) -> Iterator[Make]:
         unhop: ScriptedUnhop | None = None,
         *,
         board: FakeBoard | None = None,
+        show: Shown | None = None,
     ) -> PanelWindow:
         w = PanelWindow(
             prober(board or ten_tracks_four_vias()),
             run,
             unhop=unhop or ScriptedUnhop(),
+            show=show or Shown(),
             spawn=lambda work, daemon: work(),
         )
         made.append(w)
@@ -1264,6 +1278,7 @@ class TestRunning:
             prober(ten_tracks_four_vias()),
             Scripted(),
             unhop=ScriptedUnhop(),
+            show=Shown(),
             spawn=spawn,
         )
         w.controller.tick()
@@ -1278,6 +1293,385 @@ class TestRunning:
 
         assert w.controller.state is State.DONE
         assert seen and all(seen)
+        w.deleteLater()
+
+
+def refusing(
+    window: Make, shown: Shown | None = None, error: BaseException | None = None
+) -> PanelWindow:
+    """A window showing a refusal, with THREE_PLACES unless given `error`."""
+    w = window(Scripted(outcome=error or refusal(), stages=STAGES[:3]), show=shown)
+    w.smooth_button.click()
+    settle()
+    return w
+
+
+def spot(w: PanelWindow, place: int) -> QPoint:
+    """A point on the first line of a listed place, in the box's viewport,
+    scrolled into view."""
+    box = w.report.detail
+    text = THREE_PLACES[place].describe(UserFrame())
+    cursor = QTextCursor(box.document())
+    cursor.setPosition(box.toPlainText().index(text) + 3)
+    y = box.cursorRect(cursor).center().y()
+    bar = box.verticalScrollBar()
+    bar.setValue(bar.value() + y - box.viewport().height() // 2)
+    return box.cursorRect(cursor).center()
+
+
+def click(w: PanelWindow, place: int) -> None:
+    QTest.mouseClick(
+        w.report.detail.viewport(), Qt.MouseButton.LeftButton, pos=spot(w, place)
+    )
+    settle()  # the click's end, which sends a probe
+    settle()  # the probe's answer
+
+
+def formats(w: PanelWindow, line: str) -> list[QTextCharFormat]:
+    """The format of each character of `line` of the report's box."""
+    cursor = QTextCursor(w.report.detail.document())
+    start = w.report.detail.toPlainText().index(line)
+    found: list[QTextCharFormat] = []
+    for end in range(start + 1, start + len(line) + 1):
+        cursor.setPosition(end)
+        found.append(cursor.charFormat())
+    return found
+
+
+def linked(w: PanelWindow) -> list[str]:
+    """The lines of the report's box that are links from end to end."""
+    lines = filter(None, w.report.detail.toPlainText().splitlines())
+    return [line for line in lines if all(f.isAnchor() for f in formats(w, line))]
+
+
+def marked(w: PanelWindow) -> list[str]:
+    """The lines of the report's box with a background."""
+    found: list[str] = []
+    block = w.report.detail.document().begin()
+    while block.isValid():
+        if block.blockFormat().background().style() != Qt.BrushStyle.NoBrush:
+            found.append(block.text())
+        block = block.next()
+    return found
+
+
+class TestPlaces:
+    LINES = tuple(v.describe(UserFrame()) for v in THREE_PLACES)
+
+    def test_places_with_ids_are_links_and_the_others_text(self, window: Make) -> None:
+        w = refusing(window)
+
+        assert linked(w) == [self.LINES[0], self.LINES[2]]
+        lines = w.report.detail.toPlainText().splitlines()
+        assert tuple(lines[:3]) == self.LINES
+        assert "/A<B>" in lines[0] and "&" in lines[1]
+        assert w.report.places_note.isVisible()
+
+    def test_the_list_opens_at_its_top(self, window: Make) -> None:
+        w = refusing(window)
+        bar = w.report.detail.verticalScrollBar()
+
+        assert bar.maximum() > 0 and bar.value() == 0
+
+    def test_the_box_grows_with_the_window_alone(self, window: Make) -> None:
+        w = refusing(window)
+        w.resize(w.width(), w.minimumHeight())
+        settle()
+        height = w.report.detail.height()
+        assert height >= w.report.detail.minimumHeight()
+
+        w.resize(w.width(), w.height() + 100)
+        settle()
+
+        assert w.report.detail.height() == height + 100
+
+    def test_links_take_the_palettes_link_colour_and_follow_it(
+        self, app: QApplication, window: Make
+    ) -> None:
+        w = refusing(window)
+        original = app.palette()
+        try:
+            for name in ("#00aa11", "#77bbff"):
+                palette = QPalette(original)
+                palette.setColor(QPalette.ColorRole.Link, QColor(name))
+                app.setPalette(palette)
+                settle()
+                colours = {
+                    f.foreground().color().name() for f in formats(w, self.LINES[0])
+                }
+                assert colours == {name}
+        finally:
+            app.setPalette(original)
+            settle()
+
+    def test_the_cursor_is_a_hand_over_a_link_alone(self, window: Make) -> None:
+        w = refusing(window)
+        view = w.report.detail.viewport()
+
+        QTest.mouseMove(view, spot(w, 0))
+        settle()
+        assert view.cursor().shape() == Qt.CursorShape.PointingHandCursor
+        QTest.mouseMove(view, spot(w, 1))
+        settle()
+        assert view.cursor().shape() != Qt.CursorShape.PointingHandCursor
+
+    def test_a_click_shows_its_place_and_marks_it_without_scrolling(
+        self, window: Make
+    ) -> None:
+        shown = Shown()
+        w = refusing(window, shown)
+        at = spot(w, 2)
+        scrolled = w.report.detail.verticalScrollBar().value()
+        assert scrolled > 0
+        text = w.report.detail.toPlainText()
+
+        QTest.mouseClick(w.report.detail.viewport(), Qt.MouseButton.LeftButton, pos=at)
+        settle()
+
+        assert shown.asked == [("v1", "t2")]
+        assert marked(w) == [self.LINES[2]]
+        colours = {f.foreground().color().name() for f in formats(w, self.LINES[2])}
+        assert colours == {
+            w.palette()
+            .color(QPalette.ColorGroup.Active, QPalette.ColorRole.HighlightedText)
+            .name()
+        }
+        assert w.report.detail.verticalScrollBar().value() == scrolled
+        assert w.report.detail.toPlainText() == text
+        click(w, 0)
+        assert marked(w) == [self.LINES[0]]
+
+    def test_the_buttons_turn_off_at_a_click_and_on_once_the_scope_is_read(
+        self, window: Make
+    ) -> None:
+        shown = Shown()
+        w = refusing(window, shown)
+        enabled: list[bool] = []
+
+        def during() -> None:
+            for button in (w.smooth_button, w.unhop_button):
+                enabled.append(button.isEnabled())
+                button.click()
+            w.attempt_run()
+
+        shown.during = during
+
+        click(w, 0)
+
+        assert enabled == [False, False]
+        assert w.controller.state is State.FAILED and marked(w) == [self.LINES[0]]
+        assert w.smooth_button.isEnabled() and w.unhop_button.isEnabled()
+
+    def test_marking_a_place_lays_the_list_out_once(self, window: Make) -> None:
+        w = refusing(window)
+        edits: list[bool] = []
+        w.report.detail.document().contentsChanged.connect(lambda: edits.append(True))
+
+        click(w, 0)
+
+        assert marked(w) == [self.LINES[0]] and edits == [True]
+
+    def test_a_click_on_a_place_without_ids_does_nothing(self, window: Make) -> None:
+        shown = Shown()
+        w = refusing(window, shown)
+
+        click(w, 1)
+
+        assert shown.asked == [] and marked(w) == []
+
+    def test_links_work_from_the_keyboard(self, window: Make) -> None:
+        shown = Shown()
+        w = refusing(window, shown)
+        w.unhop_button.setFocus()
+
+        QTest.keyClick(w.unhop_button, Qt.Key.Key_Tab)
+        box = w.report.detail
+        assert w.focusWidget() is box
+        QTest.keyClick(box, Qt.Key.Key_Tab)
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        settle()
+        QTest.keyClick(box, Qt.Key.Key_Tab)
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        settle()
+
+        assert shown.asked == [("t1", "p4"), ("v1", "t2")]
+        assert marked(w) == [self.LINES[2]]
+        QTest.keyClick(box, Qt.Key.Key_Tab)
+        assert w.focusWidget() is w.report.copy
+
+    def test_copy_gives_the_detail_as_plain_text(self, window: Make) -> None:
+        w = refusing(window)
+        outcome = w.controller.report
+        assert isinstance(outcome, Outcome)
+
+        click(w, 0)
+        w.report.copy.click()
+
+        assert QGuiApplication.clipboard().text() == outcome.detail
+        w.report.detail.selectAll()
+        w.report.detail.copy()
+        mime = QGuiApplication.clipboard().mimeData()
+        assert mime.text() == outcome.detail and not mime.hasHtml()
+
+    def test_a_failed_click_shows_in_place_of_the_note_and_keeps_the_refusal(
+        self, window: Make
+    ) -> None:
+        shown = Shown(error=SelectionError("Net <b>A</b> is gone"))
+        w = refusing(window, shown)
+        text = w.report.detail.toPlainText()
+        scope = w.scope.text()
+
+        click(w, 0)
+
+        failed = w.report.click_failed
+        assert failed.isVisible() and not w.report.places_note.isVisible()
+        assert failed.text.text() == "Net <b>A</b> is gone"
+        assert failed.text.textFormat() == Qt.TextFormat.PlainText
+        assert failed.text.palette().windowText().color() == error_colour(w.palette())
+        assert w.report.detail.accessibleDescription() == "Net <b>A</b> is gone"
+        assert w.scope.text() == scope
+        assert "<b>Starts inside a clearance</b> — nothing committed" in texts(w.report)
+        assert w.report.detail.toPlainText() == text
+
+        shown.error = None
+        click(w, 2)
+
+        assert not failed.isVisible() and w.report.places_note.isVisible()
+        assert w.report.detail.accessibleDescription() == PLACES_NOTE
+
+    def test_the_warnings_hide_a_failed_click_and_give_it_back(
+        self, window: Make
+    ) -> None:
+        run = Scripted(outcome=refusal(), stages=STAGES[:3])
+        run.during = lambda _stage: logger.warning("No copper on net GND3")
+        w = window(run, show=Shown(error=SelectionError("gone")))
+        w.smooth_button.click()
+        settle()
+        click(w, 0)
+
+        w.report.toggle_warnings()
+        assert not w.report.click_failed.isVisible()
+        assert not w.report.places_note.isVisible()
+
+        w.report.toggle_warnings()
+        assert w.report.click_failed.isVisible()
+        assert not w.report.places_note.isVisible()
+
+    @pytest.mark.parametrize(
+        "message", ["The items at this place are gone. " * 8, "x" * 400]
+    )
+    def test_a_long_failure_wraps_and_the_report_area_keeps_its_shape(
+        self, window: Make, message: str
+    ) -> None:
+        w = refusing(window, Shown(error=SelectionError(message)))
+        w.resize(w.width(), w.minimumHeight())
+        settle()
+        width = w.width()
+
+        click(w, 0)
+        settle()
+
+        report, failed = w.report, w.report.click_failed
+        label = failed.text
+        assert w.width() == width and w.minimumWidth() == MIN_WIDTH
+        assert report.height() >= report.minimumSizeHint().height()
+        assert report.detail.height() >= report.detail.minimumHeight()
+        assert label.height() >= label.heightForWidth(label.width())
+        assert not failed.geometry().intersects(report.copy.geometry())
+        assert report.rect().contains(failed.geometry())
+
+    def test_the_same_refusal_again_shows_no_mark(self, window: Make) -> None:
+        w = refusing(window)
+        click(w, 0)
+
+        w.smooth_button.click()
+        settle()
+
+        assert len(linked(w)) == 2 and marked(w) == []
+
+    def test_the_warnings_take_the_places_box_and_give_it_back(
+        self, window: Make
+    ) -> None:
+        run = Scripted(outcome=refusal(), stages=STAGES[:3])
+        run.during = lambda stage: (
+            logger.warning("No copper on net GND3") if stage is Stage.READING else None
+        )
+        w = window(run)
+        w.smooth_button.click()
+        settle()
+        click(w, 0)
+
+        w.report.toggle_warnings()
+
+        assert w.report.detail.toPlainText() == "No copper on net GND3"
+        assert linked(w) == [] and marked(w) == []
+        assert not w.report.places_note.isVisible()
+        w.report.toggle_warnings()
+        assert linked(w) == [self.LINES[0], self.LINES[2]]
+        assert marked(w) == [self.LINES[0]]
+        assert w.report.places_note.isVisible()
+
+    def test_places_without_any_ids_show_no_link_and_no_note(
+        self, window: Make
+    ) -> None:
+        place = Violation("Via /SDA", "the board edge", (30.02, 18.5), 0.21, None)
+        w = refusing(window, error=InsideClearanceError([place]))
+
+        assert linked(w) == [] and not w.report.places_note.isVisible()
+
+    def test_a_later_outcome_shows_no_links(self, window: Make) -> None:
+        run = Scripted(outcome=refusal(), stages=STAGES[:3])
+        w = window(run)
+        w.smooth_button.click()
+        settle()
+        click(w, 0)
+        run.outcome = RuntimeError("boom <b>&amp;")
+
+        w.smooth_button.click()
+        settle()
+
+        assert linked(w) == [] and marked(w) == []
+        assert not w.report.places_note.isVisible()
+        text = w.report.detail.toPlainText()
+        assert text.startswith("RuntimeError: boom <b>&amp;")
+
+    def test_closing_during_a_click_is_safe(self, app: QApplication) -> None:
+        held = threading.Event()
+        threads: list[threading.Thread] = []
+        refreshed: list[bool] = []
+
+        class Watched(PanelWindow):
+            def refresh(self) -> None:
+                refreshed.append(True)
+                super().refresh()
+
+        def spawn(work: Callable[[], None], *, daemon: bool) -> None:
+            threads.append(threading.Thread(target=work, daemon=daemon))
+            threads[-1].start()
+            if len(threads) < 3:
+                threads[-1].join()
+
+        shown = Shown(error=SelectionError("gone"), during=lambda: held.wait(10))
+        w = Watched(
+            prober(ten_tracks_four_vias()),
+            Scripted(outcome=refusal(), stages=STAGES[:3]),
+            unhop=ScriptedUnhop(),
+            show=shown,
+            spawn=spawn,
+        )
+        w.controller.tick()
+        settle()
+        w.controller.smooth()
+        settle()
+        w.controller.show_place(0)
+        refreshed.clear()
+
+        assert w.close()
+        held.set()
+        threads[-1].join(10)
+        settle()
+
+        assert shown.asked == [("t1", "p4")] and refreshed == []
         w.deleteLater()
 
 

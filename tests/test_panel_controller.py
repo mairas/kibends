@@ -80,6 +80,7 @@ from kibends.panel.controller import (
     Line,
     Operation,
     Outcome,
+    Place,
     RunSmooth,
     RunUnhop,
     SettingsLine,
@@ -244,6 +245,22 @@ class Manual:
         return self.now
 
 
+@dataclass
+class Shown:
+    """A select-and-zoom that records the ids it is given, calls `during`
+    and raises `error`, if any."""
+
+    error: BaseException | None = None
+    during: Callable[[], object] = lambda: None
+    asked: list[tuple[str, ...]] = field(default_factory=list[tuple[str, ...]])
+
+    def __call__(self, ids: Sequence[str]) -> None:
+        self.asked.append(tuple(ids))
+        self.during()
+        if self.error is not None:
+            raise self.error
+
+
 class Spawned:
     """Holds the work handed to worker threads until the test runs it."""
 
@@ -276,11 +293,12 @@ class Panel:
     """A controller whose workers run at once on the test's thread, unless
     `spawn` holds them, and whose every change of state and progress line
     is recorded in `seen`, each change told to `watchers`. Unless given a
-    run, it runs `scripted`."""
+    run, it runs `scripted`; a clicked place goes to `shown`."""
 
     controller: Controller
     scripted: Scripted
     unhopping: ScriptedUnhop
+    shown: Shown
     seen: list[tuple[State, str]] = field(default_factory=list[tuple[State, str]])
     watchers: list[Callable[[], None]] = field(default_factory=list[Callable[[], None]])
     closed: list[bool] = field(default_factory=list[bool])
@@ -308,17 +326,19 @@ def panel(
 
     scripted = Scripted()
     unhopping = ScriptedUnhop()
+    shown = Shown()
     controller = Controller(
         post=lambda call: call(),
         spawn=spawn,
         probe=probe or prober(board or ten_tracks_four_vias()),
+        show=shown,
         smooth=run or scripted,
         unhop=unhop or unhopping,
         clock=clock or Ticking(),
         notify=notify,
         closable=lambda: panels[0].closed.append(True),
     )
-    panels.append(Panel(controller, scripted, unhopping))
+    panels.append(Panel(controller, scripted, unhopping, shown))
     return panels[0]
 
 
@@ -2374,6 +2394,9 @@ class TestErrors:
             body,
             (),
             logged(detail, run_logs) if icon is Icon.CRITICAL else detail,
+            places=tuple(Place(v.describe(UserFrame())) for v in VIOLATIONS)
+            if isinstance(error, InsideClearanceError)
+            else (),
         )
         assert c.fields == EDITED
         assert c.smooth_enabled and not c.stop_enabled
@@ -2521,6 +2544,376 @@ class TestErrors:
 
         assert c.state is State.FAILED
         assert outcome(c).warnings == ("Cannot read the project file",)
+
+
+THREE_PLACES = (
+    Violation(
+        "Chain /A<B> on F.Cu",
+        "pad J3.4",
+        (12.3, 40.115),
+        0.008,
+        0.15,
+        subject_ids=("t1",),
+        obstacle_ids=("p4",),
+    ),
+    Violation("Via /SDA & /SCL", "the board edge", (30.02, 18.5), 0.21, None),
+    Violation(
+        "Via /SDA",
+        "track /SCL",
+        (31.0, 18.5),
+        0.21,
+        0.2,
+        subject_ids=("v1",),
+        obstacle_ids=("t2", "v1"),
+    ),
+)
+"""A refusal's places, the second without ids."""
+
+
+def refusal() -> InsideClearanceError:
+    return InsideClearanceError(THREE_PLACES, UserFrame())
+
+
+def refused(
+    *,
+    spawn: Spawn = lambda work, daemon: work(),
+    probe: Callable[[BoardId | None], Probe] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> Panel:
+    """A panel showing a refusal with THREE_PLACES."""
+    p = panel(spawn=spawn, probe=probe, clock=clock)
+    if isinstance(spawn, Spawned):
+        p.controller.tick()
+        spawn.finish()
+    else:
+        p.controller.tick()
+    p.scripted.outcome = refusal()
+    p.scripted.stages = STAGES[:3]
+    p.controller.smooth()
+    if isinstance(spawn, Spawned):
+        spawn.finish()
+    assert p.controller.state is State.FAILED
+    return p
+
+
+class TestPlaces:
+    def test_each_place_carries_its_line_and_the_ids_it_names(self) -> None:
+        o = failure(refusal(), Operation.SMOOTH)
+
+        assert o.places == (
+            Place(THREE_PLACES[0].describe(UserFrame()), ("t1", "p4")),
+            Place(THREE_PLACES[1].describe(UserFrame())),
+            Place(THREE_PLACES[2].describe(UserFrame()), ("v1", "t2")),
+        )
+        assert o.detail == "\n".join(p.text for p in o.places)
+        assert o.after_places == ""
+
+    def test_what_follows_the_places_is_the_runs_log(self, run_logs: Path) -> None:
+        o = outcome(refused().controller)
+
+        assert o.after_places == logged("x", run_logs)[1:]
+
+    @pytest.mark.parametrize(
+        "error",
+        [e for e in PANEL_FAILURES if not isinstance(e, InsideClearanceError)],
+        ids=lambda e: type(e).__name__,
+    )
+    def test_no_other_failure_has_places(self, error: BaseException) -> None:
+        o = failure(error, Operation.SMOOTH)
+
+        assert o.places == ()
+        assert o.after_places == o.detail
+
+    def test_a_click_shows_its_places_items_and_marks_it(self) -> None:
+        p = refused()
+        assert p.controller.shown_place is None
+
+        p.controller.show_place(2)
+
+        assert p.shown.asked == [("v1", "t2")]
+        assert p.controller.shown_place == 2
+        assert outcome(p.controller).title == "Starts inside a clearance"
+
+    def test_the_call_runs_on_a_daemon_worker(self) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+
+        p.controller.show_place(0)
+
+        assert p.shown.asked == [] and p.controller.shown_place == 0
+        assert spawned.daemons[-1]
+        spawned.finish()
+        assert p.shown.asked == [("t1", "p4")]
+
+    def test_a_place_without_ids_does_nothing(self) -> None:
+        p = refused()
+
+        p.controller.show_place(1)
+
+        assert p.shown.asked == [] and p.controller.shown_place is None
+
+    def test_no_outcome_with_places_shows_nothing(self) -> None:
+        p = opened()
+
+        p.controller.show_place(0)
+        p.controller.smooth()
+        p.controller.show_place(0)
+
+        assert p.shown.asked == [] and p.controller.shown_place is None
+
+    def test_a_click_while_one_runs_is_ignored(self) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        p.controller.show_place(0)
+
+        p.controller.show_place(2)
+
+        assert p.controller.shown_place == 0
+        spawned.finish()
+        assert p.shown.asked == [("t1", "p4")]
+        p.controller.show_place(2)
+        spawned.finish()
+        assert p.shown.asked == [("t1", "p4"), ("v1", "t2")]
+
+    @pytest.mark.parametrize(
+        ("error", "says"),
+        [
+            (
+                ApiError("busy", code=ApiStatusCode.AS_BUSY),
+                "KiCad is busy — close any open tool or dialog in the PCB editor "
+                "and retry",
+            ),
+            (SelectionError("The items are gone"), "The items are gone"),
+            (NoBoardError("No board is open"), "No board is open"),
+            (ApiError("nope"), "KiCad refused the request: nope"),
+            (Panic("boom"), "Unexpected error: Panic: boom"),
+        ],
+        ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else "",
+    )
+    def test_a_failed_click_shows_beside_the_list_and_probes_leave_it(
+        self, error: BaseException, says: str, log: list[str]
+    ) -> None:
+        clock = Manual()
+        p = refused(clock=clock)
+        c = p.controller
+        report = c.report
+        assert c.click_failure == ""
+        p.shown.error = error
+
+        c.show_place(0)
+
+        assert c.click_failure == says
+        assert c.scope_line == WHOLE_BOARD
+        assert c.report == report and c.state is State.FAILED
+        assert any("Traceback" in line for line in log) == isinstance(error, Panic)
+        clock.now = 60.0
+        c.tick()
+        assert c.click_failure == says and c.shown_place == 0
+
+    def test_the_next_click_clears_a_failure_as_it_is_made(self) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        p.shown.error = SelectionError("gone")
+        p.controller.show_place(0)
+        spawned.finish()
+        assert p.controller.click_failure == "gone"
+
+        p.controller.show_place(2)
+
+        assert p.controller.click_failure == ""
+
+    def test_a_new_run_clears_a_failed_click(self) -> None:
+        p = refused()
+        p.shown.error = SelectionError("gone")
+        p.controller.show_place(0)
+        during: list[str] = []
+        p.scripted.during = lambda _stage: during.append(p.controller.click_failure)
+
+        p.controller.smooth()
+
+        assert during and not any(during)
+        assert p.controller.click_failure == ""
+
+    def test_a_board_switch_clears_a_failed_click(self) -> None:
+        clock = Manual()
+        board = ten_tracks_four_vias()
+        p = refused(probe=prober(board), clock=clock)
+        p.shown.error = SelectionError("gone")
+        p.controller.show_place(0)
+        board.document = DocumentSpecifier(board_filename="other.kicad_pcb")
+        clock.now = 60.0
+
+        p.controller.tick()
+
+        assert p.controller.title.endswith("other.kicad_pcb")
+        assert p.controller.click_failure == ""
+
+    @pytest.mark.parametrize("error", [None, SelectionError("gone"), Panic("boom")])
+    def test_no_run_starts_from_a_click_until_a_probe_sent_after_it_answers(
+        self, error: BaseException | None
+    ) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        c = p.controller
+        c.tick()
+        spawned.finish()
+        assert c.smooth_enabled and c.unhop_enabled
+        p.shown.error = error
+
+        def refuses() -> bool:
+            runs = len(p.scripted.options), p.unhopping.calls
+            assert not c.smooth_enabled and not c.unhop_enabled
+            assert not c.smooth() and not c.unhop()
+            return (len(p.scripted.options), p.unhopping.calls) == runs
+
+        c.show_place(0)
+        assert refuses()
+        (click,) = spawned.waiting
+        spawned.waiting.clear()
+        click()
+
+        assert refuses()
+        # The click's end sent the probe, with no tick.
+        (probe,) = spawned.waiting
+        spawned.waiting.clear()
+        probe()
+        assert c.smooth_enabled and c.unhop_enabled
+        assert c.smooth()
+
+    @pytest.mark.parametrize("answers_first", [True, False])
+    def test_a_probe_sent_before_a_click_ends_does_not_enable_a_run(
+        self, answers_first: bool
+    ) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        c = p.controller
+        c.tick()
+        c.show_place(0)
+        probe, click = spawned.waiting
+        spawned.waiting.clear()
+
+        for work in (probe, click) if answers_first else (click, probe):
+            work()
+            assert not c.smooth_enabled and not c.unhop_enabled
+
+        c.tick()
+        (fresh,) = spawned.waiting
+        spawned.waiting.clear()
+        fresh()
+        assert c.smooth_enabled and c.unhop_enabled
+
+    def test_no_probe_is_sent_while_a_click_is_out(self) -> None:
+        spawned = Spawned()
+        clock = Manual()
+        p = refused(spawn=spawned, clock=clock)
+        p.controller.tick()
+        spawned.finish()
+        p.controller.show_place(0)
+        clock.now = 60.0
+
+        p.controller.tick()
+
+        assert len(spawned.waiting) == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ApiError("busy", code=ApiStatusCode.AS_BUSY),
+            KiCadConnectionError("down"),
+            ApiError("nope"),
+        ],
+        ids=["busy", "unreachable", "refused"],
+    )
+    def test_a_failed_probe_after_a_click_keeps_runs_off_until_one_succeeds(
+        self, error: BaseException
+    ) -> None:
+        clock = Manual()
+        read = prober(ten_tracks_four_vias())
+        failing: list[BaseException] = []
+
+        def probe(known: BoardId | None) -> Probe:
+            if failing:
+                raise failing[0]
+            return read(known)
+
+        p = refused(probe=probe, clock=clock)
+        c = p.controller
+        failing.append(error)
+
+        c.show_place(0)
+        for clock.now in (60.0, 120.0):
+            c.tick()
+            assert not c.smooth_enabled and not c.unhop_enabled
+
+        failing.clear()
+        clock.now = 180.0
+        c.tick()
+        assert c.smooth_enabled and c.unhop_enabled
+
+    def test_a_worker_that_cannot_start_leaves_no_button_off(self) -> None:
+        full: list[bool] = []
+
+        def spawn(work: Callable[[], None], *, daemon: bool) -> None:
+            if full:
+                raise RuntimeError("can't start new thread")
+            work()
+
+        clock = Manual()
+        p = refused(spawn=spawn, clock=clock)
+        c = p.controller
+        full.append(True)
+
+        c.show_place(0)
+
+        assert "can't start new thread" in c.click_failure
+        assert not c.smooth_enabled
+        full.clear()
+        clock.now = 60.0
+        c.tick()
+        assert c.smooth_enabled and c.unhop_enabled
+        c.show_place(2)
+        assert p.shown.asked == [("v1", "t2")]
+
+    def test_the_selection_is_read_again_at_once_after_a_click(self) -> None:
+        board = ten_tracks_four_vias()
+        p = refused(probe=prober(board), clock=Manual())
+        p.shown.during = lambda: setattr(board, "selection", [board.vias[0]])
+
+        p.controller.show_place(0)
+
+        assert p.controller.scope_line.bold == "Selection"
+
+    def test_a_click_during_a_run_is_ignored(self) -> None:
+        p = refused()
+        p.scripted.during = lambda _stage: p.controller.show_place(0)
+
+        p.controller.smooth()
+
+        assert p.shown.asked == []
+
+    def test_a_new_outcome_clears_the_mark(self) -> None:
+        p = refused()
+        p.controller.show_place(0)
+
+        p.controller.smooth()
+
+        assert outcome(p.controller).places and p.controller.shown_place is None
+
+    def test_closing_during_a_click_closes_at_once(self) -> None:
+        spawned = Spawned()
+        p = refused(spawn=spawned)
+        p.shown.error = SelectionError("gone")
+        p.controller.show_place(0)
+
+        assert not p.controller.close_asks and p.controller.close()
+        p.seen.clear()
+        notified: list[bool] = []
+        p.watchers.append(lambda: notified.append(True))
+        spawned.finish()
+
+        assert notified == []
+        p.controller.show_place(2)
+        assert spawned.waiting == []
 
 
 class TestClose:

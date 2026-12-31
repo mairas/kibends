@@ -57,16 +57,21 @@ from kipy.proto.board.board_types_pb2 import Via as ViaProto
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.commands.editor_commands_pb2 import (
     AddToSelection,
+    BoundingBoxMode,
     CreateItems,
     CreateItemsResponse,
     DeleteItems,
     DeleteItemsResponse,
+    GetBoundingBox,
+    GetBoundingBoxResponse,
     GetItems,
     GetItemsById,
     GetItemsResponse,
     GetSelection,
     ItemDeletionStatus,
     ItemStatusCode,
+    RunActionResponse,
+    RunActionStatus,
     SelectionResponse,
     UpdateItems,
     UpdateItemsResponse,
@@ -1555,6 +1560,107 @@ class FakeKiCad:
 
     def get_board(self) -> FakeBoard:
         return self.board
+
+
+class Box(NamedTuple):
+    """A bounding box in mm, by its corner of least coordinates."""
+
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+@dataclass
+class ViewClient(FakeClient):
+    """Answers the bounding boxes and AddToSelection, sent directly."""
+
+    def send(self, command: Message, response_type: type[Message]) -> Message:
+        board = self.board
+        assert isinstance(board, ViewBoard)
+        if isinstance(command, GetBoundingBox):
+            return board.answer_boxes(command)
+        if isinstance(command, AddToSelection):
+            return board.answer_add(command)
+        return super().send(command, response_type)
+
+
+@dataclass
+class ViewBoard(FakeBoard):
+    """A FakeBoard whose items are ids with bounding boxes, `boxes`, and
+    which records in `calls`, in order, every request for a box ("boxes"),
+    every change to the selection ("clear", "add") and, through
+    `ViewKiCad`, every action by its name.
+
+    It leaves ids it does not hold out of its answers, and answers
+    AddToSelection with items kipy cannot unwrap, so reading them would
+    fail. `errors` holds what a call raises instead of answering, `statuses`
+    what an action answers instead of RAS_OK, both by the name in `calls`.
+    """
+
+    boxes: dict[str, Box] = field(default_factory=dict[str, Box])
+    selected: list[str] = field(default_factory=list[str])
+    unselectable: set[str] = field(default_factory=set[str])
+    calls: list[str] = field(default_factory=list[str])
+    errors: dict[str, Exception] = field(default_factory=dict[str, Exception])
+    statuses: dict[str, RunActionStatus.ValueType] = field(
+        default_factory=dict[str, RunActionStatus.ValueType]
+    )
+
+    def __post_init__(self) -> None:
+        self.client = ViewClient()
+        super().__post_init__()
+
+    def record(self, call: str) -> None:
+        self.calls.append(call)
+        if (error := self.errors.get(call)) is not None:
+            raise error
+
+    def clear_selection(self) -> None:
+        self.record("clear")
+        self.selected.clear()
+
+    def answer_boxes(self, command: GetBoundingBox) -> GetBoundingBoxResponse:
+        assert command.header.document == self.document
+        assert command.mode == BoundingBoxMode.BBM_ITEM_ONLY
+        self.record("boxes")
+        response = GetBoundingBoxResponse()
+        for kiid in command.items:
+            if (box := self.boxes.get(kiid.value)) is None:
+                continue
+            response.items.append(kiid)
+            answer = response.boxes.add()
+            answer.position.x_nm = round(box.x * NM_PER_MM)
+            answer.position.y_nm = round(box.y * NM_PER_MM)
+            answer.size.x_nm = round(box.width * NM_PER_MM)
+            answer.size.y_nm = round(box.height * NM_PER_MM)
+        return response
+
+    def answer_add(self, command: AddToSelection) -> SelectionResponse:
+        assert command.header.document == self.document
+        self.record("add")
+        self.selected += [
+            i.value
+            for i in command.items
+            if i.value in self.boxes and i.value not in self.unselectable
+        ]
+        response = SelectionResponse()
+        response.items.extend(pack_any(KIID(value=i)) for i in self.selected)
+        return response
+
+
+class ViewKiCad(FakeKiCad):
+    """KiCad showing a `ViewBoard`, whose `calls` its actions join."""
+
+    def __init__(self, board: ViewBoard) -> None:
+        super().__init__(board)
+        self._view = board
+
+    def run_action(self, action: str) -> RunActionResponse:
+        self._view.record(action)
+        return RunActionResponse(
+            status=self._view.statuses.get(action, RunActionStatus.RAS_OK)
+        )
 
 
 def via_ids(field: ObstacleField | None) -> set[str]:

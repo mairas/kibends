@@ -40,6 +40,7 @@ from kibends.snapshot import (
     LayerSnapshot,
     Pad,
     PadKind,
+    RuleArea,
     Track,
     Via,
     ViaZone,
@@ -152,16 +153,16 @@ def layer(name: str) -> LayerSnapshot:
             Track("p-fan", "P", 0.25, LineString([(8, 0.8), (9, 0.3)])),
         ]
         graphics = [Graphic("graphic logo", "HV", staircase())]
-        track_keepouts = [box(8, 3, 9, 4)]
+        track_keepouts = [RuleArea("area", box(8, 3, 9, 4))]
     elif name == "In1.Cu":
         tracks = [Track("i1", "SIG", 0.25, LineString([(1, 3), (9, 3)]))]
-        via_keepouts = [box(1, 6, 2, 7)]
+        via_keepouts = [RuleArea("area", box(1, 6, 2, 7))]
     else:
         tracks = [
             Track("b1", "GND", 0.25, LineString([(1, 6), (9, 6)])),
             Track("b2", "SIG", 0.25, LineString([(1, 4), (9, 4)])),
         ]
-        track_keepouts = [box(8, 3, 9, 4)]
+        track_keepouts = [RuleArea("area", box(8, 3, 9, 4))]
     vias = [v for v in VIAS if v.reaches(name)]
     edge = ((0, 0), (SIDE, 0), (SIDE, SIDE), (0, SIDE), (0, 0))
     return LayerSnapshot(

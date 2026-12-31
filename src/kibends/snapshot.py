@@ -512,6 +512,18 @@ class Graphic:
     names the copper that moves (`obstacles.board_items`)."""
     owner: str | None = None
     """The id of the footprint holding it, None for the board."""
+    kicad_id: str | None = None
+    """The KiCad id of the shape or text it is drawn as, by which a refusal
+    names it (`obstacles.Obstacle.id`); None where not read."""
+
+
+@dataclass(frozen=True, eq=False)
+class RuleArea:
+    """One outline of a rule area that keeps something out."""
+
+    id: str
+    """The rule area's KiCad id, which all its outlines share."""
+    outline: BaseGeometry
 
 
 ROTATE_FIELD = "Kibends.Rotate"
@@ -603,9 +615,9 @@ class LayerSnapshot:
     tracks: tuple[Track, ...]
     vias: tuple[Via, ...]
     graphics: tuple[Graphic, ...]
-    track_keepouts: tuple[BaseGeometry, ...]
+    track_keepouts: tuple[RuleArea, ...]
     """Rule areas on the layer that keep out tracks."""
-    via_keepouts: tuple[BaseGeometry, ...]
+    via_keepouts: tuple[RuleArea, ...]
     """Rule areas on the layer that keep out vias."""
     edge_paths: tuple[tuple[Point2, ...], ...]
     clearances: Mapping[str, float]
@@ -615,7 +627,7 @@ class LayerSnapshot:
     """By net, the clearance it keeps from the other net of its diff pair
     instead of the netclass clearance, mm (`_pair_gaps`)."""
     edge_arcs: EdgeArcs = NO_EDGE_ARCS
-    pad_keepouts: tuple[BaseGeometry, ...] = ()
+    pad_keepouts: tuple[RuleArea, ...] = ()
     """Rule areas on the layer that keep out pads."""
 
     def clearance(self, net: str) -> float:
@@ -702,9 +714,9 @@ class BoardSnapshot:
     tracks: Mapping[str, tuple[Track, ...]]
     vias: tuple[Via, ...]
     graphics: Mapping[str, tuple[Graphic, ...]]
-    track_keepouts: Mapping[str, tuple[BaseGeometry, ...]]
-    via_keepouts: Mapping[str, tuple[BaseGeometry, ...]]
-    pad_keepouts: Mapping[str, tuple[BaseGeometry, ...]]
+    track_keepouts: Mapping[str, tuple[RuleArea, ...]]
+    via_keepouts: Mapping[str, tuple[RuleArea, ...]]
+    pad_keepouts: Mapping[str, tuple[RuleArea, ...]]
     edge_paths: tuple[tuple[Point2, ...], ...]
     clearances: Mapping[str, float]
     """Netclass clearance of every net on the board, in mm."""
@@ -1701,13 +1713,29 @@ def _read_copper_shapes(
         arc = _arc_of(s)
         if arc is None:
             graphics.append(
-                Graphic(description, s.net.name, geometry, id=s.id.value, owner=owner)
+                Graphic(
+                    description,
+                    s.net.name,
+                    geometry,
+                    id=s.id.value,
+                    owner=owner,
+                    kicad_id=s.id.value,
+                )
             )
             continue
         centre, radius = arc
         inner = radius - s.attributes.stroke.width / NM_PER_MM / 2
         graphics.append(
-            Graphic(description, s.net.name, geometry, centre, inner, s.id.value, owner)
+            Graphic(
+                description,
+                s.net.name,
+                geometry,
+                centre,
+                inner,
+                s.id.value,
+                owner,
+                s.id.value,
+            )
         )
     return graphics
 
@@ -1794,7 +1822,14 @@ def _read_copper_text(
         if not geometry.is_empty:
             net = text_net(k)
             graphics.append(
-                Graphic(f"copper text '{t.value}'", net, geometry, id=net, owner=owner)
+                Graphic(
+                    f"copper text '{t.value}'",
+                    net,
+                    geometry,
+                    id=net,
+                    owner=owner,
+                    kicad_id=t.id.value or None,
+                )
             )
     return graphics
 
@@ -1803,10 +1838,10 @@ def _read_keepouts(
     zones: Iterable[kbt.Zone],
     layer: str,
     keeps_out: Callable[[RuleAreaSettings], bool],
-) -> tuple[BaseGeometry, ...]:
+) -> tuple[RuleArea, ...]:
     """The outlines of the rule areas on `layer` whose settings `keeps_out`."""
     return tuple(
-        _polygon(PolygonWithHoles(p))
+        RuleArea(z.id.value, _polygon(PolygonWithHoles(p)))
         for z in zones
         if z.type == ZoneType.ZT_RULE_AREA
         and keeps_out(z.proto.rule_area_settings)

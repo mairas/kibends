@@ -1138,7 +1138,8 @@ class TestKeepoutsAndEdge:
 
         (keepout,) = snapshot(FakeBoard(zones=zones)).track_keepouts
 
-        assert keepout.area == pytest.approx(4)
+        assert keepout.id == "k"
+        assert keepout.outline.area == pytest.approx(4)
 
     def test_via_keepouts_on_the_layer(self) -> None:
         zones = [
@@ -1155,16 +1156,16 @@ class TestKeepoutsAndEdge:
 
         (keepout,) = snapshot(FakeBoard(zones=zones)).via_keepouts
 
-        assert keepout.area == pytest.approx(4)
+        assert keepout.outline.area == pytest.approx(4)
 
     def test_a_circular_keepout_keeps_out_its_disc(self) -> None:
         zone = kipy_zone(kipy_circular_outline((5.0, 5.0), 2.0), [BL.BL_F_Cu])
 
         (keepout,) = snapshot(FakeBoard(zones=[zone])).track_keepouts
 
-        assert keepout.is_valid
-        assert keepout.area == pytest.approx(math.pi * 2.0**2, rel=0.01)
-        assert keepout.contains(Point(5, 5))
+        assert keepout.outline.is_valid
+        assert keepout.outline.area == pytest.approx(math.pi * 2.0**2, rel=0.01)
+        assert keepout.outline.contains(Point(5, 5))
 
     def test_edge_paths_from_board_and_footprint_edge_cuts(self) -> None:
         def edge(a: tuple[float, float], b: tuple[float, float]) -> kbt.BoardSegment:
@@ -2211,8 +2212,8 @@ class TestFootprintZones:
 
         snap = snapshot(holding(FakeBoard(), by, tracks, vias))
 
-        assert [k.area for k in snap.track_keepouts] == [pytest.approx(4)]
-        assert [k.area for k in snap.via_keepouts] == [pytest.approx(9)]
+        assert [k.outline.area for k in snap.track_keepouts] == [pytest.approx(4)]
+        assert [k.outline.area for k in snap.via_keepouts] == [pytest.approx(9)]
 
     def test_a_keepout_counts_only_on_its_own_layer(self, by: str) -> None:
         fake = holding(FakeBoard(), by, kipy_zone(PLANE, [BL.BL_B_Cu]))
@@ -2221,7 +2222,7 @@ class TestFootprintZones:
         both = BoardSnapshot.read(board(fake), ["F.Cu", "B.Cu"])
 
         assert front.slice("F.Cu", ()).track_keepouts == ()
-        assert [k.area for k in both.slice("B.Cu", ()).track_keepouts] == [
+        assert [k.outline.area for k in both.slice("B.Cu", ()).track_keepouts] == [
             pytest.approx(100)
         ]
 
@@ -2822,9 +2823,9 @@ class TestPadKeepouts:
 
         for layer in ("F.Cu", "B.Cu"):
             (keepout,) = snap.pad_keepouts[layer]
-            assert keepout.area == pytest.approx(4)
+            assert keepout.outline.area == pytest.approx(4)
         (sliced,) = snap.slice("F.Cu", ()).pad_keepouts
-        assert sliced.area == pytest.approx(4)
+        assert sliced.outline.area == pytest.approx(4)
 
 
 class TestGeometryHelpers:
