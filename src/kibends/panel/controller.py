@@ -87,6 +87,16 @@ left are only counted, in its headline, and so are footprints a smooth
 left fixed, in their line, with the run's file, which names each and why
 at DEBUG.
 
+A refused start's outcome holds its places (`Outcome.places`), each with
+the KiCad ids of the items it names. A click on one (`show_place`) has
+`show`, `zoom.select_and_zoom` in the app, select them in KiCad and zoom to
+them, on a daemon worker with a connection of its own. The place clicked
+last stays marked (`shown_place`) until the outcome goes. A click while an
+earlier one is still out, or during a run, is ignored, and a run started
+while one is out waits for it on its worker before it reads KiCad, so that
+no click changes the selection under a run. A failed click shows in the
+scope line, as a failed probe does, until a probe sent after it answers.
+
 Each operation's status line (`status`) holds its latest result and how
 long ago (`ago`): a smooth's ending and what it changed, an unhop's
 headline. A failure or a stop that committed nothing keeps the last
@@ -97,7 +107,7 @@ Labs Oy).
 
 import threading
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import partial
@@ -282,6 +292,16 @@ class Icon(Enum):
 
 
 @dataclass(frozen=True)
+class Place:
+    """A place a run refused to start from, as the report area lists it."""
+
+    text: str
+    ids: tuple[str, ...] = ()
+    """The KiCad ids of the items a click on it shows; empty when it names
+    none, and is no link."""
+
+
+@dataclass(frozen=True)
 class Outcome:
     """How a run ended, for the report area: an icon and a headline, its
     `title` in bold, then a `body`, rows of figures, a `detail` too long
@@ -294,6 +314,14 @@ class Outcome:
     rows: tuple[tuple[str, str], ...] = ()
     detail: str = ""
     warnings: tuple[str, ...] = ()
+    places: tuple[Place, ...] = ()
+    """The places a refused start names, whose texts, one after the other
+    on lines of their own, begin `detail`."""
+
+    @property
+    def after_places(self) -> str:
+        """The rest of `detail`, from the line break after the last place."""
+        return self.detail.removeprefix("\n".join(p.text for p in self.places))
 
 
 @dataclass(frozen=True)
@@ -433,6 +461,7 @@ class Controller:
         post: Post,
         spawn: Spawn,
         probe: Callable[[BoardId | None], Probe],
+        show: Callable[[Sequence[str]], None],
         smooth: RunSmooth = run_smooth,
         unhop: RunUnhop = run_unhop,
         clock: Callable[[], float] = monotonic,
@@ -442,6 +471,7 @@ class Controller:
         self._post = post
         self._spawn = spawn
         self._probe = probe
+        self._show = show
         self._smooth = smooth
         self._unhop = unhop
         self._clock = clock
@@ -487,9 +517,14 @@ class Controller:
         """Whether the last probe found KiCad busy."""
         self._probing = False
         self._last_probe = -float("inf")
-        self._runs = 0
-        """How many runs have started; a probe sent before the latest
-        answers with what that run may have changed, and is ignored."""
+        self._epoch = 0
+        """How many runs have started and clicks on a place have ended; a
+        probe sent before the latest answers with what that may have
+        changed, and is ignored."""
+        self._showing: threading.Event | None = None
+        """Set once the click on a place that is out has left KiCad; None
+        while none is out."""
+        self._shown_place: int | None = None
         self._operation = Operation.SMOOTH
         """The operation of the latest run, or Smooth before any."""
         self._results: dict[Operation, tuple[str, float]] = {}
@@ -898,6 +933,11 @@ class Controller:
             return ""
         return COMMITTING_HINT if self._state is State.COMMITTING else UNHOP_HINT
 
+    @property
+    def shown_place(self) -> int | None:
+        """The place clicked last, by its index among the outcome's."""
+        return self._shown_place
+
     # What the window asks.
 
     def tick(self) -> None:
@@ -913,7 +953,7 @@ class Controller:
         self._probing = True
         self._last_probe = now
         known = self._board if self._known else None
-        runs = self._runs
+        epoch = self._epoch
 
         def work() -> None:
             try:
@@ -923,13 +963,45 @@ class Controller:
             except BaseException as e:
                 if not isinstance(e, MAPPED_ERRORS):
                     logger.opt(exception=e).error("The panel's probe failed")
-                self._post(partial(self._probe_failed, runs, e))
+                self._post(partial(self._probe_failed, epoch, e))
                 return
-            self._post(partial(self._probed, runs, probe))
+            self._post(partial(self._probed, epoch, probe))
 
         # A probe out when the window closes must not keep the process
         # alive for the IPC timeout.
         self._spawn(work, daemon=True)
+
+    def show_place(self, index: int) -> None:
+        """Select the items of the outcome's place `index` in KiCad, in place
+        of its selection, and zoom to them; nothing for a place without
+        items, and nothing while a click is out or a run is in progress,
+        when no outcome shows."""
+        report = self.report
+        if self._closed or self._showing is not None or not isinstance(report, Outcome):
+            return
+        if index >= len(report.places) or not report.places[index].ids:
+            return
+        ids = report.places[index].ids
+        show = self._show
+        epoch = self._epoch
+        done = self._showing = threading.Event()
+        self._shown_place = index
+
+        def work() -> None:
+            error: BaseException | None = None
+            try:
+                show(ids)
+            except BaseException as e:  # as the probe's
+                error = e
+                if not isinstance(e, MAPPED_ERRORS):
+                    logger.opt(exception=e).error("Showing a place in KiCad failed")
+            finally:
+                done.set()
+            self._post(partial(self._place_shown, epoch, error))
+
+        # As a probe's worker, it must not outlive a closed window.
+        self._spawn(work, daemon=True)
+        self._notify()
 
     def edit(self, fields: PanelFields) -> None:
         """Take the fields as typed; Ground nets only through
@@ -1042,7 +1114,7 @@ class Controller:
         self._operation = operation
         self._run_scope = self.scope_line
         self._run_board = self._selected is None
-        self._runs += 1
+        self._epoch += 1
         self._state = State.RUNNING
         self._stage = None
         self._stop = threading.Event()
@@ -1051,6 +1123,7 @@ class Controller:
         self._started = self._clock()
         self._ended = None
         self._outcome = None
+        self._shown_place = None
         self._notify()
 
     def _launch(
@@ -1064,8 +1137,11 @@ class Controller:
         stop = self._stop
         post = self._post
         operation = self._operation.value.lower()
+        showing = self._showing
 
         def work() -> None:
+            if showing is not None:
+                showing.wait()
             thread = threading.get_ident()
             warnings: list[str] = []
             sink = logger.add(
@@ -1131,9 +1207,9 @@ class Controller:
 
     # What the workers report.
 
-    def _probed(self, runs: int, probe: Probe) -> None:
+    def _probed(self, epoch: int, probe: Probe) -> None:
         self._probing = False
-        if runs != self._runs:
+        if epoch != self._epoch:
             return
         if probe.totals is not None:
             known = self._board
@@ -1175,6 +1251,7 @@ class Controller:
         self._levels = []
         self._graph_description = ""
         self._outcome = None
+        self._shown_place = None
         self._no_points = NO_RUN_YET
         self._started = None
         self._results.clear()
@@ -1215,9 +1292,9 @@ class Controller:
         line = unreadable.line
         self._detail = "" if line is None else f", line {line}"
 
-    def _probe_failed(self, runs: int, error: BaseException) -> None:
+    def _probe_failed(self, epoch: int, error: BaseException) -> None:
         self._probing = False
-        if runs != self._runs:
+        if epoch != self._epoch:
             return
         if isinstance(error, ApiError) and error.code == ApiStatusCode.AS_BUSY:
             self._busy = True
@@ -1232,6 +1309,21 @@ class Controller:
                 self._problem, self._blocked = error_message(error), False
         self._busy = False
         self._known = False
+        self._notify()
+
+    def _place_shown(self, epoch: int, error: BaseException | None) -> None:
+        """A click on a place has ended, with `error` if it failed, which a
+        run started since leaves unsaid."""
+        self._showing = None
+        if self._closed or epoch != self._epoch:
+            return
+        self._epoch += 1
+        if error is None:
+            # The selection changed: read it at the next tick.
+            self._last_probe = -float("inf")
+            return
+        self._problem = error_message(error)
+        self._last_probe = self._clock()
         self._notify()
 
     def _staged(self, stage: Stage) -> None:
@@ -1558,14 +1650,20 @@ def failure(
                 "for the whole board.",
             )
         case InsideClearanceError():
-            places = error.violations
+            places = tuple(
+                Place(line, tuple(dict.fromkeys((*v.subject_ids, *v.obstacle_ids))))
+                for line, v in zip(
+                    error.places("Add free vias"), error.violations, strict=True
+                )
+            )
             return Outcome(
                 Icon.CRITICAL,
                 "Starts inside a clearance",
                 NOTHING_COMMITTED,
                 f"Move the copper apart or relax the rules, {again} "
                 f"{counted(len(places), 'place')}:",
-                detail="\n".join(error.places("Add free vias")),
+                detail="\n".join(p.text for p in places),
+                places=places,
             )
         case BoardChangedError():
             return Outcome(

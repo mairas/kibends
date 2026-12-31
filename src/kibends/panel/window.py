@@ -26,6 +26,11 @@ controller. A timer
 ticks the controller ten times a second, which sends the probe and keeps
 the elapsed time and the status lines' ages moving.
 
+The report area's box (`DetailBox`) lists a refused start's places as
+links, those that name KiCad items; a click, or Return on the one Tab has
+reached, goes to `Controller.show_place`, and the place clicked last
+stays marked without the list scrolling.
+
 Return activates the focused button or checkbox and otherwise does
 nothing, as in kistitch; it never activates Stop or Next level, so it
 never changes a run; Next level takes its mnemonic, N, or a click.
@@ -55,7 +60,7 @@ which macOS hides when the app loses focus; Wayland ignores the hint.
 import html
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from itertools import pairwise
 from typing import cast
@@ -68,9 +73,11 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
+    QUrl,
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QCloseEvent,
     QColor,
     QFocusEvent,
@@ -82,6 +89,9 @@ from PySide6.QtGui import (
     QResizeEvent,
     QShortcut,
     QShowEvent,
+    QTextBlockFormat,
+    QTextCharFormat,
+    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -98,6 +108,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStyle,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -122,6 +133,7 @@ from kibends.panel.controller import (
     Line,
     Operation,
     Outcome,
+    Place,
     RunSmooth,
     RunUnhop,
     Spawn,
@@ -138,6 +150,7 @@ from kibends.panel.instance import (
     server_name,
 )
 from kibends.panel.probe import BoardId, Probe, Prober
+from kibends.panel.zoom import select_and_zoom
 from kibends.present import Field, PanelFields
 from kibends.run import run_smooth
 from kibends.unhop import run_unhop
@@ -153,6 +166,14 @@ REPORT_HEIGHT = 138
 REPORT_LINES = 7
 """The report area's least height, px, or in lines of the font if more."""
 DETAIL_LINES = 4
+PLACE_SCHEME = "place"
+"""The scheme of a listed place's link, whose path is the place's index."""
+PLACE_GAP = 4
+"""px under each listed place, whose text may wrap."""
+PLACES_NOTE = (
+    "Click a place to select its items and show them in KiCad. "
+    "This replaces the selection there."
+)
 NET_LINES = 3
 """The ground net list's most lines before it scrolls."""
 BUTTON_WIDTH = 88
@@ -461,9 +482,98 @@ class Row:
             self.caption.setVisible(not shown and bool(self.caption.text()))
 
 
+class DetailBox(QTextBrowser):
+    """A read-only box of plain text, led by a refused start's places, each
+    with items a link that `clicked` reports by its index. Its text is
+    inserted as text, never read as HTML, so it needs no escaping."""
+
+    clicked = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setOpenLinks(False)
+        self.anchorClicked.connect(self._clicked)
+        self._places: list[tuple[Place, int, int]] = []
+        """Each place listed and where its text starts and ends."""
+        self._marked: int | None = None
+
+    def show_text(self, text: str, places: tuple[Place, ...] = ()) -> None:
+        """Show `places`, each on lines of its own, then `text`."""
+        self.clear()
+        self._places = []
+        self._marked = None
+        plain = QTextCharFormat()
+        cursor = QTextCursor(self.document())
+        for i, place in enumerate(places):
+            if i:
+                cursor.insertText("\n", plain)
+            start = cursor.position()
+            link = QTextCharFormat()
+            if place.ids:
+                link.setAnchor(True)
+                link.setAnchorHref(f"{PLACE_SCHEME}:{i}")
+            cursor.insertText(place.text, link)
+            self._places.append((place, start, cursor.position()))
+        cursor.insertText(text, plain)
+        # The insertions took the box's own cursor, and the view, to the end.
+        self.moveCursor(QTextCursor.MoveOperation.Start)
+        self._colour()
+
+    def mark(self, index: int | None) -> None:
+        """Mark the place `index` alone, or none."""
+        if index != self._marked:
+            self._marked = index
+            self._colour()
+
+    def sizeHint(self) -> QSize:
+        # Its least height, set by its owner: it grows with the window only.
+        return QSize(super().sizeHint().width(), self.minimumHeight())
+
+    def changeEvent(self, e: QEvent) -> None:
+        # The box takes a new palette only after its window has.
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.PaletteChange:
+            self._colour()
+
+    def _colour(self) -> None:
+        """Colour the links, and the marked one as a selected row, from the
+        palette, in place, which keeps the scroll position and the focused
+        link."""
+        palette = self.palette()
+        # The active colours: a click in KiCad deactivates the panel.
+        colour = partial(palette.color, QPalette.ColorGroup.Active)
+        role = QPalette.ColorRole
+        for i, (place, start, end) in enumerate(self._places):
+            cursor = QTextCursor(self.document())
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            marked = i == self._marked
+            if place.ids:
+                link = QTextCharFormat()
+                link.setForeground(
+                    colour(role.HighlightedText if marked else role.Link)
+                )
+                cursor.mergeCharFormat(link)
+            block = QTextBlockFormat()
+            block.setBottomMargin(PLACE_GAP)
+            if marked:
+                block.setBackground(QBrush(colour(role.Highlight)))
+            cursor.setBlockFormat(block)
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        # As plain text alone: a link leads nowhere outside the panel.
+        data = QMimeData()
+        data.setText(self.textCursor().selection().toPlainText())
+        return data
+
+    def _clicked(self, url: QUrl) -> None:
+        self.clicked.emit(int(url.path()))
+
+
 class ReportArea(QWidget):
     """The run's outcome, or a hint in its place: a headline, a body, a
-    grid of figures and a box for a detail or the run's warnings."""
+    grid of figures and a box for a detail, a refused start's places among
+    it, or the run's warnings."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -484,15 +594,18 @@ class ReportArea(QWidget):
         self.grid.setColumnStretch(1, 1)
         self.keys: list[QLabel] = []
         self.values: list[QLabel] = []
-        self.detail = QPlainTextEdit()
-        self.detail.setReadOnly(True)
-        self.detail.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.detail = DetailBox()
+        self.places_note = QLabel(PLACES_NOTE)
+        self.places_note.setWordWrap(True)
+        self.places_note.setFont(small(self.places_note.font()))
         self.copy = QPushButton("Copy")
         self.copy.clicked.connect(
             lambda: QGuiApplication.clipboard().setText(self.detail.toPlainText())
         )
         self.warnings: tuple[str, ...] = ()
         self.warnings_shown = False
+        self.marked: int | None = None
+        """The place clicked last, by its index."""
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 4, 0, 0)
@@ -505,11 +618,16 @@ class ReportArea(QWidget):
         column.addLayout(top)
         column.addWidget(self.body)
         column.addLayout(self.grid)
-        column.addWidget(self.detail)
-        column.addWidget(self.copy, 0, Qt.AlignmentFlag.AlignRight)
-        column.addStretch(1)
+        column.addWidget(self.detail, 1)
+        under = QHBoxLayout()
+        under.setSpacing(GRID_GAP)
+        under.addWidget(self.places_note, 1)
+        under.addStretch()
+        under.addWidget(self.copy, 0, Qt.AlignmentFlag.AlignTop)
+        column.addLayout(under)
+        column.addStretch()
         lines = self.fontMetrics().lineSpacing()
-        self.detail.setFixedHeight(
+        self.detail.setMinimumHeight(
             round(
                 lines * DETAIL_LINES
                 + 2 * self.detail.document().documentMargin()
@@ -552,7 +670,7 @@ class ReportArea(QWidget):
         if isinstance(outcome, str):
             self.hint.setText(outcome)
             self.warnings = ()
-            self._show_detail("")
+            self._show_detail()
             return
         self.icon.setPixmap(
             self.style()
@@ -585,7 +703,7 @@ class ReportArea(QWidget):
             toggle.linkActivated.connect(self._link)
             self._label_warnings()
         self.recolour()
-        self._show_detail(outcome.detail)
+        self._show_detail()
         self.updateGeometry()
 
     def _link(self, _href: str) -> None:
@@ -594,23 +712,40 @@ class ReportArea(QWidget):
     def toggle_warnings(self) -> None:
         self.warnings_shown = not self.warnings_shown
         self._label_warnings()
-        outcome = self.outcome
-        detail = outcome.detail if isinstance(outcome, Outcome) else ""
-        self._show_detail("\n".join(self.warnings) if self.warnings_shown else detail)
+        self._show_detail()
         self.updateGeometry()
 
     def _label_warnings(self) -> None:
         action = "hide" if self.warnings_shown else "show"
         self.values[-1].setText(f'{len(self.warnings)} — <a href="#">{action}</a>')
 
-    def _show_detail(self, text: str) -> None:
-        self.detail.setPlainText(text)
-        self.detail.setVisible(bool(text))
-        self.copy.setVisible(bool(text))
+    def mark(self, place: int | None) -> None:
+        """Mark the place clicked last, by its index, or none."""
+        self.marked = place
+        self.detail.mark(None if self.warnings_shown else place)
+
+    def _show_detail(self) -> None:
+        """Fill the box with the warnings if they are shown, else with the
+        outcome's detail."""
+        outcome = self.outcome
+        text = ""
+        places: tuple[Place, ...] = ()
+        if self.warnings_shown:
+            text = "\n".join(self.warnings)
+        elif isinstance(outcome, Outcome):
+            text, places = outcome.after_places, outcome.places
+        self.detail.show_text(text, places)
+        self.mark(self.marked)
+        shown = bool(text or places)
+        links = any(p.ids for p in places)
+        self.detail.setVisible(shown)
+        self.detail.setAccessibleDescription(PLACES_NOTE if links else "")
+        self.copy.setVisible(shown)
+        self.places_note.setVisible(links)
 
     def recolour(self) -> None:
         muted = secondary(self.palette())
-        for label in (self.hint, *self.keys):
+        for label in (self.hint, self.places_note, *self.keys):
             tinted(label, muted)
 
 
@@ -621,6 +756,7 @@ class PanelWindow(QWidget):
         run: RunSmooth,
         *,
         unhop: RunUnhop,
+        show: Callable[[Sequence[str]], None],
         spawn: Spawn,
     ) -> None:
         super().__init__()
@@ -633,6 +769,7 @@ class PanelWindow(QWidget):
             post=self.poster.post,
             spawn=spawn,
             probe=probe,
+            show=show,
             smooth=run,
             unhop=unhop,
             notify=self.refresh,
@@ -728,6 +865,7 @@ class PanelWindow(QWidget):
         self.unhop_button.clicked.connect(self.controller.unhop)
         for card in (self.smooth_card, self.unhop_card):
             card.folded.connect(self._fit)
+        self.report.detail.clicked.connect(self.controller.show_place)
         self.stop_button.clicked.connect(self.controller.stop)
         self.next_button.clicked.connect(self.controller.next_level)
         QShortcut(QKeySequence.StandardKey.Close, self).activated.connect(self.close)
@@ -941,6 +1079,8 @@ class PanelWindow(QWidget):
             self.stop_button,
             self.unhop_card.fold,
             self.unhop_button,
+            self.report.detail,
+            self.report.copy,
         ]
         for first, second in pairwise(order):
             QWidget.setTabOrder(first, second)
@@ -1059,6 +1199,7 @@ class PanelWindow(QWidget):
         if self.graph.accessibleDescription() != c.graph_description:
             self.graph.setAccessibleDescription(c.graph_description)
         self.report.set_outcome(c.report)
+        self.report.mark(c.shown_place)
         label = c.stop_label
         self.stop_button.setText(f"&{label}" if label == STOP else label)
         self.stop_button.setToolTip(c.stop_tip)
@@ -1319,7 +1460,13 @@ def main() -> None:
     outcome, server = claim(server_name(kicad_socket(), kicad_token()))
     if outcome == Claim.RAISED:
         return
-    window = PanelWindow(Prober(), run_smooth, unhop=run_unhop, spawn=start_thread)
+    window = PanelWindow(
+        Prober(),
+        run_smooth,
+        unhop=run_unhop,
+        show=select_and_zoom,
+        spawn=start_thread,
+    )
     serve(server, partial(bring_forward, window))
     bring_forward(window)
     window.controller.tick()
